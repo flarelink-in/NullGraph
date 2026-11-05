@@ -207,7 +207,10 @@ export interface ComputeStageConfig {
     // Dispatch dimensions or a function for dynamic evaluation (e.g., resizing window)
     dispatchCount?: [number, number, number] | (() => [number, number, number]);
 
-    // Explicit workgroup dimensions (optional, usually handled in WGSL)
+    /**
+     * @deprecated Ignored. The WGSL's `@workgroup_size(...)` sets the workgroup size;
+     * size `dispatchCount` from that. Retained for compatibility in 1.x; removal planned for 2.0.
+     */
     workgroupSize?: [number, number, number];
 
     // Declarative buffer resets executed exactly before this shader runs

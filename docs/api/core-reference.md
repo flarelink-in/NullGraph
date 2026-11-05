@@ -151,7 +151,7 @@ const stage = engine.createComputeStage({
     name: 'My Compute',
     shaderCode: myWGSL,                 // must define @compute fn cs_main(...)
     dispatchCount: [64, 1, 1],          // static, OR a function (see below)
-    workgroupSize: [64, 1, 1],          // optional; usually declared in WGSL instead
+    workgroupSize: [64, 1, 1],          // deprecated, ignored: the WGSL's @workgroup_size decides
     preClearBuffers: [
         { buffer: counterBuffer, offset: 0, data: new Uint32Array([0]) },
     ],
@@ -163,7 +163,7 @@ const stage = engine.createComputeStage({
 | `name` | `string` | Debug label. |
 | `shaderCode` | `string` | WGSL; entry point `cs_main`. |
 | `dispatchCount` | `[x,y,z]` **or** `() => [x,y,z]` | Workgroup counts. A function is re-evaluated each frame — use it for size-dependent dispatch (e.g. tied to canvas resolution). |
-| `workgroupSize` | `[x,y,z]` | Optional; the `@workgroup_size(...)` in WGSL is the usual source of truth. |
+| `workgroupSize` | `[x,y,z]` | **Deprecated.** Accepted, and read by nothing in 1.2.1: the `@workgroup_size(...)` in the WGSL alone sets the size. Size `dispatchCount` from that. Retained for compatibility throughout 1.x; removal planned for 2.0, not before. |
 | `preClearBuffers` | `BufferClearConfig[]` | Buffer resets run **immediately before** the dispatch, every frame. |
 
 `BufferClearConfig` = `{ buffer: GPUBuffer, offset: number, data: Uint32Array | Float32Array }`.
