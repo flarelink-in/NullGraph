@@ -13,6 +13,7 @@
 // Explanations stay in TS comments: text inside a WGSL template ships in the bundle.
 
 import type { DistanceType } from './FontAtlas';
+import { textCoverageWGSL } from './textChunks';
 import { CAMERA_STRUCT_WGSL } from '../visibility/visibilityShaders';
 
 /** Floats per label record. */
@@ -115,10 +116,6 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
  * batch's own storage — the cull's output). Group 1: 0 sampler, 1 atlas, 2.. the data bindings.
  */
 export function buildTextDrawWGSL(type: DistanceType): string {
-    // MSDF / MTSDF: the median of RGB is the distance; MTSDF's alpha is a true SDF, which survives
-    // the wide offsets a halo asks for. SDF: one channel.
-    const fill = type === 'sdf' ? 's.r' : 'max(min(s.r, s.g), min(max(s.r, s.g), s.b))';
-    const halo = type === 'mtsdf' ? 's.a' : fill;
     return /* wgsl */ `
 ${CAMERA_STRUCT_WGSL}
 ${RECORDS_WGSL}
@@ -162,15 +159,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 @fragment
 fn fs_main(v: TextOut) -> @location(0) vec4<f32> {
     let s = textureSample(atlasTex, atlasSampler, v.uv);
-    let fillD = (${fill} - 0.5) * v.pxRange;
-    let haloD = (${halo} - 0.5) * v.pxRange;
-    let fa = clamp(fillD + 0.5, 0.0, 1.0);
-    let ha = select(0.0, clamp(haloD + v.haloPx + 0.5, 0.0, 1.0), v.haloPx > 0.0);
-    let fc = unpack4x8unorm(v.color);
-    let hc = unpack4x8unorm(v.halo);
-    let f = fc.a * fa;
-    let h = hc.a * ha * (1.0 - f);
-    return vec4<f32>(fc.rgb * f + hc.rgb * h, f + h);
+${textCoverageWGSL(type, { pxRange: 'v.pxRange', haloPx: 'v.haloPx', color: 'v.color', halo: 'v.halo' })}
 }
 `;
 }

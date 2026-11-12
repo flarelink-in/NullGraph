@@ -1,12 +1,17 @@
 # Text API Usage
 
-`null-graph/text` draws labels in the world — names over units, values over data points, signs on a
-map — at object scale: **hundreds of thousands of labels in one draw call**, GPU-culled, crisp at
-any size, fillable from a Worker, and able to follow positions only the GPU knows. Design:
-[`text-labels-design.md`](../text-labels-design.md).
+`null-graph/text` draws text in a 3D scene at object scale: **hundreds of thousands of labels in one
+draw call**, GPU-culled, crisp at any size, fillable from a Worker, and able to follow positions
+only the GPU knows. Two systems share one atlas and one layout:
 
-Labels are **screen-space**: a constant size in pixels, anchored to a world point, optionally
-depth-tested at that point. UI and paragraphs stay in the DOM.
+- **`TextSystem`** (§2–§4) draws **screen-space** labels: a constant size in pixels, anchored to a
+  world point, optionally depth-tested at that point. Names over units, values over data points.
+  Design: [`text-labels-design.md`](../text-labels-design.md).
+- **`WorldTextSystem`** (§5) draws text **in the world**: a size in world units, on a plane in the
+  scene or facing the camera. Signs, panels, cards. Design:
+  [`text-world-design.md`](../text-world-design.md).
+
+UI layout and paragraphs stay in the DOM.
 
 ## 1. A font atlas
 
@@ -88,26 +93,98 @@ text.setRawData(labelsF32, glyphsF32, glyphCount);     // adopted by reference; 
 `FontAtlas`, or a plain object built from the same atlas JSON. Records: label 12 floats
 (`LABEL_FLOATS`), glyph 4 (`GLYPH_STRIDE`) — layouts in the design doc §4.
 
-## 5. Notes
+## 5. Text in the world
+
+A `TextSystem` label keeps its size in pixels. `WorldTextSystem` draws text that belongs to the
+scene: printed on a sign, a panel or a card at a size in world units. It shrinks with distance, is
+foreshortened when seen at an angle, and is hidden, pixel by pixel, where something stands in front
+of it. The atlas, the layout options and the one draw call are the same.
+
+```ts
+import { WorldTextSystem } from 'null-graph/text';
+
+const signs = new WorldTextSystem(engine, atlas, {
+    maxLabels: 2_000,
+    maxGlyphs: 60_000,
+    minPixels: 6,             // drop glyphs whose em would be under 6 px high on screen
+});
+signs.createDrawBatch(scenePass);                       // after the opaque scene, in the same pass
+
+// Printed on a wall that faces +z.
+signs.setLabel(0, {
+    text: 'PLATFORM 2',
+    position: [4, 2.5, -10],                            // the anchor: here the left end of the baseline
+    right: [1, 0, 0], up: [0, 1, 0],                    // the text's +x and +y in the world
+    size: 0.4,                                          // em height, world units
+    lift: 0.005,                                        // off the wall, toward the reader
+    halo: { color: [0, 0, 0, 1], width: 0.05 },         // em
+});
+
+// A name over a unit: it turns to face the camera, and still shrinks with distance.
+signs.setLabel(1, { text: 'Scout', position: [0, 2.2, 0], size: 0.3, facing: 'camera', align: 'center' });
+
+// Per frame:
+signs.upload();                                         // dirty ranges only
+engine.render([...signs.getComputeStages(), scenePass]);
+```
+
+- **`facing: 'plane'`** (the default) lays the text in the plane of `right` and `up`. They may be
+  any length and need not be perpendicular: `right` is made a unit vector, and `up` is made
+  perpendicular to it. The text is read from the side `right × up` points to (with the defaults,
+  from +z). **From behind it is not drawn**: for a sign read from both sides, add a second label
+  with `right` reversed.
+- **`facing: 'camera'`** turns the text to face the camera, at its world size. `right` and `up` are
+  not used.
+- **`size`** is the em height in world units (default 0.25). **`halo.width`** is in em, so a halo
+  keeps its proportion at any distance.
+- **`lift`** moves the text along `right × up`, toward the reader, in world units. Text lying in the
+  plane of the surface behind it fights that surface for depth, and how much of it survives depends
+  on the GPU. A small lift (a few millimetres on a sign a few metres away) prints it whole.
+- **Depth** is tested at every pixel of the text and never written. `depthTest: false` draws the
+  text over everything.
+- **`maxDistance`** culls labels whose anchor is farther from the eye. **`minPixels`** culls glyphs
+  whose em would be smaller than that many pixels on screen (default 0: draw all).
+- Cheap updates without re-layout: `setLabelPosition(i, x, y, z)`,
+  `setLabelOrientation(i, right, up)`, `setLabelHidden(i, hidden)`.
+- **`follow`** works as in §3: the label's `position` becomes an offset from the followed position.
+- **From a Worker**, as §4: `setRawData(labels, glyphs, glyphCount)`, with 16 floats per label
+  (`WORLD_LABEL_FLOATS`; the layout is the design doc's §4). Raw records are used as they are: write
+  `right` and `up` as perpendicular unit vectors.
+
+**Sharpness.** Facing the camera, an edge is antialiased over one pixel at any distance. Seen at an
+angle, one estimate serves both directions of the text, so an edge is sharper across the
+foreshortened direction and softer along the other: at 60° about 0.7–0.9 px and 1.5–1.6 px. The
+atlas has one level, so text far smaller than it was rasterised cannot be filtered: once an em is
+under `emSize / distanceRange` pixels (6 with `fromCanvas`'s defaults) it keeps its ink but loses its
+antialiasing. That is what `minPixels` is for.
+
+## 6. Notes
 
 - **Scripts:** per-codepoint layout with kerning — Latin, Cyrillic, Greek, digits, CJK ideographs.
   No shaping, ligatures or right-to-left (Arabic, Devanagari… need a shaper).
 - **Halos** are limited by the atlas's distance range: at most `distanceRange/2 · sizePx/emSize`
-  pixels wide. Use a larger `distanceRange` (or an MTSDF atlas) for wide outlines.
+  pixels wide (for world text, `distanceRange / (2 · emSize)` em). Use a larger `distanceRange` (or
+  an MTSDF atlas) for wide outlines.
 - **Glyph capacity:** re-setting a label reuses its glyph range if the text fits, else takes a new
-  range at the end. Give `maxGlyphs` headroom for labels whose text grows.
-- One draw batch per `TextSystem` (it owns one cull). For a second view, use a second system.
+  range at the end. Give `maxGlyphs` headroom for labels whose text grows. When no room is left,
+  `setLabel` throws and the label keeps the text it had.
+- One draw batch per system (it owns one cull). For a second view, use a second system.
 - **Draw order inside a system is undefined.** The cull compacts visible glyphs with atomics, so
   overlapping labels blend in whatever order its threads finished. For labels that must read over
   the rest (a selection's details, a waypoint), give them a second small system with
   `depthTest: false`, created after the first so its batch draws later. Both systems can share
   one atlas and one follow buffer.
-- **The depth test uses the anchor's depth across the whole quad.** A label drawn below a
-  ground-level anchor (negative `offsetPx` y) sits over nearer ground and is hidden. Raise the
-  anchor, offset upward, or use a `depthTest: false` system.
+- **A `TextSystem` label's depth test uses the anchor's depth across the whole quad.** A label drawn
+  below a ground-level anchor (negative `offsetPx` y) sits over nearer ground and is hidden. Raise
+  the anchor, offset upward, or use a `depthTest: false` system. (World text is tested at every
+  pixel.)
 - **`destroy()`** releases the buffers and takes the batch out of its pass. Drop
   `getComputeStages()` from your sequence too.
-- **Not yet:** decluttering (overlap removal), per-glyph colour, picking labels, world-size labels.
+- **Not yet:** decluttering (overlap removal), per-glyph colour, picking labels; for world text,
+  labels that turn about one axis only, and plane labels drawn from both sides.
 
 Executable reference: `test/text-gpu` (X1–X9 — position to the pixel, constant size, GPU cull = CPU
-mirror, follow with zero CPU writes, depth test, halo, antialiasing, 600k glyphs in one draw).
+mirror, follow with zero CPU writes, depth test, halo, antialiasing, 600k glyphs in one draw) and
+`test/text-world-gpu` (WX1–WX10 — glyphs on their projected world corners, perspective, GPU cull =
+CPU mirror, depth at every pixel, facing, lift, halo in em, antialiasing near, far and at an angle,
+follow, 200k glyphs in one draw).

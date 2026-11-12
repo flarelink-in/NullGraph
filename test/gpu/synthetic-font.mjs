@@ -18,6 +18,15 @@ export const SHAPES = {
     O: { advance: 0.7, outer: [0.05, 0.0, 0.65, 0.7], inner: [0.2, 0.15, 0.5, 0.55] },
     '?': { advance: 0.6, outer: [0.2, 0.3, 0.4, 0.5] },
 };
+/**
+ * A glyph that is not its own mirror image: an L, a stem with a foot to its right (`also` is a
+ * second box joined to the first). The five above are symmetric about both axes of their cells, so
+ * they cannot show text drawn mirrored or upside down. On request only
+ * (`syntheticFont({ extra: true })`), placed after the others: the default font is what it always was.
+ */
+export const EXTRA_SHAPES = {
+    L: { advance: 0.7, outer: [0.0, 0.0, 0.2, 0.7], also: [0.0, 0.0, 0.6, 0.2] },
+};
 export const KERN_AB = -0.1;
 export const SPACE_ADVANCE = 0.3;
 export const METRICS = { lineHeight: 1.2, ascender: 0.8, descender: -0.2 };
@@ -32,18 +41,26 @@ function boxSD(x, y, [l, b, r, t]) {
 
 function shapeSD(x, y, s) {
     const d = boxSD(x, y, s.outer);
+    if (s.also) return Math.max(d, boxSD(x, y, s.also));     // two boxes joined: inside either
     return s.inner ? Math.min(d, -boxSD(x, y, s.inner)) : d;
 }
 
+/** The box a shape fills or reaches, em: its outer box, grown to hold a second one. */
+function reach(s) {
+    const o = s.outer, a = s.also ?? o;
+    return [Math.min(o[0], a[0]), Math.min(o[1], a[1]), Math.max(o[2], a[2]), Math.max(o[3], a[3])];
+}
+
 /**
- * @param {{ type?: 'sdf' | 'msdf' | 'mtsdf', omitFallback?: boolean }} opts
+ * @param {{ type?: 'sdf' | 'msdf' | 'mtsdf', omitFallback?: boolean, extra?: boolean }} opts
  *   `msdf` / `mtsdf` store the same field in R, G, B (and A), so the median path is exercised.
+ *   `extra` adds EXTRA_SHAPES after the five of SHAPES, whose cells and indices do not move.
  */
-export function syntheticFont({ type = 'sdf', omitFallback = false } = {}) {
+export function syntheticFont({ type = 'sdf', omitFallback = false, extra = false } = {}) {
     const pad = RANGE / 2 / EM;                       // em of padding around each shape
-    const entries = Object.entries(SHAPES).filter(([ch]) => !(omitFallback && ch === '?'));
+    const entries = Object.entries(extra ? { ...SHAPES, ...EXTRA_SHAPES } : SHAPES).filter(([ch]) => !(omitFallback && ch === '?'));
     const cells = entries.map(([ch, s]) => {
-        const [l, b, r, t] = s.outer;
+        const [l, b, r, t] = reach(s);
         // Whole-texel cells, and plane bounds that span EXACTLY those texels — otherwise the quad
         // would stretch the field by the rounding.
         const w = Math.ceil((r - l + 2 * pad) * EM), h = Math.ceil((t - b + 2 * pad) * EM);

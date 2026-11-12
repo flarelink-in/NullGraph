@@ -18,6 +18,8 @@ export const SUITES = [
     { name: 'inference', file: 'test/inference-gpu/run.js', key: '__INFERENCE_RESULTS__' },
     { name: 'picking', file: 'test/picking-gpu/run.js', key: '__PICKING_RESULTS__' },
     { name: 'text', file: 'test/text-gpu/run.js', key: '__TEXT_RESULTS__' },
+    // B3.2: world-space text (null-graph/text's WorldTextSystem).
+    { name: 'text-world', file: 'test/text-world-gpu/run.js', key: '__TEXT_WORLD_RESULTS__' },
     // B3.1: SourceTexture and MipmapGenerator (core). TG6–TG8 need a canvas and run in Chrome only.
     { name: 'textures', file: 'test/textures-gpu/run.js', key: '__TEXTURES_RESULTS__' },
     { name: 'probes', file: 'test/probes-gpu/run.js', key: '__PROBE_RESULTS__' },
