@@ -12,3 +12,8 @@ export * from './BatchManager';
 export * from './BufferManager';
 export * from './RenderPipeline';
 export * from './WebGPUContext';
+
+// Image sources and mip chains (docs/texture-sources-design.md). The engine imports neither file, so
+// an application that names neither class carries none of their code.
+export * from './MipmapGenerator';
+export * from './SourceTexture';

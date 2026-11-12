@@ -3,8 +3,9 @@
 The low-level companion to the [Core API guide](./core.md). It documents the pieces you reach for
 when writing custom shaders or wiring resources by hand: the **bind-group conventions** the engine
 assumes, the **instance data layout**, the **`Camera`** uniform, **`ComputeStageConfig`** in full,
-and the two resource managers (`BufferManager`, `TextureManager`) plus the shared context
-(`engine.ctx`).
+the two resource managers (`BufferManager`, `TextureManager`) plus the shared context
+(`engine.ctx`), and textures made from a canvas, an image or a video frame, with their mip chains
+(`SourceTexture`, `MipmapGenerator`).
 
 Read [core.md](./core.md) first for the high-level engine flow.
 
@@ -229,6 +230,9 @@ const normal = await engine.textureManager.load('/tex/normal.png', { sRGB: false
 The materials system leans on `fallbackWhite` / `fallbackNormal` whenever a texture option is
 omitted — see [Materials](./materials.md#how-materials-work).
 
+`load()` uploads one level and builds no mip chain. For a mipmapped texture from a canvas, a bitmap,
+an image or a video frame, see [§8](#8-source-textures-and-mip-chains).
+
 ---
 
 ## 7. The shared context (`engine.ctx`)
@@ -247,3 +251,151 @@ engine allocates. Reach for it when a custom compute stage or shader needs a sha
 
 > `ctx.depthTexture` is render-attachment only. For a **samplable** scene depth (e.g. SSAO), declare
 > `gbuffer.depth` on a [`PostChain`](./post.md), which allocates a separate sampled depth target.
+
+---
+
+## 8. Source textures and mip chains
+
+`SourceTexture` uploads what the browser can draw (a canvas you painted, an `ImageBitmap`, an image, a
+video frame) as a sampled texture **with a full mip chain**, and brings it up to date with one call.
+`MipmapGenerator` builds the chain of any texture you render into.
+
+Both are exported from `null-graph` and stand alone. The engine imports neither, so an application
+that names neither carries none of their code. Whoever makes one releases it: `engine.destroy()` does
+not know them.
+
+### `SourceTexture`
+
+```ts
+import { SourceTexture } from 'null-graph';
+
+const card = new SourceTexture(engine.device, canvas);    // once: uploads and fills every level
+
+const sampler = engine.textureManager.getSampler({
+    magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: 8,
+    addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge',
+});
+const cardBatch = engine.createBatch(scenePass, {
+    // ... shaders and layout configs
+    blend: {                                              // the texture holds premultiplied colour
+        color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+    },
+});
+engine.createTextureBindGroup(cardBatch, card.view, sampler);
+
+// Whenever the canvas was redrawn:
+card.update();    // in place, before engine.render([...]); the view and the bind group stay valid
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `sRGB` | `true` | The format is `rgba8unorm-srgb`: reads, filtering and mips are in linear light. `false` gives `rgba8unorm`: the source's sRGB-encoded numbers as stored, never decoded. It does not make a canvas linear, and it is not a raw upload of data bytes (use `queue.writeTexture` for those). |
+| `mipmaps` | `true` | The full chain, down to 1 × 1. `false` keeps one level. |
+| `premultipliedAlpha` | `true` | The texture holds colour multiplied by alpha, in linear light when `sRGB`. `false` keeps straight alpha, whose mips bleed the colour of transparent texels into the edges: for opaque sources, or when you composite straight alpha yourself. |
+| `flipY` | `false` | The source's top row is the texture's row 0. `true` copies the bottom row first. |
+| `extraUsage` | none | Usages beyond `TEXTURE_BINDING \| COPY_DST \| RENDER_ATTACHMENT`, e.g. `COPY_SRC` to read the texture back. |
+| `label` | none | Names the texture in GPU errors and in this class's own. |
+
+| Member | Description |
+|---|---|
+| `texture`, `view` | The `GPUTexture` and a view of all its levels. Neither ever changes. |
+| `width`, `height`, `mipLevelCount`, `format` | Fixed at creation. |
+| `premultipliedAlpha` | Whether the texture holds premultiplied colour: it decides your blend factors. |
+| `update(source?)` | One copy, then one small pass per level, queued before it returns. Call it only when the content changed. |
+| `destroy()` | Releases the texture and its staging texture. Idempotent; `update()` throws afterwards. |
+
+- **Sources.** Anything `copyExternalImageToTexture` takes: `HTMLCanvasElement`, `OffscreenCanvas`,
+  `ImageBitmap`, `ImageData`, `HTMLImageElement`, `HTMLVideoElement`, `VideoFrame`. The source must be
+  ready when it is copied: an image decoded (`await img.decode()`), a video holding a frame
+  (`'loadeddata'`), a bitmap or frame not yet closed. The class never decodes, closes or watches a
+  source: it stays yours.
+- **The size is fixed**, and it is the size the copy reads: an image's natural size, a video's
+  `videoWidth` × `videoHeight`, a `VideoFrame`'s display size. `update()` refuses a source of another
+  size, because views and bind groups made over the texture would go stale: make a new `SourceTexture`
+  and rebind it.
+- **`update(replacement)`** takes another source of the same size, of any kind. Once its copy was
+  accepted it is the source of later `update()` calls; a refused one leaves the previous source in place.
+- **Blending.** With the defaults, blend the sampled colour with `one` / `one-minus-src-alpha`, for
+  colour and alpha alike. Do not multiply it by alpha again. To fade it, multiply colour **and** alpha
+  by the opacity.
+- **Sampling.** Ask for `mipmapFilter: 'linear'`. With `maxAnisotropy` above 1 all three filters must
+  be `'linear'`, and a filter left out of the descriptor is `'nearest'`.
+- **Queued, not finished.** When the constructor or `update()` returns, the work is queued. Anything
+  submitted later on the same device sees every level: no wait is needed before `engine.render`.
+- **Memory.** The chain adds about a third to level 0 (up to as much again for a strip one texel
+  high), and the default plan keeps a second, one-level texture of level 0's size, explained below. A
+  1920 × 1080 card is 7.9 MiB, 2.6 MiB of mips and 7.9 MiB of staging. With `premultipliedAlpha: false`
+  or `sRGB: false` there is no staging texture.
+- **Errors** come at the call, and name the texture (by its `label`) and the way out: a source that is
+  0 × 0 (not loaded, never sized, or closed), larger than `maxTextureDimension2D`, not of a kind the
+  copy takes, or of another size than the texture. What the browser itself refuses (a cross-origin
+  image, a video without a frame) is rethrown saying what was being done, with the browser's error as
+  its `cause`. Nothing falls back to a blank texture, and a refused `update(replacement)` leaves the
+  texture and its source as they were.
+- **Device loss.** On a lost device `update()` returns and does nothing, as every WebGPU call does.
+  The signal is your `device.lost`: make the `SourceTexture` again on the new device, and rebind it.
+- **Workers.** Both classes run in a worker, where the sources are an `OffscreenCanvas`, an
+  `ImageBitmap`, `ImageData` and a `VideoFrame`. They name no DOM constructor.
+
+> **Why the staging texture.** Into an `-srgb` texture, `copyExternalImageToTexture` multiplies the
+> *encoded* colour by alpha: Chrome stores half-transparent red as 128, where premultiplied red in
+> linear light is 188. Every read then decodes that value, and every soft edge (antialiased text, a
+> rounded corner, a glow) comes out dark. So a premultiplied sRGB source is copied with straight alpha
+> into a staging texture, and one pass writes colour × alpha, in linear light, into level 0.
+
+### `MipmapGenerator` and `MipChain`
+
+```ts
+import { MipmapGenerator, mipLevelCountFor } from 'null-graph';
+
+const minimap = engine.device.createTexture({
+    size: [512, 512], format: 'rgba8unorm-srgb',
+    mipLevelCount: mipLevelCountFor(512, 512),            // 10
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+});
+// Draw into level 0 through a one-level view; sample through a view of all levels.
+const target = minimap.createView({ baseMipLevel: 0, mipLevelCount: 1 });
+
+const chain = MipmapGenerator.of(engine.device).createChain(minimap);    // once
+
+// After each engine.render([...]) that drew into level 0 (render() submits its work):
+chain.generate();
+```
+
+In an encoder of your own, the chain shares the submission:
+
+```ts
+const encoder = engine.device.createCommandEncoder();
+// ... a render pass that draws level 0, ended ...
+chain.encode(encoder);              // appends one pass per level; neither finishes nor submits
+// ... passes that sample the texture ...
+engine.device.queue.submit([encoder.finish()]);
+```
+
+| Member | Description |
+|---|---|
+| `MipmapGenerator.of(device)` | The device's generator, made on first use. It keeps one pipeline per target format, compiled when a chain first needs it. |
+| `createChain(texture)` | The plan for `texture`: its views and bind groups, built once. Returns a `MipChain`. |
+| `generate(texture)` | `createChain(texture).generate()`, for a texture filled once. It builds a new plan on every call: not for a per-frame path. |
+| `chain.generate()` | Runs the chain in an encoder of its own and submits it. Whatever drew level 0 must already be submitted. |
+| `chain.encode(encoder)` | Appends the chain's passes to your encoder. Not while a pass is open on it. |
+| `chain.texture`, `chain.levels` | The borrowed texture, and its allocated level count. |
+| `mipLevelCountFor(width, height)` | The levels of a full chain: `mipLevelCountFor(1920, 1080)` is 11. |
+| `MIP_FORMATS` | The formats a chain can be built for. |
+
+- **What a chain takes.** One 2D layer, single-sampled, with `RENDER_ATTACHMENT | TEXTURE_BINDING`,
+  in one of `MIP_FORMATS`: `rgba8unorm`, `rgba8unorm-srgb`, `bgra8unorm`, `bgra8unorm-srgb`,
+  `rgba16float`, `r8unorm`, `rg8unorm`, `r16float`, `rg16float`, `rgb10a2unorm`. `createChain` refuses
+  anything else, naming the texture and what to change.
+- **Every allocated level below 0 is filled.** A texture with fewer levels than `mipLevelCountFor`
+  gives is fine, and a one-level texture is a chain that does nothing.
+- **Each level is the exact area average of the one above**, on the values the format reads: an
+  `-srgb` texture is averaged in linear light, and an odd size loses no row or column.
+- **The values are averaged as they are.** For colour with soft edges, level 0 must hold premultiplied
+  colour, or the colour of transparent texels bleeds into the edges. An average of normals, depth,
+  roughness or a distance field is not a smaller version of it: the generator does not know them.
+- **The texture stays yours.** A chain borrows it and never destroys it. Drop the chain with the
+  texture; after a device loss, make both again.
+- **Running a chain creates no GPU object** but its command encoder: the pipelines, views and bind
+  groups belong to the plan.

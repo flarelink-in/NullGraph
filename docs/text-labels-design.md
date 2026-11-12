@@ -137,5 +137,6 @@ None. The module uses public engine surface only (`createBatch`, `createComputeS
 draw) + mock-device wiring tests. 3. GPU suite with synthetic fonts. 4. `fromCanvas` + its browser-only
 check. 5. API doc, render-CLI scene, handoff.
 
-**Deferred:** decluttering, rich text, shaping, picking labels, world-size (non-pixel) labels, SDF
-effects beyond the halo (glow, shadow), atlas generation in Node.
+**Deferred:** decluttering, rich text, shaping, picking labels, SDF effects beyond the halo (glow,
+shadow), atlas generation in Node. World-size (non-pixel) labels were on this list: they are
+`WorldTextSystem`, designed and built in [`text-world-design.md`](./text-world-design.md) (B3.2).
