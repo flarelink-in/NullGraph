@@ -113,6 +113,8 @@ if (opts.serve) {
             'Cross-Origin-Opener-Policy': 'same-origin',
             'Cross-Origin-Embedder-Policy': 'require-corp',
             'Cache-Control': 'no-store',
+            // As browser-run.mjs: a file another origin may embed is asked for with ?corp=cross-origin.
+            ...(/[?&]corp=cross-origin\b/.test(req.url) ? { 'Cross-Origin-Resource-Policy': 'cross-origin' } : {}),
         });
         res.end(readFileSync(file));
     });
@@ -135,7 +137,8 @@ const profile = mkdtempSync(join(tmpdir(), 'nullgraph-drive-'));
 const chrome = spawn(CHROME, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     '--enable-unsafe-webgpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-    `--window-size=${WIDTH},${HEIGHT}`, 'about:blank',
+    // NG_CHROME_FLAGS, as browser-run.mjs: e.g. --force_high_performance_gpu for the discrete GPU.
+    `--window-size=${WIDTH},${HEIGHT}`, ...(process.env.NG_CHROME_FLAGS ?? '').split(/\s+/).filter(Boolean), 'about:blank',
 ], { stdio: ['ignore', 'pipe', 'pipe'] });
 let chromeErr = '';
 chrome.stderr.on('data', d => { chromeErr += d.toString(); });

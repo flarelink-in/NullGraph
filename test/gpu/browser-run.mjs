@@ -1,4 +1,5 @@
 // npm run test:gpu:browser [-- --only core] [--chrome <path>] [--timeout 120]
+// NG_CHROME_FLAGS=--force_high_performance_gpu npm run test:gpu:browser      (the discrete GPU)
 //
 // The same GPU harnesses as `npm run test:gpu`, in real headless Chrome — the browser host of
 // test/gpu/harness-env.mjs. Self-contained: it serves the repo root itself (COOP/COEP on, like
@@ -25,6 +26,10 @@ const arg = (name, fallback) => { const i = argv.indexOf(`--${name}`); return i 
 const only = argv.flatMap((a, i) => (a === '--only' ? [argv[i + 1]] : []));
 const TIMEOUT_ARG = arg('timeout', '');        // empty: each suite's own limit, or 120 s
 const PORT = Number(arg('port', '9334'));
+// Extra Chrome switches, as NG_DAWN_FLAGS is for Node. Chrome takes its default adapter (on a laptop
+// with two GPUs, the integrated one): NG_CHROME_FLAGS=--force_high_performance_gpu picks the other.
+// Each suite prints the adapter it ran on.
+const CHROME_FLAGS = (process.env.NG_CHROME_FLAGS ?? '').split(/\s+/).filter(Boolean);
 
 const unknown = only.filter(n => !SUITES.some(s => s.name === n));
 if (unknown.length) {
@@ -64,6 +69,10 @@ const server = createServer((req, res) => {
         'Cross-Origin-Opener-Policy': 'same-origin',
         'Cross-Origin-Embedder-Policy': 'require-corp',
         'Cache-Control': 'no-store',
+        // Under COEP a page loads another origin's file only if the file allows it. A suite that needs
+        // one (textures: an image that is not origin-clean, from this server's other loopback name)
+        // asks for it with ?corp=cross-origin; nothing else is served that way.
+        ...(/[?&]corp=cross-origin\b/.test(req.url) ? { 'Cross-Origin-Resource-Policy': 'cross-origin' } : {}),
     });
     res.end(readFileSync(file));
 });
@@ -77,7 +86,7 @@ const profile = mkdtempSync(join(tmpdir(), 'nullgraph-chrome-'));
 const chrome = spawn(CHROME, [
     '--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`,
     '--enable-unsafe-webgpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions',
-    '--window-size=512,512', 'about:blank',
+    '--window-size=512,512', ...CHROME_FLAGS, 'about:blank',
 ], { stdio: ['ignore', 'pipe', 'pipe'] });
 let chromeErr = '';
 chrome.stderr.on('data', d => { chromeErr += d.toString(); });
