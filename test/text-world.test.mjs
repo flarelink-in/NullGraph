@@ -256,12 +256,24 @@ await check('WT4: the shared store — re-setting a label reuses its range when 
     }
 });
 
-await check('WT5: the WGSL — entry points, every binding used, no backtick or comment, the decode per atlas type, the sample and the derivative before any branch', () => {
+await check('WT5: the WGSL — entry points, every binding used, no backtick or comment, the decode per atlas type, the sample and the derivative before any branch, the follow buffer read only for a label that follows', () => {
     const cull = T.buildWorldTextCullWGSL();
     const draws = Object.fromEntries(['sdf', 'msdf', 'mtsdf'].map(type => [type, T.buildWorldTextDrawWGSL(type)]));
     for (const [name, code] of [['cull', cull], ...Object.entries(draws)]) {
         assert(!code.includes('`'), `${name}: a backtick inside a WGSL template ends the string`);
         assert(!/\/\/|\/\*/.test(code), `${name}: comments ship in the bundle — they belong in the TypeScript`);
+
+        // A label that follows nothing carries 0xFFFFFFFF where a follower carries a record's index, and
+        // the follow buffer may be read only behind the test for it: without the test that index runs far
+        // past the buffer's end. What such a read returns is the device's choice. On Direct3D 12 it is
+        // zero (measured under Node/Dawn on AMD and NVIDIA, and in Chrome), the label stays where it is,
+        // and no check on such a device can see the test missing (it passed test/text-world-gpu with the
+        // test taken out). A device that clamps the read would hand the label the buffer's last float for
+        // its place. So the test is held here, in the text: all three reads inside its block.
+        const guard = code.indexOf('if (params.followStride > 0u && L.follow != 0xFFFFFFFFu) {');
+        const reads = [...code.matchAll(/\bfollow\[/g)].map(m => m.index);
+        assert(guard > 0 && reads.length === 3 && reads.every(at => at > guard && at < code.indexOf('}', guard)),
+            `${name}: the follow buffer is read ${reads.length} time(s), and not only for a label that follows something`);
     }
 
     const c = new WgslReflect(cull);

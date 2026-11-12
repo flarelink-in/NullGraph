@@ -136,14 +136,18 @@ engine.render([...signs.getComputeStages(), scenePass]);
 - **`facing: 'camera'`** turns the text to face the camera, at its world size. `right` and `up` are
   not used.
 - **`size`** is the em height in world units (default 0.25). **`halo.width`** is in em, so a halo
-  keeps its proportion at any distance.
+  keeps its proportion as the text nears and recedes, while the text is large enough on screen: see
+  Halos in §6.
 - **`lift`** moves the text along `right × up`, toward the reader, in world units. Text lying in the
   plane of the surface behind it fights that surface for depth, and how much of it survives depends
   on the GPU. A small lift (a few millimetres on a sign a few metres away) prints it whole.
 - **Depth** is tested at every pixel of the text and never written. `depthTest: false` draws the
   text over everything.
 - **`maxDistance`** culls labels whose anchor is farther from the eye. **`minPixels`** culls glyphs
-  whose em would be smaller than that many pixels on screen (default 0: draw all).
+  whose em would be smaller than that many pixels on screen (default 0: draw all), in pixels of the
+  engine's canvas. The em is measured as the largest it could be where the glyph is, however it is
+  turned, so no glyph is dropped while its em is that large; one seen at an angle, or facing the
+  camera near the edge of a wide view, is kept a little longer.
 - Cheap updates without re-layout: `setLabelPosition(i, x, y, z)`,
   `setLabelOrientation(i, right, up)`, `setLabelHidden(i, hidden)`.
 - **`follow`** works as in §3: the label's `position` becomes an offset from the followed position.
@@ -163,8 +167,11 @@ antialiasing. That is what `minPixels` is for.
 - **Scripts:** per-codepoint layout with kerning — Latin, Cyrillic, Greek, digits, CJK ideographs.
   No shaping, ligatures or right-to-left (Arabic, Devanagari… need a shaper).
 - **Halos** are limited by the atlas's distance range: at most `distanceRange/2 · sizePx/emSize`
-  pixels wide (for world text, `distanceRange / (2 · emSize)` em). Use a larger `distanceRange` (or
-  an MTSDF atlas) for wide outlines.
+  pixels wide (for world text, `distanceRange / (2 · emSize)` em), less half a pixel. Use a larger
+  `distanceRange` (or an MTSDF atlas) for wide outlines. For world text that half pixel matters as
+  the text recedes: a halo thins once the em is small on screen and is gone where the text loses its
+  antialiasing (with `fromCanvas`'s defaults a 0.05 em halo is whole while the em is 15 px or more,
+  and none is drawn under 6 px).
 - **Glyph capacity:** re-setting a label reuses its glyph range if the text fits, else takes a new
   range at the end. Give `maxGlyphs` headroom for labels whose text grows. When no room is left,
   `setLabel` throws and the label keeps the text it had.
@@ -186,5 +193,5 @@ antialiasing. That is what `minPixels` is for.
 Executable reference: `test/text-gpu` (X1–X9 — position to the pixel, constant size, GPU cull = CPU
 mirror, follow with zero CPU writes, depth test, halo, antialiasing, 600k glyphs in one draw) and
 `test/text-world-gpu` (WX1–WX10 — glyphs on their projected world corners, perspective, GPU cull =
-CPU mirror, depth at every pixel, facing, lift, halo in em, antialiasing near, far and at an angle,
-follow, 200k glyphs in one draw).
+CPU mirror, depth at every pixel, facing, lift, halo in em and behind the fill, antialiasing near,
+far and at an angle, follow, 200k glyphs in one draw).

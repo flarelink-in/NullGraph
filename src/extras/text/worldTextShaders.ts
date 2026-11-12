@@ -94,11 +94,14 @@ function dataBindings(group: number, first: number): string {
  * A glyph is dropped when it has no shape, its label is hidden, its anchor is beyond maxDistance, or
  * its plane is seen from behind (a camera-facing label has no behind). Then its quad's bounding
  * sphere, the two opposite corners being a diameter, is tested against the six frustum planes: the
- * rows of viewProj, with WebGPU's depth range 0 ≤ z ≤ w. Last, the em's height on screen at the
- * sphere's centre, size · proj[1][1] · viewport.y / (2w), against minPixels. The two are compared
- * multiplied through by w: a centre at or behind the camera plane (w ≤ 0), where that height has no
- * meaning, leaves nothing positive on the right, and is kept. Every approximation errs toward
- * drawing (design §6's table).
+ * rows of viewProj, with WebGPU's depth range 0 ≤ z ≤ w. Last, the most an em can measure on screen
+ * at the sphere's centre, however the glyph is turned, against minPixels. Facing the camera that is
+ * size · proj[1][1] · viewport.y / (2w). A perspective projection stretches what is turned toward
+ * the eye away from the view's axis, by the eye's distance over w: `lean` is the centre's sideways
+ * place in view space (nothing, for an orthographic camera), so length(lean, w) / |w| is that
+ * stretch, and 1 on the axis. The two sides are compared multiplied through by w · |w|: a centre at
+ * or behind the camera plane (w ≤ 0), where that height has no meaning, leaves nothing positive on
+ * the right, and is kept. Every approximation errs toward drawing (design §6's table).
  */
 export function buildWorldTextCullWGSL(): string {
     return /* wgsl */ `
@@ -132,7 +135,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var k = 0u; k < 6u; k++) {
         if (dot(planes[k], centre) < -radius * length(planes[k].xyz)) { return; }
     }
-    if (L.size * camera.proj[1][1] * params.viewport.y < params.minPixels * 2.0 * dot(rows[3], centre)) { return; }
+    let clip = camera.viewProj * centre;
+    let lean = (camera.proj[2].xy * clip.w - clip.xy * camera.proj[2].w) / vec2<f32>(camera.proj[0][0], camera.proj[1][1]);
+    if (L.size * camera.proj[1][1] * params.viewport.y * length(vec3<f32>(lean, clip.w)) < params.minPixels * 2.0 * clip.w * abs(clip.w)) { return; }
     let slot = atomicAdd(&drawArgs[1], 1u);
     visible[slot] = i;
 }

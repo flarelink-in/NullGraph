@@ -257,7 +257,7 @@ function cullMirror(cam, eye, models, text, { maxDistance = Infinity, minPixels 
     const of = (a, b, s) => ({ p: a.map((x, i) => x + s * b[i]), k: Math.hypot(a[0], a[1], a[2]) + Math.abs(s) * Math.hypot(b[0], b[1], b[2]) });
     const planes = [of(r3, r0, 1), of(r3, r0, -1), of(r3, r1, 1), of(r3, r1, -1), of(r2, r2, 0), of(r3, r2, -1)];
     const at = (p, c) => p[0] * c[0] + p[1] * c[1] + p[2] * c[2] + p[3];
-    const p11 = cam.projectionMatrix[5];
+    const P = cam.projectionMatrix, p11 = P[5];
     const out = { kept: [], hidden: 0, far: 0, back: 0, behind: 0, off: 0, small: 0, tight: 0 };
     const frames = models.map(l => (l.hidden ? null : frameOf(l, cam)));
     for (let i = 0; i < text.glyphCount; i++) {
@@ -286,10 +286,14 @@ function cullMirror(cam, eye, models, text, { maxDistance = Infinity, minPixels 
         }
         const w = at(r3, centre);
         if (outside) { out[w <= 0 ? 'behind' : 'off']++; out.tight += tight; continue; }
-        // The em's height on screen at the sphere's centre, size · proj[1][1] · viewport.y / (2 w), against minPixels.
+        // The most an em can measure on screen at the sphere's centre, however it is turned, against minPixels:
+        // size · proj[1][1] · viewport.y / (2 w), times the stretch a projection gives what is turned toward the
+        // eye away from the axis. `lean` is the centre's sideways place in view space; both sides times w · |w|.
         if (minPixels > 0) {
-            tight ||= Math.abs(w) < TIGHT * scale || Math.abs(l.size * p11 * H - minPixels * 2 * w) < TIGHT * minPixels * 2 * Math.abs(w);
-            if (w > 0 && l.size * p11 * H < minPixels * 2 * w) { out.small++; out.tight += tight; continue; }
+            const lean = [(P[8] * w - at(r0, centre) * P[11]) / P[0], (P[9] * w - at(r1, centre) * P[11]) / P[5]];
+            const most = l.size * p11 * H * Math.hypot(lean[0], lean[1], w), least = minPixels * 2 * w * Math.abs(w);
+            tight ||= Math.abs(w) < TIGHT * scale || Math.abs(most - least) < TIGHT * Math.abs(least);
+            if (most < least) { out.small++; out.tight += tight; continue; }
         }
         out.kept.push(i);
         out.tight += tight;
@@ -467,6 +471,69 @@ const c6 = Math.cos(6 * RAD), s6 = Math.sin(6 * RAD);
     check('WX1: setLabelPosition and setLabelOrientation move and turn a drawn label; setLabelHidden hides and shows it',
         within(before, wantBefore) && within(after, wantAfter) && hidden === null && within(shown, wantAfter),
         `first ${fmt(before)} want ${fmt(wantBefore)}; moved and turned ${fmt(after)} want ${fmt(wantAfter)}; hidden ${fmt(hidden)}; shown ${fmt(shown)}`);
+}
+{
+    // The setters above worked on a system's first label, and for index 0 a record of any size starts
+    // at the same place: 0. A system that kept records of another size, or stepped through them by the
+    // other system's stride, would be right for that label and wrong for every other (a screen system
+    // built with 16-float records passed every GPU check of both suites). Here each system has three
+    // labels. The first frame draws all six; then only the third of each is moved (the plane label
+    // turned as well), hidden and shown again, so that only its record is written and sent.
+    const t = makeTargets(), pass = scenePass(t, 'WX1 third');
+    const world = new WorldTextSystem(engine, atlas, { maxLabels: 3, maxGlyphs: 3 });
+    world.createDrawBatch(pass, { targetFormat: 'rgba8unorm' });
+    const screen = new TextSystem(engine, atlas, { maxLabels: 3, maxGlyphs: 3 });
+    screen.createDrawBatch(pass, { targetFormat: 'rgba8unorm' });
+    const PX = 40;
+    // Plane labels across the frame's upper half and screen labels across its lower half, one to a third of its width.
+    const signs = [[-6, 2, 0], [-1, 2, 0], [3.5, 2, 0]].map(position => ({ text: 'B', position, size: 2 }));
+    const pins = [[-5, -2.5, 0], [0, -2.5, 0], [4, -2.5, 0]].map(position => ({ text: 'B', position, sizePx: PX }));
+    signs.forEach((l, i) => world.setLabel(i, l));
+    pins.forEach((l, i) => screen.setLabel(i, l));
+    const signBox = (l) => bounds(boxPx(camera, l, SHAPES.B.outer));
+    const pinBox = (l) => {
+        const a = project(camera, l.position), x = Math.floor(a.x + 0.5), y = Math.floor(a.y + 0.5);   // snapped to a pixel
+        const [bl, bb, br, bt] = SHAPES.B.outer;
+        return { x0: x + bl * PX, y0: y - bt * PX, x1: x + br * PX, y1: y - bb * PX };
+    };
+    const region = (k, lower) => ({ x0: Math.round(k * W / 3), y0: lower ? H / 2 : 0, x1: Math.round((k + 1) * W / 3), y1: lower ? H : H / 2 });
+    const shoot = async () => {
+        world.upload();
+        screen.upload();
+        engine.render([...world.getComputeStages(), ...screen.getComputeStages(), pass]);
+        const img = await readRGBA8(t.color);
+        const drawnIn = (r) => bbox(img, 128, r.x0, r.y0, r.x1, r.y1);
+        return { signs: [0, 1, 2].map(k => drawnIn(region(k, false))), pins: [0, 1, 2].map(k => drawnIn(region(k, true))) };
+    };
+
+    const first = await shoot();
+    const movedSign = { ...signs[2], position: [4.2, 3.4, 0.3], right: [0.8, 0.2, -0.5], up: [-0.1, 1, 0.2] };
+    const movedPin = { ...pins[2], position: [5, -3.5, 0] };
+    world.setLabelPosition(2, ...movedSign.position);
+    world.setLabelOrientation(2, movedSign.right, movedSign.up);
+    screen.setLabelPosition(2, ...movedPin.position);
+    const moved = await shoot();
+    world.setLabelHidden(2, true);
+    screen.setLabelHidden(2, true);
+    const hidden = await shoot();
+    world.setLabelHidden(2, false);
+    screen.setLabelHidden(2, false);
+    const shown = await shoot();
+
+    const wantFirst = { signs: signs.map(signBox), pins: pins.map(pinBox) };
+    const wantMoved = { signs: [...wantFirst.signs.slice(0, 2), signBox(movedSign)], pins: [...wantFirst.pins.slice(0, 2), pinBox(movedPin)] };
+    const wantHidden = { signs: [...wantFirst.signs.slice(0, 2), null], pins: [...wantFirst.pins.slice(0, 2), null] };
+    const same = (got, want) => ['signs', 'pins'].every(kind => got[kind].every((g, k) => (want[kind][k] ? within(g, want[kind][k]) : g === null)));
+    // A fair test only if each label, before and after, is alone in the part of the frame it is looked for in.
+    const inside = (b, r) => b.x0 >= r.x0 + 2 && b.x1 <= r.x1 - 2 && b.y0 >= r.y0 + 2 && b.y1 <= r.y1 - 2;
+    const apart = ['signs', 'pins'].every(kind => [wantFirst, wantMoved].every(w => w[kind].every((b, k) => inside(b, region(k, kind === 'pins')))));
+    const third = (s) => `plane ${fmt(s.signs[2])}, screen ${fmt(s.pins[2])}`;
+    const others = (s) => [s.signs[0], s.signs[1], s.pins[0], s.pins[1]].map(fmt).join(' ');
+    check('WX1: the setters reach a label that is not its system\'s first — the third label of a world system and of a screen system is moved (the plane label turned too), hidden and shown, and the other two stay (±1 px)',
+        apart && same(first, wantFirst) && same(moved, wantMoved) && same(hidden, wantHidden) && same(shown, wantMoved),
+        `the third labels: first ${third(first)} want ${third(wantFirst)}; moved ${third(moved)} want ${third(wantMoved)}; hidden ${third(hidden)}; ` +
+        `shown ${third(shown)}. The other four: first ${others(first)}; after the moves ${others(moved)}; with the third hidden ${others(hidden)}; ` +
+        `want ${others(wantFirst)}`);
 }
 
 {
@@ -648,6 +715,60 @@ const c6 = Math.cos(6 * RAD), s6 = Math.sin(6 * RAD);
         count === 1 && kept[0] === 0 && left !== null && right === null,
         `em heights ${pxPerEm(camera, big).toFixed(2)} and ${pxPerEm(camera, small).toFixed(2)} px; kept glyphs [${kept}]; drawn: ${fmt(left)} and ${fmt(right)}`);
 }
+{
+    // minPixels away from the view's axis, where a perspective projection stretches what is turned toward the
+    // eye. Three labels 7 units to a side, 10 in front of the eye (the view's edge is at 7.7), each em measured
+    // by projecting it, not by the cull's formula. Two lie on a plane that faces the eye: one with an em of
+    // 9 px, which must be drawn (facing the camera at that depth it would be under 8 px, and a cull that measured
+    // it so would drop it), one with an em of 7 px, which must not. The third faces the camera with an em of
+    // 7 px: it is kept, because the cull allows for a glyph turned any way. That is the direction it errs in.
+    const t = makeTargets(), pass = scenePass(t, 'WX3 minPixels off the axis');
+    const text = new WorldTextSystem(engine, atlas, { maxLabels: 3, maxGlyphs: 6, minPixels: 8 });
+    const batch = text.createDrawBatch(pass, { targetFormat: 'rgba8unorm' });
+    const toward = (x) => ({ right: [EYE[2], 0, x], up: [0, 1, 0] });                  // a plane whose normal points at the eye
+    const sized = (l, want) => {                                                      // the size whose em is `want` px here: perspective is not linear in it
+        let size = 0.1;
+        for (let k = 0; k < 4; k++) size *= want / pxPerEm(camera, { ...l, size });
+        return { ...l, size };
+    };
+    const seen = sized({ text: 'B', position: [7, 2, 0], ...toward(7) }, 9);
+    const small = sized({ text: 'B', position: [7, -2, 0], ...toward(7) }, 7);
+    const billboard = sized({ text: 'B', position: [-7, 0, 0], facing: 'camera' }, 7);
+    [seen, small, billboard].forEach((l, i) => text.setLabel(i, l));
+    frame(text, pass);
+    const [, count] = await readArgs(batch);
+    const kept = (await readU32(batch.storageBuffer, count)).sort((a, b) => a - b);
+    const ems = [seen, small, billboard].map(l => pxPerEm(camera, l));
+    const facingIt = pxPerEm(camera, { ...seen, right: [1, 0, 0] });                   // the same em, parallel to the screen
+    check('WX3: minPixels 8 away from the axis — a plane label facing the eye is drawn with an em of 9 px (under 8 px if it faced the camera) and dropped with one of 7 px; a camera-facing em of 7 px is kept',
+        kept.join() === '0,2' && Math.abs(ems[0] - 9) < 0.05 && Math.abs(ems[1] - 7) < 0.05 && Math.abs(ems[2] - 7) < 0.05 && facingIt < 7.6,
+        `em on screen ${ems.map(v => v.toFixed(2)).join(', ')} px; the first, parallel to the screen: ${facingIt.toFixed(2)} px; kept glyphs [${kept}] want [0,2]`);
+    text.destroy();
+}
+{
+    // §6: a glyph whose centre is at or behind the camera plane (w ≤ 0) is never dropped for its size. Any
+    // minPixels a screen could hold leaves that rule nothing to do (so near the eye an em is enormous), so
+    // this one is absurd on purpose: a million pixels. It drops the label in front of the eye, as it must,
+    // and still keeps the camera-facing glyph whose centre is 0.2 behind the eye and whose quad reaches in front.
+    const t = makeTargets(), pass = scenePass(t, 'WX3 minPixels behind');
+    const text = new WorldTextSystem(engine, atlas, { maxLabels: 2, maxGlyphs: 2, minPixels: 1e6 });
+    const batch = text.createDrawBatch(pass, { targetFormat: 'rgba8unorm' });
+    const [pl, pb, pr, pt] = PLANES[atlas.glyphIndex('B'.codePointAt(0))];
+    const models = [
+        { text: 'B', position: [0, 0, 0], size: 1 },
+        { text: 'B', position: [-(pl + pr) / 2, -(pb + pt) / 2, EYE[2] + 0.2], size: 1, facing: 'camera' },
+    ];
+    models.forEach((m, i) => text.setLabel(i, m));
+    frame(text, pass);
+    const [, count] = await readArgs(batch);
+    const kept = await readU32(batch.storageBuffer, count);
+    const cpu = cullMirror(camera, EYE, models, text, { minPixels: 1e6 });
+    const w = project(camera, place(frameOf(models[1], camera), models[1], [(pl + pr) / 2, (pb + pt) / 2])).w;
+    check('WX3: a glyph whose centre is behind the camera plane is never dropped for its size — kept under a minPixels of a million, which drops the label in front',
+        kept.join() === '1' && cpu.kept.join() === '1' && cpu.small === 1 && w < 0,
+        `kept glyphs [${kept}] want [1]; the mirror keeps [${cpu.kept}] and drops ${cpu.small} for its size; the kept glyph's centre has w ${w.toFixed(2)}`);
+    text.destroy();
+}
 
 // ---------------------------------------------------------------------------
 // WX4 — depth at every fragment: a label that passes through a wall
@@ -826,6 +947,63 @@ const c6 = Math.cos(6 * RAD), s6 = Math.sin(6 * RAD);
         corner[0] < 32 && inRing[0] > 200 && inRing[1] < 32,
         `asked for 1 em: the quad's corner is ${corner.slice(0, 3)}, the ring 0.06 em outside the box is ${inRing.slice(0, 3)}`);
 }
+{
+    // The halo lies BEHIND the fill, and both lie over the scene. White text cannot show it: where the
+    // two overlap, white already holds all the red a halo could add, so a halo drawn over the fill reads
+    // the same (a fault put into the shader on a device passed every check above). A green glyph with a
+    // red halo over a blue surface keeps the three layers in three channels: at the glyph's middle the
+    // fill over the halo over the surface, in the ring the halo over the surface, beyond the ring the
+    // surface alone. Once opaque, and once with both colours half transparent. The lines that do this
+    // are shared with the screen labels, so a screen label stands beside each plane label.
+    const t = makeTargets(), pass = scenePass(t, 'WX7 layers');
+    const SURFACE = [0, 0, 0.25];
+    solidQuad(pass, [[-9, -7, -1], [9, -7, -1], [-9, 7, -1], [9, 7, -1]], SURFACE);
+    const world = new WorldTextSystem(engine, atlas, { maxLabels: 2, maxGlyphs: 2 });
+    world.createDrawBatch(pass, { targetFormat: 'rgba8unorm' });
+    const screen = new TextSystem(engine, atlas, { maxLabels: 2, maxGlyphs: 2 });
+    screen.createDrawBatch(pass, { targetFormat: 'rgba8unorm' });
+    const EM = 0.08, PX = 60;                        // the halo's width in em; a screen label's em in pixels
+    const paints = [{ color: [0, 1, 0, 1], halo: [1, 0, 0, 1] }, { color: [0, 1, 0, 0.5], halo: [1, 0, 0, 0.5] }];
+    const cases = [];
+    paints.forEach((paint, i) => {
+        const sign = { text: 'B', position: [-6 + 3.5 * i, 1.5, 0], size: 3, color: paint.color, halo: { color: paint.halo, width: EM } };
+        const pinned = { text: 'B', position: [1.5 + 3 * i, 1.5, 0], sizePx: PX, color: paint.color, halo: { color: paint.halo, width: EM * PX } };
+        world.setLabel(i, sign);
+        screen.setLabel(i, pinned);
+        const a = project(camera, pinned.position);
+        const anchor = [Math.floor(a.x + 0.5), Math.floor(a.y + 0.5)];   // a screen label's anchor is snapped to a pixel
+        cases.push({ name: 'plane label', paint, at: (c) => emPx(camera, sign, c) });
+        cases.push({ name: 'screen label', paint, at: (c) => [anchor[0] + c[0] * PX, anchor[1] - c[1] * PX] });
+    });
+    world.upload();
+    screen.upload();
+    engine.render([...world.getComputeStages(), ...screen.getComputeStages(), pass]);
+    const img = await readRGBA8(t.color);
+    await saveImage('text-world-wx7-layers', img, W, H);
+
+    // The box's middle; 0.04 em outside its left edge, in the ring; 0.11 em outside, past the ring and still in the quad.
+    const POINTS = { middle: [0.25, 0.25], ring: [-0.04, 0.25], beyond: [-0.11, 0.25] };
+    const stored = (v) => Math.round(v * 255) / 255;                     // a colour is kept in 8 bits a channel (§4)
+    // One layer over another: its colour by its alpha, and what that alpha leaves of the layer below.
+    const over = (top, below) => [0, 1, 2].map(k => top[k] * stored(top[3]) + below[k] * (1 - stored(top[3])));
+    for (const c of cases) {
+        const ring = over(c.paint.halo, SURFACE);
+        c.want = { middle: over(c.paint.color, ring), ring, beyond: SURFACE };
+        c.got = {};
+        for (const [where, em] of Object.entries(POINTS)) {
+            const [x, y] = c.at(em);
+            c.got[where] = px(img, Math.floor(x), Math.floor(y)).slice(0, 3);
+        }
+        c.right = Object.keys(POINTS).every(where => c.got[where].every((v, k) => Math.abs(v - c.want[where][k] * 255) <= 2));
+    }
+    const say = (list) => list.map(c => `${c.name}: ` + Object.keys(POINTS)
+        .map(where => `${where} ${c.got[where]} want ${c.want[where].map(v => Math.round(v * 255))}`).join(', ')).join('; ');
+    const opaque = cases.filter(c => c.paint === paints[0]), half = cases.filter(c => c.paint === paints[1]);
+    check('WX7: the halo lies behind the fill — a green glyph is green inside its red halo, over a blue surface (each channel ±2 of 255; a plane label and a screen label)',
+        opaque.every(c => c.right), say(opaque));
+    check('WX7: half transparent, they are three layers — the fill over the halo over the surface behind (each channel ±2 of 255; a plane label and a screen label)',
+        half.every(c => c.right), say(half));
+}
 
 // ---------------------------------------------------------------------------
 // WX8 — antialiasing: an edge's ramp is about one pixel wide, near and far, and what §7's formula gives
@@ -917,10 +1095,22 @@ const c6 = Math.cos(6 * RAD), s6 = Math.sin(6 * RAD);
 // ---------------------------------------------------------------------------
 {
     const t = makeTargets(), pass = scenePass(t, 'WX9');
-    const follow = device.createBuffer({ size: 3 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    device.queue.writeBuffer(follow, 0, new Float32Array([-2, 0, 0, 0, 300, 0, 0, 0, 301, 0, 0, 0]));
+    // A followed record is five floats here, its position the middle three. The floats beside it are
+    // not the system's to read: were one taken for part of a position (the offset dropped, or stride
+    // and offset mixed up), 9 would carry the label out of the view. This buffer first held four floats
+    // a record with the position first, which could not have shown the offset dropped.
+    //
+    // What it cannot show, on these hosts, is a label that follows nothing being sent to look a record
+    // up. Its index, 0xFFFFFFFF, runs far past the buffer's end, and Direct3D 12 answers such a read
+    // with zero (measured under Node/Dawn on both adapters and in Chrome), which leaves the label
+    // where it is. A device that clamps the read instead would hand it the buffer's last float, the 9.
+    // So the shader's test for "follows nothing" is held in its text: WT5, test/text-world.test.mjs.
+    const STRIDE = 5, OFFSET = 1, BESIDE = 9;
+    const followed = [[-2, 0, 0], [300, 0, 0], [301, 0, 0]];
+    const follow = device.createBuffer({ size: followed.length * STRIDE * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(follow, 0, new Float32Array(followed.flatMap(p => [BESIDE, ...p, BESIDE])));
     const text = new WorldTextSystem(engine, atlas, {
-        maxLabels: 4, maxGlyphs: 8, maxDistance: 100, follow: { buffer: follow, strideFloats: 4, positionOffset: 0 },
+        maxLabels: 4, maxGlyphs: 8, maxDistance: 100, follow: { buffer: follow, strideFloats: STRIDE, positionOffset: OFFSET },
     });
     const batch = text.createDrawBatch(pass, { targetFormat: 'rgba8unorm' });
     const rider = { text: 'B', follow: 0, position: [0, 0.5, 0], size: 2 };
@@ -941,7 +1131,7 @@ const c6 = Math.cos(6 * RAD), s6 = Math.sin(6 * RAD);
     const move = engine.createComputeStage({
         name: 'move followed', dispatchCount: [1, 1, 1],
         shaderCode: `@group(0) @binding(0) var<storage, read_write> p: array<f32>;
-                     @compute @workgroup_size(1) fn cs_main() { p[0] = p[0] + 1.5; }`,
+                     @compute @workgroup_size(1) fn cs_main() { p[${OFFSET}] = p[${OFFSET}] + 1.5; }`,   // record 0's x
     });
     engine.setComputePassBindGroup(move, [{ binding: 0, resource: { buffer: follow } }], 0);
     let labelWrites = 0;
