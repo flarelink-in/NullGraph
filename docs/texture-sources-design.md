@@ -3,8 +3,8 @@
 **Module:** core (new `SourceTexture` and `MipmapGenerator`, exported from `null-graph`; `TextureManager`
 unchanged) · **Phase:** B3.1 · **Status:** designed 2026-11-11; revised and reviewed 2026-11-12;
 **built 2026-11-12 and committed on `world-text`, not merged: every gate run on Node and Chrome, on
-the AMD and the NVIDIA adapter (Results); an outside review answered. Awaiting the user: the two
-size lines (§13.1), so the budgets stay gated.** · **Asked:** 2026-11-11 (the user, for
+the AMD and the NVIDIA adapter (Results); an outside review answered; the size lines and TG2's
+criteria approved by the user the same day.** · **Asked:** 2026-11-11 (the user, for
 in-scene UI: "the 2 additions are helpful, so let's add them") · **Companion:**
 [`text-world-design.md`](./text-world-design.md) (B3.2)
 
@@ -365,7 +365,7 @@ import map, so the entry's `gl-matrix` import is a bundler's to resolve there (�
 | T6 | the generated WGSL, both pipelines | parses (`wgsl_reflect`), `vs_main` and `fs_main`, its one binding used, no backtick (quoting hazard) |
 | T7 | errors | each message pattern of §11, including context and remedy |
 | T8 | teardown | `destroy()` destroys the texture and its staging; twice is harmless; `update()` after it throws |
-| T9 | size and tree-shaking | a bundle of `NullGraph` alone contains none of the two files' WGSL or messages, and its size is printed (6,067 B min+gzip at `eff44ba`, §3; the 1.2.1 release moves it); the sizes of `SourceTexture` and `MipmapGenerator` are measured and recorded, and the lines the test holds them to are proposals until they are explicitly approved (§13.1) |
+| T9 | size and tree-shaking | a bundle of `NullGraph` alone contains none of the two files' WGSL or messages, and its size is printed (6,067 B min+gzip at `eff44ba`, §3; the 1.2.1 release moves it); the sizes of `SourceTexture` and `MipmapGenerator` are measured and recorded, and the lines the test holds them to are proposals until they are explicitly approved (§13.1): approved on 2026-11-12 at 3,150 B and 1,900 B |
 
 **GPU** (`test/textures-gpu`, `npm run test:gpu -- --only textures`; both hosts unless marked):
 
@@ -426,7 +426,8 @@ angles; visual inspection supplements numeric checks. Missing hardware is **not 
 this section as history, and decide nothing.
 
 - **Approval:** written on 2026-11-12 in answer to an outside review whose findings the user asked
-  to be fixed. The user has not signed these criteria separately.
+  to be fixed, and approved by the user as written the same day ("yes i accept both of
+  recommendations").
 - **Execution:** Results, "B3.1 built".
 
 The data is fixed-seed noise at 37 × 23, 61 × 1, 1 × 47, 255 × 3 and 250 × 130, in `rgba8unorm` and
@@ -609,8 +610,8 @@ session wrote both modules and both suites, and was cut off by its usage limit a
 first passed. A second wired `test:core`, watched the tests fail (mutations), made the pictures and
 wrote the reference. Then an outside review was answered (below), and at the user's word device
 loss, a worker, the browser's own refusals, decoded video and the engine were put under test.
-**Committed on `world-text` at the user's word; not merged, not pushed.** Calling B3.1 complete
-stays the user's: the size lines are not approved (the end of this section).
+**Committed on `world-text` at the user's word; not merged, not pushed.** The two decisions left
+open were closed by the user the same day (the end of this section), who then asked for B3.2.
 
 **What exists.** `src/core/MipmapGenerator.ts` and `src/core/SourceTexture.ts`; two `export *` lines
 in `src/core/index.ts`; `test/core-textures.test.mjs` (T1–T12, the last file of `npm run test:core`);
@@ -740,8 +741,8 @@ every host that runs them.
 **Sizes (T9), min+gzip.** `NullGraph` alone is 6,067 B with the two export lines and without them, and
 its unminified code is the same text. The whole core entry grows from §3's 6,522 B to 9,075 B.
 `SourceTexture` with its generator is 3,056 B. `MipmapGenerator` alone, with `MipChain`, `MIP_FORMATS`
-and `mipLevelCountFor`, is 1,826 B. The test's lines are 3,150 B and 1,900 B: **proposed, not
-approved** (§13.1).
+and `mipLevelCountFor`, is 1,826 B. The test's lines are 3,150 B and 1,900 B: **approved by the user
+on 2026-11-12** (§13.1), and budgets since.
 
 **Cost (§9.1).** The default plan (staging, premultiply pass, full chain) in `rgba8unorm-srgb`, in
 milliseconds. The first figure of each pair is the time the calls take to return, the second the time
@@ -803,9 +804,10 @@ wide-gamut or HDR source (not a v1 contract). A shared or a service worker. Suit
 entries are byte-identical were not re-run beyond those in the table (`test:film`,
 `test:environment`, `test:inference` among them).
 
-**Open, the user's.**
-1. The size lines, 3,150 B and 1,900 B as proposed, or others. No time ceiling is proposed: the
-   measurements above are the baseline, and correctness and I3 are the hard gates.
-2. §10.2's criteria as written: they were set down because the user asked for the review's findings
-   to be fixed, and have not been signed apart from that.
-3. Merging `world-text`, and B3.2.
+**Decided by the user, 2026-11-12** ("yes i accept both of recommendations and u can proceed with
+implementation of B3.2").
+1. The size lines are 3,150 B and 1,900 B. No time ceiling is set: the measurements above are the
+   baseline, and correctness and I3 are the hard gates.
+2. §10.2's criteria stand as written.
+
+**Open, the user's.** Merging `world-text`.

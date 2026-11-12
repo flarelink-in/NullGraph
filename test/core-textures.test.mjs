@@ -17,9 +17,8 @@ const TU = globalThis.GPUTextureUsage;
 
 const { SourceTexture, MipmapGenerator, MipChain, MIP_FORMATS, mipLevelCountFor } = await import('../dist/index.js');
 
-// T9's size lines, in bytes min+gzip. PROPOSED, not approved: the sizes measured are 3,056 and 1,826
-// (the design's Results), and the design asks for an explicit approval before a line counts as a
-// budget (§13.1). Never raise one to pass a build.
+// T9's size lines, in bytes min+gzip. Budgets: approved by the user on 2026-11-12, over measured
+// sizes of 3,056 and 1,826 (the design's Results, §13.1). Never raise one to pass a build.
 const SOURCE_TEXTURE_CEILING = 3150, MIPMAP_GENERATOR_CEILING = 1900;
 
 let failures = 0;
