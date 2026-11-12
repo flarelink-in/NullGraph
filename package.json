@@ -1,6 +1,6 @@
 {
   "name": "null-graph",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A direct-to-GPU rendering framework for massive web worlds. Zero scene graph.  Infinite scale.",
   "type": "module",
   "author": "Vikas Kumar Singh",
@@ -123,7 +123,7 @@
     "spike:ort-counts": "node test/gpu/run-harness.mjs test/spikes/ort/counts.js __ORT_SPIKE_RESULTS__",
     "render": "node test/gpu/render.mjs",
     "test:agent-kit": "node --test test/agent-kit.test.mjs",
-    "test:post": "node test/post-arena.test.mjs && node test/post-pool.test.mjs && node test/post-shader-gen.test.mjs",
+    "test:post": "node test/post-arena.test.mjs && node test/post-pool.test.mjs && node test/post-shader-gen.test.mjs && node test/post-chain-release.test.mjs",
     "test:geometry": "node test/geometry-meshlets.test.mjs",
     "test:loaders": "node --test test/loaders-*.test.mjs",
     "test:visibility": "node test/visibility-cull.test.mjs && node test/material-bridge.test.mjs && node test/visibility-lifecycle.test.mjs && node --test test/visibility-hook.test.mjs test/visibility-lod.test.mjs",

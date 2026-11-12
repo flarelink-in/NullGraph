@@ -106,6 +106,17 @@ Proxy fields at a glance:
 | `RectAreaLightProxy` | `position`, `direction`, `width`, `height`, `color`, `intensity` |
 | `TorchLightProxy` | `position`, `direction`, `radius`, `innerConeAngle`, `outerConeAngle`, `flickerIntensity`, `flickerSpeed`, `color`, `intensity` |
 
+**Ambient and hemisphere lights are not fills** (1.2.1). Every light reaches a material through the same loop, as a
+colour, a direction and an attenuation, and the material applies N·L to it.
+- An `AmbientLightProxy` comes from straight above, direction `(0, 1, 0)` with attenuation 1. Faces pointing down get
+  none of it.
+- A `HemisphereLightProxy` comes from its `direction`. Its `groundColor` is stored, but no shader reads it.
+- Neither lights every face evenly. For a floor under every face, use `LambertMaterial`'s `ambient`. The PBR fragment
+  adds a fixed `0.3 × albedo` when it has no indirect lighting.
+
+A `direction` of `(0, 0, 0)`, on any light that has one, normalizes to NaN in the shader. Give every direction a
+length.
+
 Because the data is just a flat array, you can compute all of it in a Web Worker and hand the
 `Float32Array` to the system with zero copies.
 

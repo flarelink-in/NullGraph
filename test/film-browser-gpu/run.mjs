@@ -5,7 +5,7 @@
 //        [--timeout 300] [--out dir] [--chrome path]
 //
 // Run `npm run build:lib` first: the page loads dist/film.js and dist/index.js through an import map, as an
-// app without a bundler would. Cases: G1-pattern, G1-kerr, G2, G3, G3-kerr-4k, G5, G6, G9-cancel, G9-responsive,
+// app without a bundler would. Cases: G1-pattern, G1-kerr, G2, G3, G3-kerr-4k, G10-encoder-preference (1.2.1), G5, G6, G9-cancel, G9-responsive,
 // G9-background, G9-lost, G9-crash (cases.js, F2); G2-png, G4, G5-storage, G7 (with its other tab, G7-peer) and
 // G8 (storage-cases.js, F3); G4-long, a 60 s 4K film, only when named or with --long. For each GPU this starts its
 // own Chrome (headless unless --headed; the GTX 1650 through --force_high_performance_gpu, since Chrome on Windows
@@ -46,8 +46,8 @@ const option = (name, fallback) => {
 };
 const list = (name, fallback) => option(name, fallback).split(',').map(s => s.trim()).filter(Boolean);
 
-const ALL = ['G1-pattern', 'G1-kerr', 'G2', 'G2-png', 'G3', 'G3-kerr-4k', 'G4', 'G4-long', 'G5', 'G5-storage', 'G6', 'G7', 'G8', 'G9-cancel', 'G9-responsive',
-    'G9-background', 'G9-lost', 'G9-crash'];
+const ALL = ['G1-pattern', 'G1-kerr', 'G2', 'G2-png', 'G3', 'G3-kerr-4k', 'G10-encoder-preference', 'G4', 'G4-long', 'G5', 'G5-storage', 'G6', 'G7', 'G8',
+    'G9-cancel', 'G9-responsive', 'G9-background', 'G9-lost', 'G9-crash'];
 /** G4-long (a 60 s 4K film: minutes on the iGPU) runs when named, or with --long. */
 const LONG = flag('long');
 const GPUS = list('gpu', 'amd,nvidia');

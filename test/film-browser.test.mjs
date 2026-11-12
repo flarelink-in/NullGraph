@@ -158,7 +158,9 @@ test('B2: readFilm completes a film and refuses, by name, what no encoder takes'
 
 test('B2: readOutput — the decided defaults (Q3, Q7), and refusals naming the option', () => {
     const d = readOutput();
-    assert.deepEqual(d, { container: 'mp4', codecs: ['avc'], bitrate: undefined, target: 'auto', name: 'film.mp4', memoryBudgetBytes: 256 * 1024 * 1024 });
+    assert.deepEqual(d, {
+        container: 'mp4', codecs: ['avc'], bitrate: undefined, hardwareAcceleration: 'no-preference', target: 'auto', name: 'film.mp4', memoryBudgetBytes: 256 * 1024 * 1024,
+    });
     assert.equal(DEFAULT_MEMORY_BUDGET, 268435456);
     assert.deepEqual(readOutput({ container: 'webm' }).codecs, ['vp9', 'av1']);
     assert.deepEqual(DEFAULT_CODECS.mp4, ['avc'], 'Q7: MP4 is H.264 alone unless the app opts in');
@@ -168,7 +170,13 @@ test('B2: readOutput — the decided defaults (Q3, Q7), and refusals naming the 
     const refuses = (output, pattern) => assert.throws(() => readOutput(output), pattern);
     refuses({ container: 'avi' }, /output\.container must be "mp4", "webm" or "png"; got "avi"/);
     // F3: a PNG sequence, lossless and in OPFS only.
-    assert.deepEqual(readOutput({ container: 'png' }), { container: 'png', codecs: ['png'], bitrate: undefined, target: 'auto', name: 'film-frames', memoryBudgetBytes: DEFAULT_MEMORY_BUDGET });
+    assert.deepEqual(readOutput({ container: 'png' }), {
+        container: 'png', codecs: ['png'], bitrate: undefined, hardwareAcceleration: 'no-preference', target: 'auto', name: 'film-frames', memoryBudgetBytes: DEFAULT_MEMORY_BUDGET,
+    });
+    // 1.2.1: the encoder preference, each of WebCodecs' three; a PNG sequence has no encoder to prefer.
+    for (const h of ['no-preference', 'prefer-hardware', 'prefer-software']) assert.equal(readOutput({ hardwareAcceleration: h }).hardwareAcceleration, h);
+    refuses({ hardwareAcceleration: 'gpu' }, /output\.hardwareAcceleration must be "no-preference", "prefer-hardware", "prefer-software"; got "gpu"/);
+    refuses({ container: 'png', hardwareAcceleration: 'prefer-software' }, /output\.hardwareAcceleration is a video encoder's: a PNG sequence is not encoded by one/);
     refuses({ container: 'png', target: 'memory' }, /a PNG sequence is written to OPFS, a file a frame: output\.target must be "auto" or "opfs" for container "png"/);
     refuses({ container: 'png', target: { file: handle } }, /output\.target must be "auto" or "opfs" for container "png"/);
     refuses({ container: 'png', bitrate: 8e6 }, /output\.bitrate is a video's: a PNG sequence is lossless and takes none/);
@@ -393,9 +401,14 @@ export { frames, view, fitted, target, main };
     }
 });
 
-/** A stand-in browser with everything, and a stand-in mediabunny whose encoders stop at `maxPixels`. */
-function standIns({ maxPixels = 1920 * 1080, held = ['avc', 'hevc', 'vp9', 'av1'], encodable = ['avc', 'vp9'], estimate = { quota: 1e9, usage: 1e8 } } = {}) {
-    const calls = { encodable: [], getDirectory: 0, estimate: 0 };
+/**
+ * A stand-in browser with everything, and a stand-in mediabunny whose encoders stop at `maxPixels`; asked
+ * for its software encoder (1.2.1), at `softwareMaxPixels`.
+ */
+function standIns({
+    maxPixels = 1920 * 1080, softwareMaxPixels = maxPixels, held = ['avc', 'hevc', 'vp9', 'av1'], encodable = ['avc', 'vp9'], estimate = { quota: 1e9, usage: 1e8 },
+} = {}) {
+    const calls = { encodable: [], canEncode: [], getDirectory: 0, estimate: 0 };
     const scope = {
         navigator: {
             gpu: {},
@@ -416,9 +429,27 @@ function standIns({ maxPixels = 1920 * 1080, held = ['avc', 'hevc', 'vp9', 'av1'
             calls.encodable.push({ codecs, ...o, bitrate: o.quality.bitrate });
             return o.width * o.height <= maxPixels ? encodable.filter(c => codecs.includes(c)) : [];
         },
+        async canEncodeVideo(codec, o) {
+            calls.canEncode.push({ codec, width: o.width, height: o.height, hardwareAcceleration: o.hardwareAcceleration });
+            const max = o.hardwareAcceleration === 'prefer-software' ? softwareMaxPixels : maxPixels;
+            return o.width * o.height <= max && encodable.includes(codec);
+        },
     };
     return { scope, mediabunny, calls };
 }
+
+test('B8: probe — 1.2.1: a stated encoder preference is checked codec by codec, as the sink configures it; a refusal names it', async () => {
+    // The stand-in's hardware encoder stops at 1080p; its software one reaches 4K.
+    const s = standIns({ maxPixels: 1920 * 1080, softwareMaxPixels: 3840 * 2160 });
+    const soft = await probeFilm({ width: 3840, height: 2160, fps: 30, hardwareAcceleration: 'prefer-software', scope: s.scope, mediabunny: s.mediabunny });
+    assert.deepEqual(soft.codecs, ['avc']);
+    assert.deepEqual(s.calls.canEncode, [{ codec: 'avc', width: 3840, height: 2160, hardwareAcceleration: 'prefer-software' }]);
+    assert.equal(s.calls.encodable.length, 0, 'a stated preference was asked without it');
+    const hard = await probeFilm({ width: 3840, height: 2160, fps: 30, hardwareAcceleration: 'prefer-hardware', scope: s.scope, mediabunny: s.mediabunny });
+    assert.deepEqual(hard.codecs, []);
+    assert.ok(hard.reasons.some(r => r.startsWith('film: no WebCodecs encoder for 3840×2160 (avc, prefer-hardware); supported sizes on this browser: ')), hard.reasons.join(' | '));
+    await assert.rejects(probeFilm({ width: 64, height: 36, fps: 30, hardwareAcceleration: 'fast', scope: s.scope, mediabunny: s.mediabunny }), /output\.hardwareAcceleration must be/);
+});
 
 test('B8: probe — an empty scope says what is missing, and nothing is claimed', async () => {
     const support = await probeFilm({ width: 1920, height: 1080, fps: 60, scope: {} });
@@ -1306,6 +1337,20 @@ f2('B7: both sources stamp frames T(j) and D(j) in µs, and the track declares e
     }
 });
 
+f2('1.2.1: output.hardwareAcceleration is checked as it is configured, reaches the encoder and is reported; unstated, nothing changes', async () => {
+    const run = await film({ output: { hardwareAcceleration: 'prefer-software' } });
+    assert.equal(run.result?.status, 'completed', String(run.error));
+    assert.equal(run.mb.sources[0].config.hardwareAcceleration, 'prefer-software');
+    assert.deepEqual(run.mb.canEncode, [{ codec: 'avc', hardwareAcceleration: 'prefer-software' }], 'the codec is checked under the preference the encoder gets');
+    assert.equal(run.result.report.output.hardwareAcceleration, 'prefer-software');
+    assert.equal(run.result.report.encoderConfig.hardwareAcceleration, 'prefer-software');
+    released(run, 'prefer-software');
+    // Unstated: the browser's choice, asked as before 1.2.1 (getEncodableVideoCodecs, no preference).
+    const plain = await film();
+    assert.equal(plain.mb.sources[0].config.hardwareAcceleration, 'no-preference');
+    assert.equal(plain.mb.canEncode, undefined, 'no codec was checked codec by codec');
+});
+
 f2('B7: hashes are SHA-256 of each frame\'s exact bytes, equal run to run; a film can be hashed or measured with no video', async () => {
     const a = await film({ output: false, hashes: true });
     const b = await film({ output: false, hashes: true });
@@ -1377,7 +1422,7 @@ f2('§4.8: the report says what was made, how, on what, and when each state bega
     assert.deepEqual([report.bytes, report.achievedBitrate], [6000, Math.round(6000 * 8 / (6 / 60))]);
     assert.deepEqual(report.encoderConfig, { codec: 'avc1.640028', width: 64, height: 36, hardwareAcceleration: 'no-preference' });
     assert.deepEqual(report.output, {
-        container: 'mp4', codecs: ['avc'], codec: 'avc', bitrate: bitrateFor(64, 36, 60), target: 'memory',
+        container: 'mp4', codecs: ['avc'], codec: 'avc', bitrate: bitrateFor(64, 36, 60), hardwareAcceleration: 'no-preference', target: 'memory',
         targetReason: 'memory, within its 268.4 MB budget, because OPFS (navigator.storage.getDirectory) is not available here',
         memoryBudgetBytes: DEFAULT_MEMORY_BUDGET, name: 'film.mp4',
     });

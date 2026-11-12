@@ -153,6 +153,18 @@ export class NullGraph {
         return pass;
     }
 
+    /**
+     * Forget a pass made by {@link createPass} (1.2.1): `render()` without a sequence stops drawing it,
+     * and the engine no longer holds it. Its batches are not touched: clear them first
+     * ({@link clearBatch}) to free their buffers. True when the engine was holding it.
+     */
+    public removePass(pass: RenderPassNode): boolean {
+        const index = this.passes.indexOf(pass);
+        if (index === -1) return false;
+        this.passes.splice(index, 1);
+        return true;
+    }
+
     public createComputeStage(config: ComputeStageConfig): ComputeStageNode {
         const stage = this.batchManager.createComputeStage(config);
         this.computeStages.push(stage);
@@ -169,8 +181,43 @@ export class NullGraph {
         return stage;
     }
 
+    /**
+     * Forget a stage made by {@link createComputeStage} or {@link createComputeStageAsync} (1.2.1). The
+     * engine holds every stage it makes until {@link destroy}; a world that replaces its stages removes
+     * the old ones, so their pipelines and bind groups can be collected once nothing else holds them. A
+     * sequence that still lists the stage still runs it: drop it from the sequence too. True when the
+     * engine was holding it.
+     */
+    public removeComputeStage(stage: ComputeStageNode): boolean {
+        const index = this.computeStages.indexOf(stage);
+        if (index === -1) return false;
+        this.computeStages.splice(index, 1);
+        return true;
+    }
+
     public createBatch(pass: RenderPassNode, config: PipelineConfig): RenderBatch {
         const batch = this.batchManager.createBatch(pass, config);
+        this.batches.push(batch);
+        return batch;
+    }
+
+    /**
+     * The same batch as {@link createBatch}, its render pipeline compiled with
+     * createRenderPipelineAsync (1.2.1): frames go on while it compiles, so a world can be rebuilt
+     * without freezing the one on screen. Nothing is allocated and the pass is untouched until the
+     * pipeline exists. A shader that does not compile rejects with an error naming the batch and what
+     * the device said about its WGSL; so does an engine destroyed before the batch is returned. The
+     * config is read once, at the call: changing or reusing it meanwhile changes nothing about this batch.
+     */
+    public async createBatchAsync(pass: RenderPassNode, config: PipelineConfig): Promise<RenderBatch> {
+        // Named as BatchManager names it, from the config as it is now.
+        const label = config.label ?? `${pass.name} #${pass.batches.length}`;
+        const batch = await this.batchManager.createBatchAsync(pass, config, () => !this.isDestroyed);
+        // destroy() may run between the batch's allocation and this continuation (the 1.2.1 review): it freed
+        // the batch's buffers with every other's. Such a batch is never tracked again, nor returned.
+        if (this.isDestroyed) {
+            throw new Error(`NullGraph: batch "${label}" was finished as the engine was destroyed; its buffers went with the engine.`);
+        }
         this.batches.push(batch);
         return batch;
     }

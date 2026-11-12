@@ -438,5 +438,179 @@ await check('H15: a canvas engine unconfigures its canvas and frees its depth ta
     assert(log.deviceDestroyed === true, 'the engine\'s own device outlived destroy()');
 });
 
+// --- 1.2.1 -----------------------------------------------------------------------------------------
+
+/**
+ * An engine on a mock device that also compiles asynchronously: createRenderPipelineAsync resolves when the
+ * test says (`release()`), or rejects with `pipelineError`; the error scope answers `moduleError`.
+ */
+async function asyncEngine({ moduleError = null, pipelineError = null } = {}) {
+    const mock = mockDevice();
+    installTrapNavigatorGpu();
+    const order = [];
+    let release = () => {};
+    const gate = new Promise(r => { release = r; });
+    Object.assign(mock.device, {
+        pushErrorScope: (filter) => order.push(['pushErrorScope', filter]),
+        popErrorScope: async () => { order.push(['popErrorScope']); return moduleError && { message: moduleError }; },
+        createRenderPipelineAsync: async (d) => {
+            order.push(['createRenderPipelineAsync', d.label]);
+            mock.log.labels.push(['render-async', d.label]);
+            mock.descriptors = [...(mock.descriptors ?? []), d];
+            await gate;
+            if (pipelineError) throw new Error(pipelineError);
+            return { getBindGroupLayout: () => ({}) };
+        },
+    });
+    const sync = mock.device.createRenderPipeline;
+    mock.device.createRenderPipeline = (d) => { mock.descriptors = [...(mock.descriptors ?? []), d]; return sync(d); };
+    const engine = new NullGraph();
+    const res = await engine.init(null, { device: mock.device, width: 16, height: 16 });
+    assert(res.success, `init failed: ${res.error}`);
+    return { engine, mock, order, release };
+}
+/** A descriptor without its module, which each compile makes anew. */
+const shapeOf = d => JSON.stringify({ ...d, vertex: { ...d.vertex, module: null }, fragment: d.fragment && { ...d.fragment, module: null } });
+
+await check('H16 (1.2.1): createBatchAsync makes the batch createBatch makes, and allocates nothing and touches no pass until its pipeline exists', async () => {
+    const config = { shaderCode: '// the mock compiles nothing', strideFloats: 4, maxInstances: 8, isIndirect: true, label: 'swarm' };
+    const sync = await asyncEngine();
+    const syncPass = sync.engine.createPass({ name: 'scene', isMainScreenPass: true });
+    const a = sync.engine.createBatch(syncPass, config);
+    const s = await asyncEngine();
+    const pass = s.engine.createPass({ name: 'scene', isMainScreenPass: true });
+    const before = s.mock.log.buffers.length;
+    const pending = s.engine.createBatchAsync(pass, config);
+    await Promise.resolve();
+    assert(s.mock.log.buffers.length === before, `${s.mock.log.buffers.length - before} buffer(s) allocated before the pipeline compiled`);
+    assert(pass.batches.length === 0, 'the batch joined its pass before its pipeline compiled');
+    s.release();
+    const b = await pending;
+    assert(pass.batches.length === 1 && pass.batches[0] === b, 'the compiled batch is not in its pass');
+    for (const key of ['stride', 'isIndirect', 'maxInstanceCount', 'viewport']) assert(a[key] === b[key], `${key}: ${a[key]} and ${b[key]}`);
+    const sizes = buffers => buffers.map(x => `${x.size}/${x.usage}`).join();
+    assert(sizes(sync.mock.log.buffers.slice(-3)) === sizes(s.mock.log.buffers.slice(-3)), `the buffers differ: ${sizes(sync.mock.log.buffers.slice(-3))} and ${sizes(s.mock.log.buffers.slice(-3))}`);
+    assert(shapeOf(sync.mock.descriptors.at(-1)) === shapeOf(s.mock.descriptors.at(-1)), 'the pipelines were not asked for alike');
+    assert(s.mock.log.labels.some(l => l[0] === 'render-async' && l[1] === 'swarm') && !s.mock.log.labels.some(l => l[0] === 'render'),
+        'the pipeline did not come from createRenderPipelineAsync, or a synchronous one was made too');
+    // The engine releases it like any batch.
+    s.engine.clearBatch(pass, b);
+    assert([b.storageBuffer, b.indirectBuffer, b.sourceStorageBuffer].every(x => releases(s.mock.log.destroyedBuffers, x) === 1), 'clearBatch did not free the async batch\'s buffers');
+});
+
+await check('H16 (1.2.1): a shader that does not compile rejects, naming the batch and what was wrong in its WGSL, and allocates nothing; so does a destroyed engine', async () => {
+    const s = await asyncEngine({ moduleError: 'error: unresolved identifier \'x\'', pipelineError: '[Invalid ShaderModule "broken"] is invalid.' });
+    const pass = s.engine.createPass({ name: 'scene', isMainScreenPass: true });
+    const before = s.mock.log.buffers.length;
+    s.release();
+    let message = await rejects(() => s.engine.createBatchAsync(pass, { shaderCode: 'x', strideFloats: 4, maxInstances: 2, label: 'broken' }), /did not compile/, 'a broken shader');
+    assert(message === 'NullGraph: batch "broken" did not compile: error: unresolved identifier \'x\'', `got "${message}"`);
+    assert(JSON.stringify(s.order.filter(o => o[0] !== 'createRenderPipelineAsync').map(o => o[0])) === JSON.stringify(['pushErrorScope', 'popErrorScope']) && s.order[0][1] === 'validation',
+        `the module is not made inside a validation scope: ${JSON.stringify(s.order)}`);
+    assert(s.mock.log.buffers.length === before && pass.batches.length === 0, 'a batch that did not compile allocated buffers or joined its pass');
+    // Another reason: the pipeline's own words.
+    const p = await asyncEngine({ pipelineError: 'the layout exceeds a limit' });
+    p.release();
+    message = await rejects(() => p.engine.createBatchAsync(p.engine.createPass({ name: 's', isMainScreenPass: true }), { shaderCode: 'x', strideFloats: 4, maxInstances: 2, label: 'big' }), /did not compile/, 'a pipeline refusal');
+    assert(message === 'NullGraph: batch "big" did not compile: the layout exceeds a limit', `got "${message}"`);
+    // The engine destroyed while the batch compiled: nothing allocated on a released device.
+    const d = await asyncEngine();
+    const dpass = d.engine.createPass({ name: 'scene', isMainScreenPass: true });
+    const pending = d.engine.createBatchAsync(dpass, { shaderCode: 'x', strideFloats: 4, maxInstances: 2, label: 'late' });
+    const dBefore = d.mock.log.buffers.length;
+    d.engine.destroy();
+    d.release();
+    message = await rejects(() => pending, /destroyed/, 'a batch compiled after destroy()');
+    assert(message === 'NullGraph: batch "late" compiled after the engine was destroyed; nothing was allocated.', `got "${message}"`);
+    assert(d.mock.log.buffers.length === dBefore, 'a batch compiled after destroy() allocated buffers');
+    // The same validation as createBatch, as a rejection, before anything is compiled.
+    const v = await asyncEngine();
+    const tile = v.engine.createPass({ name: 'atlas', isMainScreenPass: false, colorAttachments: [] });
+    v.engine.createBatch(tile, { shaderCode: 'x', strideFloats: 4, maxInstances: 1, viewport: [0, 0, 8, 8] });
+    await rejects(() => v.engine.createBatchAsync(tile, { shaderCode: 'x', strideFloats: 4, maxInstances: 1 }), /mixes viewport-scoped and full-pass batches/, 'a mixed pass');
+    assert(!v.order.some(o => o[0] === 'createRenderPipelineAsync'), 'a refused batch was compiled');
+    // A viewport-scoped batch that joins the pass while a full-pass one compiles: the mix is refused then.
+    const w = await asyncEngine();
+    const atlas = w.engine.createPass({ name: 'atlas', isMainScreenPass: false, colorAttachments: [] });
+    const compiling = w.engine.createBatchAsync(atlas, { shaderCode: 'x', strideFloats: 4, maxInstances: 1, label: 'full' });
+    w.engine.createBatch(atlas, { shaderCode: 'x', strideFloats: 4, maxInstances: 1, viewport: [0, 0, 8, 8] });
+    const wBefore = w.mock.log.buffers.length;
+    w.release();
+    await rejects(() => compiling, /mixes viewport-scoped and full-pass batches/, 'a pass mixed while the batch compiled');
+    assert(w.mock.log.buffers.length === wBefore && atlas.batches.length === 1, 'a batch refused after its compile allocated buffers or joined its pass');
+});
+
+// The 1.2.1 review: two windows across createBatchAsync's awaits.
+await check('H18 (1.2.1 review): an engine destroyed between a batch\'s allocation and createBatchAsync\'s return rejects; the batch is neither tracked nor returned', async () => {
+    const s = await asyncEngine();
+    const pass = s.engine.createPass({ name: 'scene', isMainScreenPass: true });
+    // The batch's bind group is the last thing its allocation makes: the engine is destroyed in the very next
+    // microtask, before createBatchAsync's own continuation runs.
+    const bindGroup = s.mock.device.createBindGroup;
+    let armed = true;
+    s.mock.device.createBindGroup = (d) => {
+        if (armed) { armed = false; queueMicrotask(() => s.engine.destroy()); }
+        return bindGroup(d);
+    };
+    const pending = s.engine.createBatchAsync(pass, { shaderCode: 'x', strideFloats: 4, maxInstances: 2, label: 'racing' });
+    s.release();
+    let resolved = null;
+    const message = await rejects(async () => { resolved = await pending; }, /destroyed/, 'a batch finished as its engine was destroyed');
+    assert(resolved === null, 'createBatchAsync resolved with a batch whose engine was destroyed');
+    assert(s.engine.isDestroyed && s.engine.batches.length === 0, `the destroyed engine tracks ${s.engine.batches.length} batch(es)`);
+    const made = s.mock.log.buffers.at(-1);
+    assert(releases(s.mock.log.destroyedBuffers, made) === 1, `the batch's buffer was released ${releases(s.mock.log.destroyedBuffers, made)} times`);
+    assert(/racing/.test(message), `the refusal does not name the batch: "${message}"`);
+});
+
+await check('H18 (1.2.1 review): a config changed while its batch compiles changes nothing: the pipeline and the batch both follow the config as it was', async () => {
+    const s = await asyncEngine();
+    const pass = s.engine.createPass({ name: 'scene', isMainScreenPass: true });
+    const blend = { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } };
+    const config = { shaderCode: 'x', strideFloats: 4, maxInstances: 8, isIndirect: false, blend, viewport: undefined, label: 'steady' };
+    const pending = s.engine.createBatchAsync(pass, config);
+    const before = s.mock.log.buffers.length;
+    // The caller reuses its config for the next batch while this one compiles.
+    Object.assign(config, { blend: undefined, strideFloats: 8, maxInstances: 16, isIndirect: true, label: 'other' });
+    blend.color.srcFactor = 'zero';
+    s.release();
+    const batch = await pending;
+    const made = s.mock.log.buffers.slice(before);
+    assert(batch.stride === 4 && batch.isIndirect === false && batch.maxInstanceCount === 8,
+        `the batch took the changed config: stride ${batch.stride}, indirect ${batch.isIndirect}, max ${batch.maxInstanceCount}`);
+    assert(made.length === 1 && made[0].size === 8 * 4 * 4, `the batch allocated ${made.map(b => b.size).join(', ')} bytes, not one ${8 * 4 * 4}-byte storage buffer`);
+    const target = s.mock.descriptors.at(-1).fragment.targets[0];
+    assert(target.blend?.color?.srcFactor === 'one', `the pipeline was not compiled with the blend as it was: ${JSON.stringify(target.blend)}`);
+    assert(s.mock.descriptors.at(-1).label === 'steady', 'the pipeline took the changed label');
+});
+
+await check('H17 (1.2.1): removeComputeStage and removePass forget what the engine was holding; render() without a sequence stops drawing a removed pass', async () => {
+    const s = await engineWithBatches();
+    const stage = s.engine.createComputeStage({ name: 'old', shaderCode: '// none', dispatchCount: [1, 1, 1] });
+    const kept = s.engine.createComputeStage({ name: 'kept', shaderCode: '// none', dispatchCount: [1, 1, 1] });
+    assert(s.engine.computeStages.includes(stage), 'the engine was not holding the stage it made');
+    assert(s.engine.removeComputeStage(stage) === true && !s.engine.computeStages.includes(stage) && s.engine.computeStages.includes(kept), 'removeComputeStage forgot the wrong stage');
+    assert(s.engine.removeComputeStage(stage) === false, 'a stage removed twice was reported held');
+    // Still a stage: a sequence that lists it runs it.
+    let dispatched = 0;
+    const encoder = s.mock.device.createCommandEncoder;
+    s.mock.device.createCommandEncoder = () => {
+        const e = encoder();
+        return { ...e, beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() { dispatched++; }, end() {} }) };
+    };
+    s.engine.render([stage]);
+    assert(dispatched === 1, 'a removed stage listed in a sequence did not run');
+    // A pass: render() with no sequence draws the passes the engine holds.
+    const views = () => s.mock.log.colorViews.length;
+    let at = views();
+    s.engine.render();
+    assert(views() === at + 1, `render() drew ${views() - at} passes before the removal`);
+    assert(s.engine.removePass(s.pass) === true && s.engine.removePass(s.pass) === false, 'removePass did not report what it held');
+    at = views();
+    s.engine.render();
+    assert(views() === at, 'render() still drew a removed pass');
+    assert(s.pass.batches.length === 3, 'removePass touched the pass\'s batches');
+});
+
 console.log(failures === 0 ? '\nAll core headless tests passed.' : `\n${failures} test(s) FAILED.`);
 process.exit(failures === 0 ? 0 : 1);

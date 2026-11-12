@@ -62,6 +62,24 @@ Available factories: `createCube`, `createPlane`, `createPyramid`, `createOctahe
 `createIcosahedron`, `createTetrahedron`, `createDodecahedron`, `createSphere`, 
 `createTorus`, `createCylinder`, `createCone`, `createCapsule`, `createRing`.
 
+### Which way each shape faces
+
+Every shape is centred on the origin, in its own axes (checked in 1.2.1's sources):
+
+- **`createPlane` stands upright**: a quad in **XY at z = 0**, facing **+Z**, with a back face toward −Z so it shows
+  from behind too (as three.js's plane does). It is not a floor. To lay it flat, turn it −90° about X; its `height`
+  then runs along Z.
+- **`createRing`** lies in XY too, facing ±Z. **`createTorus`** lies flat in **XZ**, around the Y axis.
+- **`createCylinder`, `createCone`, `createCapsule` and `createPyramid`** stand along **Y**, the cone's tip and the
+  pyramid's apex up.
+- `createCube`, `createPyramid` and `createOctahedron` take width, height and depth along X, Y and Z.
+- Only the factories that take segment counts have them. The cube, plane, pyramid, octahedron and the three
+  polyhedra are a fixed set of faces.
+
+The stock materials' vertex shaders scale each vertex by its instance's scale, then rotate it, then move it
+([Materials](./materials.md#things-to-know)). So an instance's scale is in the shape's own axes. A plane laid flat by a
+−90° turn about X needs the scale `(width, depth, 1)`, not `(width, 1, depth)`.
+
 ## `Geometry`
 
 A `Geometry` holds the CPU-side `vertices` (`Float32Array`) and `indices` (`Uint16Array` or

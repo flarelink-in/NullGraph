@@ -37,7 +37,8 @@ export interface MediabunnyVideoSourceConfig {
     readonly keyFrameInterval: number;
     readonly latencyMode: 'quality';
     readonly alpha: 'discard';
-    readonly hardwareAcceleration: 'no-preference';
+    /** The app's `output.hardwareAcceleration` (1.2.1); `'no-preference'` unless it said otherwise. */
+    readonly hardwareAcceleration: 'no-preference' | 'prefer-hardware' | 'prefer-software';
     /** Called once per candidate config before its support check: the last call is the one in use. */
     readonly onEncoderConfig: (config: VideoEncoderConfig) => void;
     readonly onEncodedPacket: (packet: MediabunnyEncodedPacketLike) => void;
@@ -82,6 +83,17 @@ export interface MediabunnyLike {
         readonly quality?: MediabunnyQuality;
         readonly frameRate?: number;
     }): Promise<string[]>;
+    /**
+     * Whether WebCodecs can encode `codec` at this size, rate and quality, under an encoder preference
+     * (1.61.3 takes one here): how a film that states `output.hardwareAcceleration` is checked (1.2.1).
+     */
+    canEncodeVideo(codec: string, options?: {
+        readonly width?: number;
+        readonly height?: number;
+        readonly quality?: MediabunnyQuality;
+        readonly frameRate?: number;
+        readonly hardwareAcceleration?: 'no-preference' | 'prefer-hardware' | 'prefer-software';
+    }): Promise<boolean>;
 }
 
 /** The namespace passed in, or mediabunny imported now; a named refusal when it is not installed. */

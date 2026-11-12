@@ -14,6 +14,10 @@
 //   C8  a GPUProfiler whose device is destroyed during its read drops the read, and throws nothing
 //   C9  teardown: destroy() frees the engine's buffers and targets, never an adopted device or the
 //       app's shared buffer; an engine that made its device destroys it
+//   C10 (1.2.1) createBatchAsync draws; a WGSL error rejects in the device's words, raises nothing
+//       uncaptured and allocates nothing
+//   C11 (1.2.1) a PostChain's recompile and destroy() free its batches; removed stages and passes
+//       are forgotten
 //
 // Two hosts, one file (test/gpu/harness-env.mjs): `npm run test:gpu` (Node/Dawn), or
 // `npm run dev:serve` → http://localhost:3000/test/core-gpu/. Both run headless (canvas null) —
@@ -438,6 +442,112 @@ function solidBatch(target, pass, rgba) {
         `still usable after destroy: ${alive.join(', ') || 'none'}; screen refused ${screenRefused}; app buffer ok ${sharedOk}; ` +
         `render after destroy quiet ${renderQuiet}; adopted device ${lost}; own device ${selfInfo?.reason ?? selfInfo}`);
     if (lost === 'alive') app.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// C10 (1.2.1) — createBatchAsync on a real device: the batch draws what createBatch's draws; a shader
+// that does not compile rejects with the device's own words, raises no uncaptured error, and allocates
+// nothing.
+// ---------------------------------------------------------------------------
+{
+    const uncaptured = [];
+    const onError = (ev) => uncaptured.push(ev.error?.message ?? String(ev));
+    device.addEventListener('uncapturederror', onError);
+    const pass = engine.createPass({ name: 'C10 screen', isMainScreenPass: true });
+    const solid = GROUP0 + /* wgsl */ `
+        @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+            let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+            return vec4<f32>(p * 2.0 - 1.0 + touchGroup0(), 0.5, 1.0);
+        }
+        @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(0.0, 1.0, 0.0, 1.0); }`;
+    const batch = await engine.createBatchAsync(pass, { label: 'C10 async fill', shaderCode: solid, strideFloats: 4, maxInstances: 1 });
+    batch.currentInstanceCount = 1;
+    engine.render([pass]);
+    // The engine's size now: C6 resized it.
+    const [w, h] = [engine.width, engine.height];
+    const drawn = px(await readRGBA8(engine.screenTexture, w, h), w, w >> 1, h >> 1);
+
+    const broken = engine.createPass({ name: 'C10 broken', isMainScreenPass: true });
+    const createBuffer = device.createBuffer.bind(device);
+    let allocated = 0;
+    device.createBuffer = (d) => { allocated++; return createBuffer(d); };
+    let message = '';
+    try {
+        await engine.createBatchAsync(broken, { label: 'C10 broken', shaderCode: GROUP0 + 'fn vs_main( -> {', strideFloats: 4, maxInstances: 1 });
+    } catch (e) { message = e.message; }
+    device.createBuffer = createBuffer;
+    await device.queue.onSubmittedWorkDone();
+    await new Promise(done => setTimeout(done, 50));
+    device.removeEventListener('uncapturederror', onError);
+    engine.removePass(pass);
+    engine.removePass(broken);
+
+    check('C10 (1.2.1): createBatchAsync draws on a real device; a WGSL error rejects naming the batch, raises nothing uncaptured, allocates nothing',
+        drawn.join() === '0,255,0,255' && message.startsWith('NullGraph: batch "C10 broken" did not compile: ') && message.length > 50
+            && allocated === 0 && broken.batches.length === 0 && uncaptured.length === 0,
+        `drawn ${drawn}; rejected "${message.slice(0, 160)}"; buffers allocated by the broken batch ${allocated}; uncaptured ${uncaptured.join(' | ') || 'none'}`);
+}
+
+// ---------------------------------------------------------------------------
+// C11 (1.2.1) — releases on a real device: a PostChain's recompile and its destroy() free the batches it
+// made (their buffers refuse use afterwards), the frames after each draw cleanly, and the engine holds
+// none of its passes; a removed compute stage and pass are forgotten.
+// ---------------------------------------------------------------------------
+{
+    const { PostChain, Vignette, Tonemap, Bloom } = await import('../../dist/post.js');
+    const adapter = await navigator.gpu.requestAdapter();
+    const app = await adapter.requestDevice();
+    const world = new NullGraph();
+    const r = await world.init(null, { device: app, width: 64, height: 64 });
+    const quiet = async (use) => { app.pushErrorScope('validation'); await use(); return (await app.popErrorScope()) === null; };
+    const refused = async (buffer) => !(await quiet(() => app.queue.writeBuffer(buffer, 0, new Uint32Array(1))));
+    const passesBefore = world.passes.length;
+
+    const chain = new PostChain(world);
+    const scene = world.createPass({ name: 'C11 scene', isMainScreenPass: false, ...chain.sceneAttachments() });
+    const fill = world.createBatch(scene, {
+        label: 'C11 scene fill', targetFormat: 'rgba16float', strideFloats: 4, maxInstances: 1,
+        shaderCode: GROUP0 + /* wgsl */ `
+            @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+                return vec4<f32>(p * 2.0 - 1.0 + touchGroup0(), 0.5, 1.0);
+            }
+            @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(0.5, 0.25, 0.125, 1.0); }`,
+    });
+    fill.currentInstanceCount = 1;
+    const frame = () => { chain.upload(); world.render([scene, ...chain.getPassSequence()]); return app.queue.onSubmittedWorkDone(); };
+    const ownBuffers = () => [...chain.compiledPasses.map(cp => cp.batch.storageBuffer), chain.debugBatch.storageBuffer];
+
+    chain.setChain([new Vignette(), new Tonemap()]);
+    const firstQuiet = await quiet(frame);
+    const first = ownBuffers();
+    chain.setChain([new Bloom(), new Tonemap()]);
+    const secondQuiet = await quiet(frame);
+    const second = ownBuffers();
+    const firstFreed = (await Promise.all(first.map(refused))).every(Boolean);
+    const secondLive = (await Promise.all(second.map(refused))).every(x => !x);
+    const heldAfterRecompile = world.passes.length - passesBefore;
+    chain.destroy();
+    const secondFreed = (await Promise.all(second.map(refused))).every(Boolean);
+    const heldAfterDestroy = world.passes.length - passesBefore;
+    // The engine draws cleanly with the chain gone. (The scene pass itself drew into the chain's pooled target, which
+    // went with it.)
+    const screen = world.createPass({ name: 'C11 screen', isMainScreenPass: true });
+    solidBatch(world, screen, [0, 0, 1, 1]);
+    const sceneQuiet = await quiet(() => { world.render([screen]); return app.queue.onSubmittedWorkDone(); });
+    world.removePass(screen);
+
+    const stage = world.createComputeStage({ name: 'C11 stage', shaderCode: '@compute @workgroup_size(1) fn cs_main() {}', dispatchCount: [1, 1, 1] });
+    const stageQuiet = await quiet(() => { world.render([stage]); return app.queue.onSubmittedWorkDone(); });
+    const forgotten = world.removeComputeStage(stage) && !world.computeStages.includes(stage) && world.removePass(scene) && !world.passes.includes(scene);
+    world.destroy();
+    app.destroy();
+
+    check('C11 (1.2.1): a PostChain\'s recompile and destroy() free its batches on a real device; every frame after draws cleanly; removed stages and passes are forgotten',
+        r.success && firstQuiet && secondQuiet && firstFreed && secondLive && secondFreed && sceneQuiet && stageQuiet && forgotten
+            && heldAfterRecompile === 1 + second.length && heldAfterDestroy === 1,
+        `frames quiet ${firstQuiet}/${secondQuiet}/${sceneQuiet}/${stageQuiet}; first chain freed ${firstFreed}, second live ${secondLive} then freed ${secondFreed}; ` +
+        `passes held over the baseline: ${heldAfterRecompile} after the recompile (scene + ${second.length}), ${heldAfterDestroy} after destroy(); forgotten ${forgotten}`);
 }
 
 await finish('All core GPU tests passed.');

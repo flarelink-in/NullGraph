@@ -53,6 +53,49 @@ function validateIndirectDispatch(config: ComputeStageConfig): void {
     }
 }
 
+/**
+ * Viewport/scissor persist across draws within a render pass, so a full-pass batch that follows a
+ * viewport-scoped one silently inherits its tile. RenderPipeline restores the full viewport between
+ * them, but only if it knows the attachment size. Refuse the combination it cannot fix, naming the
+ * pass, rather than rendering into the wrong rect.
+ */
+function refuseViewportMix(pass: RenderPassNode, config: PipelineConfig): void {
+    if (!pass.isMainScreenPass && !pass.size && pass.batches.length > 0) {
+        const scoped = config.viewport !== undefined;
+        if (pass.batches.some(b => (b.viewport !== undefined) !== scoped)) {
+            throw new Error(
+                `BatchManager: pass "${pass.name}" mixes viewport-scoped and full-pass batches ` +
+                `but has no size, so the full viewport cannot be restored between them ` +
+                `(viewport state persists across draws in a pass). Give the pass a ` +
+                `size: [width, height], or give every batch in it an explicit viewport.`);
+        }
+    }
+}
+
+/**
+ * Labels are free and are what a WebGPU error message quotes back: "[RenderPipeline "scene #2"]"
+ * points at a batch, an unlabelled one points at nothing.
+ */
+function batchLabel(pass: RenderPassNode, config: PipelineConfig): string {
+    return config.label ?? `${pass.name} #${pass.batches.length}`;
+}
+
+/**
+ * A batch config as it is now (the 1.2.1 review): a caller may change or reuse its config while
+ * createBatchAsync compiles, so the checks, the pipeline and the allocation all read this one copy.
+ * Its plain data is copied, nested arrays and blend states included; GPU buffers and a material are
+ * kept by reference, as createBatch keeps them.
+ */
+function snapshotConfig(config: PipelineConfig): PipelineConfig {
+    return {
+        ...config,
+        vertexLayouts: config.vertexLayouts?.map(layout => ({ ...layout, attributes: [...layout.attributes].map(a => ({ ...a })) })),
+        targetFormats: config.targetFormats ? [...config.targetFormats] : undefined,
+        blend: config.blend ? { color: { ...config.blend.color }, alpha: { ...config.blend.alpha } } : undefined,
+        viewport: config.viewport ? [...config.viewport] : undefined,
+    };
+}
+
 export class BatchManager {
     /**
      * The buffers this manager allocated for each live batch (offline-films-browser-design.md §12). A
@@ -67,31 +110,51 @@ export class BatchManager {
      * Creates a pure rendering batch. No hidden compute execution.
      */
     public createBatch(pass: RenderPassNode, config: PipelineConfig): RenderBatch {
-        const batch = new RenderBatch();
-        batch.stride = config.strideFloats;
-        batch.isIndirect = config.isIndirect || false;
-        // Per-batch viewport (shadows-atlas-design.md §12.1) — undefined for every existing batch.
-        batch.viewport = config.viewport;
-
-        // Viewport/scissor persist across draws within a render pass, so a full-pass batch that
-        // follows a viewport-scoped one silently inherits its tile. RenderPipeline restores the
-        // full viewport between them — but only if it knows the attachment size. Refuse the
-        // combination it cannot fix, naming the pass, rather than rendering into the wrong rect.
-        if (!pass.isMainScreenPass && !pass.size && pass.batches.length > 0) {
-            const scoped = batch.viewport !== undefined;
-            if (pass.batches.some(b => (b.viewport !== undefined) !== scoped)) {
-                throw new Error(
-                    `BatchManager: pass "${pass.name}" mixes viewport-scoped and full-pass batches ` +
-                    `but has no size, so the full viewport cannot be restored between them ` +
-                    `(viewport state persists across draws in a pass). Give the pass a ` +
-                    `size: [width, height], or give every batch in it an explicit viewport.`);
-            }
-        }
-
-        // Labels are free and are what a WebGPU error message quotes back: "[RenderPipeline
-        // "scene #2"]" points at a batch, an unlabelled one points at nothing.
-        const label = config.label ?? `${pass.name} #${pass.batches.length}`;
+        refuseViewportMix(pass, config);
+        const label = batchLabel(pass, config);
         const shaderModule = this.ctx.device.createShaderModule({ label, code: config.shaderCode });
+        const pipeline = this.ctx.device.createRenderPipeline(this.pipelineDescriptor(pass, config, label, shaderModule));
+        return this.finishBatch(pass, config, pipeline);
+    }
+
+    /**
+     * As createBatch, but the pipeline comes from createRenderPipelineAsync, so its compile does not
+     * hold the caller and frames go on (1.2.1). Nothing is allocated, and the pass is not touched,
+     * until the pipeline exists: a shader that does not compile rejects, naming the batch, with what
+     * the device said about the WGSL, caught in an error scope rather than raised uncaptured.
+     *
+     * The config is read once, as it is at the call: changing or reusing it while the batch compiles
+     * changes nothing about this batch.
+     *
+     * @param alive Asked once the pipeline is compiled: false (the engine was destroyed meanwhile)
+     *   rejects, and nothing is allocated.
+     */
+    public async createBatchAsync(pass: RenderPassNode, given: PipelineConfig, alive: () => boolean = () => true): Promise<RenderBatch> {
+        const config = snapshotConfig(given);
+        refuseViewportMix(pass, config);
+        const label = batchLabel(pass, config), device = this.ctx.device;
+        // The scope catches the module's own error, which says what in the WGSL is wrong; the
+        // pipeline's rejection only says the module is invalid.
+        device.pushErrorScope('validation');
+        const module = device.createShaderModule({ label, code: config.shaderCode });
+        const compiling = device.createRenderPipelineAsync(this.pipelineDescriptor(pass, config, label, module));
+        const scope = device.popErrorScope();
+        let pipeline: GPURenderPipeline;
+        try {
+            pipeline = await compiling;
+        } catch (error) {
+            throw new Error(`NullGraph: batch "${label}" did not compile: ${((await scope) ?? error as Error).message}`);
+        }
+        if (!alive()) {
+            throw new Error(`NullGraph: batch "${label}" compiled after the engine was destroyed; nothing was allocated.`);
+        }
+        // Another batch may have joined the pass while this one compiled.
+        refuseViewportMix(pass, config);
+        return this.finishBatch(pass, config, pipeline);
+    }
+
+    /** The render pipeline a batch's config asks for, its module already made. */
+    private pipelineDescriptor(pass: RenderPassNode, config: PipelineConfig, label: string, shaderModule: GPUShaderModule): GPURenderPipelineDescriptor {
         // depthOnly (shadows-design.md §12.1): no color targets at all — a fragment-less render
         // pipeline is core WebGPU, and a pipeline whose color-target count disagrees with the
         // pass is a validation error.
@@ -107,7 +170,7 @@ export class BatchManager {
 
         const expectsDepth = pass.depthStencilAttachment !== undefined || pass.isMainScreenPass;
 
-        batch.pipeline = this.ctx.device.createRenderPipeline({
+        return {
             label,
             layout: 'auto',
             vertex: {
@@ -132,7 +195,17 @@ export class BatchManager {
                     format: 'depth24plus'
                 }
             } : {})
-        });
+        };
+    }
+
+    /** A compiled batch's buffers and bind group, then the batch added to its pass. */
+    private finishBatch(pass: RenderPassNode, config: PipelineConfig, pipeline: GPURenderPipeline): RenderBatch {
+        const batch = new RenderBatch();
+        batch.stride = config.strideFloats;
+        batch.isIndirect = config.isIndirect || false;
+        // Per-batch viewport (shadows-atlas-design.md §12.1) — undefined for every existing batch.
+        batch.viewport = config.viewport;
+        batch.pipeline = pipeline;
 
         // Allocate the standard instance storage buffer
         batch.storageBuffer = this.ctx.device.createBuffer({

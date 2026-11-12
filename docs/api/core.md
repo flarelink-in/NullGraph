@@ -163,6 +163,11 @@ const hudBatch = engine.createBatch(hudPass, { /* shader args */ });
 engine.createTextureBindGroup(hudBatch, offscreenTexture.createView(), sampler);
 ```
 
+**A main-screen pass always clears to `(0.05, 0.05, 0.05, 1)`** (1.2.1, `RenderPipeline`). The engine replaces its
+attachments with the screen's, so any `colorAttachments` or `clearValue` it was given are ignored. For another
+background, clear an offscreen pass of your own (a post chain's scene attachments are one), or draw a fullscreen
+batch first.
+
 ## Indirect Drawing (GPU Compute Culling)
 Stop relying on the CPU to figure out what to render. A **compute stage** evaluates thousands of
 instances, writes an `IndirectDrawArgs` buffer, and commands the vertex shader without the CPU ever
@@ -290,9 +295,13 @@ Full signatures — the `Camera` methods, the WGSL camera struct, and every `Buf
 | `init(canvas \| null, { device })` | Adopt an existing device (e.g. ONNX Runtime's) instead of requesting one. |
 | `resize(w, h)` | Reallocate the depth texture (and the headless screen texture) for a new size. |
 | `createPass(config)` | Create a render pass (screen or offscreen). |
+| `removePass(pass)` | (1.2.1) Forget a pass: `render()` without a sequence stops drawing it. Its batches stay: `clearBatch` them first. True when the engine held it. |
 | `createBatch(pass, config)` | Create a render batch (pipeline + storage buffer). |
+| `createBatchAsync(pass, config)` | (1.2.1) The same batch, its pipeline from `createRenderPipelineAsync`: frames go on while it compiles, so a world rebuilds without freezing the one on screen. Nothing is allocated and the pass is untouched until the pipeline exists. A shader that does not compile rejects, naming the batch, with the device's message about the WGSL; so does an engine destroyed during the compile. |
+| `clearBatch(pass, batch)` | Remove a batch from its pass and free the buffers the engine allocated for it (never a caller's shared buffer). |
 | `createComputeStage(config)` | Create a standalone GPU compute stage. |
 | `createComputeStageAsync(config)` | The same stage, its pipeline from `createComputePipelineAsync`: the compile does not hold the caller. A shader that does not compile rejects, naming the stage, with the device's message about the WGSL. |
+| `removeComputeStage(stage)` | (1.2.1) Forget a stage. The engine holds every stage it makes until `destroy()`; a world that replaces its stages removes the old ones so their pipelines can be collected. A sequence that still lists the stage still runs it. True when the engine held it. |
 | `setBatchGeometry(batch, vb, ib, count, format?)` | Bind vertex/index buffers to a batch. |
 | `updateBatchData(batch, data, count)` | Stream instance data into a batch (Zero-Copy). |
 | `createTextureBindGroup(batch, views, sampler, extra?, group?)` | Build/cache a texture bind group. |

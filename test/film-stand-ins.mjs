@@ -528,7 +528,8 @@ export function fakeMediabunny({
             const { frame } = sample;
             this.added.push({ timestamp: frame.timestamp, duration: frame.duration, format: frame.format, steps: shown(frame.data), data: frame.data.slice(0, 64) });
             if (j === 0) {
-                this.config.onEncoderConfig({ codec: 'avc1.640028', width: frame.codedWidth, height: frame.codedHeight, hardwareAcceleration: 'no-preference' });
+                // As mediabunny: the encoder is configured with the source's preference.
+                this.config.onEncoderConfig({ codec: 'avc1.640028', width: frame.codedWidth, height: frame.codedHeight, hardwareAcceleration: this.config.hardwareAcceleration });
             }
             if (addMs && releaseOnCancel) {
                 await Promise.race([sleep(addMs), this.output.canceled]);
@@ -629,6 +630,11 @@ export function fakeMediabunny({
     return {
         Quality, Mp4OutputFormat, WebMOutputFormat, BufferTarget, StreamTarget, Output, VideoSample, VideoSampleSource,
         async getEncodableVideoCodecs(codecs) { return encodable.filter(c => codecs.includes(c)); },
+        // 1.2.1: how a film that states an encoder preference is checked; each question kept.
+        async canEncodeVideo(codec, o = {}) {
+            (log.canEncode ??= []).push({ codec, hardwareAcceleration: o.hardwareAcceleration });
+            return encodable.includes(codec);
+        },
         log,
     };
 }

@@ -136,6 +136,11 @@ plus multiplier `1.0` gives raw metallic/roughness of `1.0`).
 | `metallicMultiplier` | `number` | `1.0` | Scales sampled metallic. |
 | `roughnessMultiplier` | `number` | `1.0` | Scales sampled roughness. |
 
+**With no `packedMap`, the defaults make a rough metal.** The fallback map is white, so metallic and roughness are the
+two multipliers themselves: both `1.0` by default. That is a fully metallic, fully rough surface with no diffuse term
+(`kD *= 1.0 - metallic`), so it reads dark and grey under ordinary lights. For a painted or plastic surface, pass
+`metallicMultiplier: 0` and a roughness such as `0.5`.
+
 ### Updating PBR params
 
 PBR uses a **positional** update signature (the others use an options object):
@@ -336,3 +341,21 @@ mat.updateUniforms({ baseColor: [0.8, 0.9, 1.0, 1.0] });
 To light any of the lit materials (`Lambert`, `Toon`, `PBR`), pass a `lighting` layout from the
 [Lights](./lights.md) system into the builder and `applyToBatch` the `LightSystem` onto the same
 batch. Omit `lighting` on the PBR builder to fall back to a single hardcoded key light.
+
+## Things to know
+
+Checked in 1.2.1's shader sources (`CommonChunks`, `materialFragments`, `PBRShaderCode`):
+
+- **The instance's colour.** The stock vertex stage reads the 14-float instance: `[0]` pad, `[1..3]` position, `[4..7]`
+  rotation quaternion (identity `w = 1`), `[8..10]` scale, `[11..13]` colour. Basic, Lambert, Toon, Emissive and Matcap
+  multiply `baseColor` by that colour, so an instance whose colour is left at zero draws black. **PBR ignores the
+  instance colour**: its colour is `baseColor` (times the albedo map) alone.
+- **Scale, then rotate, then move.** Each vertex is scaled by the instance's scale in the shape's own axes, rotated by
+  its quaternion, then offset by its position.
+- **Only PBR tonemaps.** The PBR fragment ends with a Reinhard tonemap and a 1/2.2 gamma of its own. Basic, Lambert,
+  Toon, Emissive and Matcap write linear colour. Under a post chain with `Tonemap`, PBR pixels are compressed twice. A
+  target that mixes PBR with the others holds two encodings.
+- **Lit or not.** Only Lambert, Toon and PBR read a `LightSystem`. Built with no `lighting` layout, each lights itself
+  with one fixed key light from `(1, 1, 0.5)`. Basic, Emissive and Matcap ignore lights.
+- **Faces.** Batches set no cull mode (`PipelineConfig` has none), so both faces of every triangle are drawn. A lit
+  material shades a back face with its normal pointing away, so it draws dark.

@@ -42,12 +42,23 @@ export const DEFAULT_MEMORY_BUDGET = 256 * 1024 * 1024;
  */
 export type FilmTarget = 'auto' | 'memory' | 'opfs' | { readonly file: FileSystemFileHandle };
 
+/**
+ * WebCodecs' encoder preference (1.2.1). `'no-preference'` lets the browser choose, as before 1.2.1;
+ * `'prefer-software'` asks for its software encoder, which honours the bitrate at sizes some hardware
+ * encoders do not (a 4K film); `'prefer-hardware'` asks for the GPU's. The probe checks the same preference.
+ */
+export type FilmHardwareAcceleration = 'no-preference' | 'prefer-hardware' | 'prefer-software';
+
+export const HARDWARE_ACCELERATIONS: readonly FilmHardwareAcceleration[] = ['no-preference', 'prefer-hardware', 'prefer-software'];
+
 export interface FilmOutputOptions {
     readonly container?: FilmContainer;
     /** In preference order; default `DEFAULT_CODECS[container]`. */
     readonly codecs?: readonly FilmCodec[];
     /** Bits a second; default `bitrateFor(width, height, fps)`. Not for a PNG sequence. */
     readonly bitrate?: number;
+    /** The encoder preference; default `'no-preference'`. Not for a PNG sequence. */
+    readonly hardwareAcceleration?: FilmHardwareAcceleration;
     readonly target?: FilmTarget;
     /** The download name: metadata, never an internal path. Default `film.<container>`, or `film-frames` for PNG. */
     readonly name?: string;
@@ -59,6 +70,7 @@ export interface FilmOutput {
     readonly container: FilmContainer;
     readonly codecs: readonly FilmCodec[];
     readonly bitrate: number | undefined;
+    readonly hardwareAcceleration: FilmHardwareAcceleration;
     readonly target: FilmTarget;
     readonly name: string;
     readonly memoryBudgetBytes: number;
@@ -78,6 +90,13 @@ export function readOutput(output: unknown = {}): FilmOutput {
     }
     const bitrate = output.bitrate === undefined ? undefined : whole(output.bitrate, 'output.bitrate (bits a second)');
     if (container === 'png' && bitrate !== undefined) fail('output.bitrate is a video\'s: a PNG sequence is lossless and takes none.');
+    const hardwareAcceleration = output.hardwareAcceleration ?? 'no-preference';
+    if (!HARDWARE_ACCELERATIONS.includes(hardwareAcceleration as FilmHardwareAcceleration)) {
+        fail(`output.hardwareAcceleration must be ${HARDWARE_ACCELERATIONS.map(h => `"${h}"`).join(', ')}; got ${JSON.stringify(hardwareAcceleration)}.`);
+    }
+    if (container === 'png' && output.hardwareAcceleration !== undefined) {
+        fail('output.hardwareAcceleration is a video encoder\'s: a PNG sequence is not encoded by one.');
+    }
     const target = output.target ?? 'auto';
     const isFile = isObject(target) && isObject(target.file) && typeof (target.file as { createWritable?: unknown }).createWritable === 'function';
     if (target !== 'auto' && target !== 'memory' && target !== 'opfs' && !isFile) {
@@ -89,7 +108,10 @@ export function readOutput(output: unknown = {}): FilmOutput {
     const name = output.name ?? (container === 'png' ? 'film-frames' : `film.${container}`);
     if (typeof name !== 'string' || !name.trim()) fail('output.name must be a non-empty file name.');
     const memoryBudgetBytes = whole(output.memoryBudgetBytes ?? DEFAULT_MEMORY_BUDGET, 'output.memoryBudgetBytes');
-    return { container, codecs: [...codecs], bitrate, target: target as FilmTarget, name, memoryBudgetBytes };
+    return {
+        container, codecs: [...codecs], bitrate, hardwareAcceleration: hardwareAcceleration as FilmHardwareAcceleration, target: target as FilmTarget, name,
+        memoryBudgetBytes,
+    };
 }
 
 /** `navigator.storage.estimate()`'s answer, or a test's. */

@@ -77,7 +77,7 @@ export async function createVideoSink(o: VideoSinkOptions): Promise<VideoSink> {
         }
     }
     const reasons: string[] = [];
-    const [codec] = await chooseCodecs(mb, width, height, fps, output.container, output.codecs, bitrate, reasons);
+    const [codec] = await chooseCodecs(mb, width, height, fps, output.container, output.codecs, bitrate, reasons, output.hardwareAcceleration);
     if (!codec) fail((reasons.at(-1) ?? `no WebCodecs encoder for ${width}×${height}.`).replace(/^film: /, ''));
 
     const configs: VideoEncoderConfig[] = [];
@@ -85,7 +85,8 @@ export async function createVideoSink(o: VideoSinkOptions): Promise<VideoSink> {
     let overBudget: Error | null = null;
     const source = new mb.VideoSampleSource({
         codec, quality: new mb.Quality({ bitrate }), keyFrameInterval: 2, latencyMode: 'quality', alpha: 'discard',
-        hardwareAcceleration: 'no-preference',
+        // The app's preference (1.2.1), checked by chooseCodecs as it is configured here.
+        hardwareAcceleration: output.hardwareAcceleration,
         onEncoderConfig: config => { configs.push(config); },
         onEncodedPacket: packet => {
             packets++;

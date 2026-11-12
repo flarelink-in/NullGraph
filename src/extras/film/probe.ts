@@ -5,7 +5,7 @@
 // a file written to OPFS and removed again, under a name of its own.
 
 import { loadMediabunny, type MediabunnyLike } from './mediabunny';
-import { readOutput, type FilmCodec, type FilmContainer } from './output';
+import { readOutput, type FilmCodec, type FilmContainer, type FilmHardwareAcceleration } from './output';
 import { bitrateFor } from './plan';
 import { FILMS_DIRECTORY, filmLockName } from './storage';
 import { fail, whole } from './util';
@@ -38,6 +38,8 @@ export interface FilmProbeOptions {
     readonly codecs?: readonly FilmCodec[];
     /** Bits a second; default `bitrateFor(width, height, fps)`, as the sink will use. */
     readonly bitrate?: number;
+    /** The encoder preference the film will state (1.2.1); default `'no-preference'`, as the sink's. */
+    readonly hardwareAcceleration?: FilmHardwareAcceleration;
     /** The app's device. WebGPU then counts as present whatever `navigator.gpu` says. */
     readonly device?: GPUDevice;
     /** mediabunny's namespace, when the app has it already; imported otherwise. */
@@ -96,7 +98,7 @@ export async function probeFilm(options: FilmProbeOptions): Promise<FilmSupport>
     const height = whole(options.height, 'probe: height');
     if (width % 2 || height % 2) fail(`width and height must be even for video encoding (yuv420p); got ${width}×${height}.`);
     const fps = whole(options.fps, 'probe: fps');
-    const output = readOutput({ container: options.container, codecs: options.codecs, bitrate: options.bitrate });
+    const output = readOutput({ container: options.container, codecs: options.codecs, bitrate: options.bitrate, hardwareAcceleration: options.hardwareAcceleration });
     const scope = options.scope ?? (globalThis as FilmProbeScope);
     const reasons: string[] = [];
 
@@ -115,7 +117,7 @@ export async function probeFilm(options: FilmProbeOptions): Promise<FilmSupport>
         codecs = typeof scope.CompressionStream === 'function' ? ['png'] : [];
         if (!codecs.length) reasons.push('film: CompressionStream is not available here, so PNG frames cannot be compressed.');
     } else {
-        codecs = await encodableCodecs(options.mediabunny, scope, width, height, fps, output.container, output.codecs, output.bitrate, reasons);
+        codecs = await encodableCodecs(options.mediabunny, scope, width, height, fps, output.container, output.codecs, output.bitrate, reasons, output.hardwareAcceleration);
     }
 
     const storageManager = scope.navigator?.storage;
@@ -185,6 +187,7 @@ async function opfsRefuses(storage: { getDirectory(): Promise<FileSystemDirector
 async function encodableCodecs(
     injected: MediabunnyLike | undefined, scope: FilmProbeScope, width: number, height: number, fps: number,
     container: FilmContainer, requested: readonly FilmCodec[], bitrate: number | undefined, reasons: string[],
+    hardwareAcceleration: FilmHardwareAcceleration,
 ): Promise<FilmCodec[]> {
     if (typeof scope.VideoEncoder !== 'function') {
         reasons.push('film: WebCodecs VideoEncoder is not available in this browser.');
@@ -197,25 +200,31 @@ async function encodableCodecs(
         reasons.push((error as Error).message);
         return [];
     }
-    return chooseCodecs(mb, width, height, fps, container, requested, bitrate, reasons);
+    return chooseCodecs(mb, width, height, fps, container, requested, bitrate, reasons, hardwareAcceleration);
 }
 
 /**
  * Of the app's codecs, those the container holds and WebCodecs can encode at this size, rate and bitrate,
  * in the app's order. The probe and the video sink choose the same way. When none is left, `reasons` gets a
  * refusal naming the smaller sizes, from a fixed ladder, that were probed and do have an encoder (§8).
+ * A stated encoder preference (1.2.1) is checked as the encoder will be configured, codec by codec;
+ * `'no-preference'` asks as before.
  */
 export async function chooseCodecs(
     mb: MediabunnyLike, width: number, height: number, fps: number,
     container: FilmContainer, requested: readonly FilmCodec[], bitrate: number | undefined, reasons: string[],
+    hardwareAcceleration: FilmHardwareAcceleration = 'no-preference',
 ): Promise<FilmCodec[]> {
     const held = (container === 'mp4' ? new mb.Mp4OutputFormat() : new mb.WebMOutputFormat()).getSupportedVideoCodecs();
     const candidates = requested.filter(c => held.includes(c));
     for (const c of requested) if (!held.includes(c)) reasons.push(`film: this mediabunny's ${container} cannot hold ${c}.`);
     if (!candidates.length) return [];
-    const encodable = (w: number, h: number) => mb.getEncodableVideoCodecs([...candidates], {
-        width: w, height: h, quality: new mb.Quality({ bitrate: bitrate ?? bitrateFor(w, h, fps) }), frameRate: fps,
-    });
+    const encodable = async (w: number, h: number): Promise<string[]> => {
+        const options = { width: w, height: h, quality: new mb.Quality({ bitrate: bitrate ?? bitrateFor(w, h, fps) }), frameRate: fps };
+        if (hardwareAcceleration === 'no-preference') return mb.getEncodableVideoCodecs([...candidates], options);
+        const can = await Promise.all(candidates.map(c => mb.canEncodeVideo(c, { ...options, hardwareAcceleration })));
+        return candidates.filter((_, i) => can[i]);
+    };
     const found = await encodable(width, height);
     const codecs = candidates.filter(c => found.includes(c));
     if (!codecs.length) {
@@ -224,7 +233,8 @@ export async function chooseCodecs(
             const [lw, lh] = height > width ? [h, w] : [w, h];
             if (lw * lh < width * height && (await encodable(lw, lh)).length) sizes.push(`${lw}×${lh}`);
         }
-        reasons.push(`film: no WebCodecs encoder for ${width}×${height} (${candidates.join(', ')}); supported sizes on this browser: ${sizes.join(', ') || 'none of those probed'}.`);
+        const asked = hardwareAcceleration === 'no-preference' ? candidates.join(', ') : `${candidates.join(', ')}, ${hardwareAcceleration}`;
+        reasons.push(`film: no WebCodecs encoder for ${width}×${height} (${asked}); supported sizes on this browser: ${sizes.join(', ') || 'none of those probed'}.`);
     }
     return codecs;
 }

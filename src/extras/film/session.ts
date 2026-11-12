@@ -134,6 +134,8 @@ export interface FilmSessionReport {
         readonly codec: FilmCodec | null;
         /** Asked of the encoder, bits a second (none for a PNG sequence). */
         readonly bitrate: number | null;
+        /** The encoder preference asked (1.2.1); none for a PNG sequence. */
+        readonly hardwareAcceleration: FilmOutput['hardwareAcceleration'] | null;
         /** Where the file went, chosen before frame 0 and never changed after. */
         readonly target: FilmTargetKind | null;
         /** Why: asked for, OPFS writable here, or memory because OPFS was not (with OPFS's reason). */
@@ -519,7 +521,7 @@ export class FilmSession {
             film: this.film,
             output: output && {
                 container: output.container, codecs: output.codecs, codec: sink?.codec ?? null, bitrate: png ? null : this.bitrate,
-                target: target?.kind ?? null, targetReason: target?.reason ?? null, memoryBudgetBytes: output.memoryBudgetBytes, name: output.name,
+                hardwareAcceleration: png ? null : output.hardwareAcceleration, target: target?.kind ?? null, targetReason: target?.reason ?? null, memoryBudgetBytes: output.memoryBudgetBytes, name: output.name,
             },
             storage: target && target.kind !== 'memory' ? {
                 path: storage?.path ?? null, locked: storage?.locked ?? false, committed: storage?.committed ?? false,

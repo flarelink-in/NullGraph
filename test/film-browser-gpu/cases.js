@@ -13,11 +13,12 @@
 //   G5  the guard on a real device with injected wall time: refused by calibration, stopped by one slow
 //       operation, not stopped by a slow 8-frame batch, switched to fencing every operation by a congested one.
 //   G6  canvas against readback on Kerr: the bytes each hands the encoder, and the decoded films.
+//   G10 (1.2.1) the encoder preference: the probe at 4K under each, and a 4K film under prefer-software.
 //   G9  cancellation in every phase, the page's main thread during a film, the preview paused and restored,
 //       hidden and frozen pages, and a lost device (destroyed, or its GPU process crashed) with the app's
 //       recovery.
 
-import { recordFilm, sha256, snapshot } from 'null-graph/film';
+import { probeFilm, recordFilm, sha256, snapshot } from 'null-graph/film';
 import { NullGraph } from 'null-graph';
 import { patternFrame } from './pattern.js';
 import { capturingMediabunny, compareRGB, kerrWorkload, orbit, patternWorkload, sleep, trackDevice } from './workloads.js';
@@ -204,6 +205,39 @@ async function g3Kerr4k(env) {
     await s.settled('Kerr 4K', work.log.engines);
     env.check('no uncaptured WebGPU error', s.uncaptured.length === 0, s.uncaptured);
     return { videos: video ? [video] : [], reports: [summary(run)], longTasks, phases };
+}
+
+/**
+ * 1.2.1: `output.hardwareAcceleration` on a real encoder. The probe answers each preference at 4K. When this browser
+ * has a software encoder at that size, a 4K Kerr film under `'prefer-software'` checks its codec under it, configures
+ * the encoder with it and says so in its report, and ffprobe reads the file as any other; when it has none, the
+ * refusal names the preference.
+ */
+async function g10EncoderPreference(env) {
+    const s = await setup(env);
+    const asked = {};
+    for (const h of ['no-preference', 'prefer-software', 'prefer-hardware']) {
+        const p = await probeFilm({ device: s.device, width: 3840, height: 2160, fps: 60, hardwareAcceleration: h });
+        asked[h] = { codecs: p.codecs, reasons: p.reasons.filter(r => /encoder/.test(r)) };
+    }
+    env.check('the probe answers each preference at 4K', Object.values(asked).every(a => Array.isArray(a.codecs)), asked);
+    if (!asked['prefer-software'].codecs.length) {
+        env.check('no software encoder at 4K here: the refusal names the preference', asked['prefer-software'].reasons.some(r => r.includes('prefer-software')), asked);
+        return { videos: [], reports: [], asked };
+    }
+    const work = kerrWorkload();
+    const run = await film({
+        device: s.device, createWorkload: work.create, camera: orbit, film: { width: 3840, height: 2160, fps: 60, seconds: 1 },
+        output: { hardwareAcceleration: 'prefer-software' },
+    });
+    env.check('a 4K film under prefer-software films', run.result?.status === 'completed', describe(run));
+    env.check('its report says what was asked, and the encoder was configured with it',
+        run.report?.output?.hardwareAcceleration === 'prefer-software' && run.report?.encoderConfig?.hardwareAcceleration === 'prefer-software',
+        { output: run.report?.output, encoderConfig: run.report?.encoderConfig });
+    const video = await keep(env, 'G10-encoder-preference', run, { id: 'G10-encoder-preference', width: 3840, height: 2160, fps: 60, frames: 60, container: 'mp4' });
+    await s.settled('4K under prefer-software', work.log.engines);
+    env.check('no uncaptured WebGPU error', s.uncaptured.length === 0, s.uncaptured);
+    return { videos: video ? [video] : [], reports: [summary(run)], asked, bitrate: { asked: run.report?.output?.bitrate ?? null, achieved: run.report?.achievedBitrate ?? null } };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -631,6 +665,7 @@ export const CASES = {
     G2: g2,
     G3: g3,
     'G3-kerr-4k': g3Kerr4k,
+    'G10-encoder-preference': g10EncoderPreference,
     G5: g5,
     G6: g6,
     'G9-cancel': g9Cancel,

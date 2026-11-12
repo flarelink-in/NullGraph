@@ -298,13 +298,42 @@ export class PostChain {
         this.refreshSequence();
     }
 
+    /**
+     * Release everything this chain made: its pooled targets, its parameter arena, and (1.2.1) the
+     * engine batches and passes of every compiled pass and of the debug blit, each batch's buffers freed
+     * through the engine's clearBatch and each pass forgotten. Idempotent. Destroy a chain before the
+     * engine; a world that replaces its chain leaves nothing of the old one behind.
+     */
     public destroy(): void {
+        this.releaseEngineNodes();
         this.pool?.destroy();
         this.arena?.destroy();
         this.pool = null;
         this.arena = null;
         this.compiled = false;
         this.sequence.length = 0;
+    }
+
+    /**
+     * The engine batches and passes this chain made, released (1.2.1): before 1.2.1 a recompile (setChain,
+     * or a resize that changes the pass count) and destroy() left them with the engine, each batch's
+     * 32-byte header buffer and its pipeline held until the engine's own destroy().
+     */
+    private releaseEngineNodes(): void {
+        // Safe after the engine's own destroy(): it holds no buffer or pass of ours by then, so nothing is
+        // released twice.
+        for (const cp of this.compiledPasses) {
+            this.engine.clearBatch(cp.node, cp.batch);
+            this.engine.removePass(cp.node);
+        }
+        this.compiledPasses = [];
+        if (this.debugNode && this.debugBatch) {
+            this.engine.clearBatch(this.debugNode, this.debugBatch);
+            this.engine.removePass(this.debugNode);
+        }
+        this.debugNode = null;
+        this.debugBatch = null;
+        this.debugComposed = null;
     }
 
     // =========================================================
@@ -437,7 +466,8 @@ export class PostChain {
         }
 
         const swapchainIsSRGB = this.engine.ctx.format.endsWith('-srgb');
-        this.compiledPasses = [];
+        // A recompile replaces every pass: the old ones' batches and passes go first.
+        this.releaseEngineNodes();
 
         for (const lp of this.logicalPasses) {
             const isScreen = lp.output === SCREEN;

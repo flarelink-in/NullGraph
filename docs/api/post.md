@@ -692,4 +692,4 @@ pass (0-based into `getPassSequence()`) and blits that pass's output straight to
 | `debugView(passIndex)` | debug | Blit an intermediate pass to screen; `-1` disables. |
 | `outputView` | getter | Final **linear** view — only when `outputToScreen: false`. |
 | `resize(w, h)` | build | Reallocate intermediates for a new size. |
-| `destroy()` | teardown | Free the pool and arena. |
+| `destroy()` | teardown | Free the pool and arena, and (1.2.1) the engine batches and passes of every compiled pass and of the debug blit: each batch's buffers freed through the engine's `clearBatch`, each pass forgotten. Idempotent; destroy a chain before its engine. A recompile (`setChain`, or a resize that changes the pass count) releases the old passes the same way. |

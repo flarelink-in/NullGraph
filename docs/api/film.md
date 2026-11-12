@@ -96,12 +96,18 @@ hashes the same whatever happened to the page.
 
 ## Output, storage and results
 
-Output options are `container`, `codecs`, `bitrate`, `target`, `name` and `memoryBudgetBytes`.
+Output options are `container`, `codecs`, `bitrate`, `hardwareAcceleration`, `target`, `name` and
+`memoryBudgetBytes`.
 - **Containers:** `'mp4'` (H.264 alone unless you list more), `'webm'` (VP9, then AV1), or `'png'`,
   a PNG sequence: each frame's exact bytes as a file of its own.
-- **Bitrate:** a video's bitrate defaults to `round(width × height × fps × 0.16)`, and its hardware
-  preference to `no-preference`. The asked bitrate is not what an encoder delivers: the report gives
-  both (rate control is the design's parked Q9).
+- **Bitrate:** a video's bitrate defaults to `round(width × height × fps × 0.16)`. The asked bitrate
+  is not what an encoder delivers: the report gives both (rate control is the design's parked Q9).
+- **`hardwareAcceleration`** (1.2.1): WebCodecs' encoder preference, `'no-preference'` (default, the
+  browser's choice), `'prefer-software'` or `'prefer-hardware'`. A software encoder honours the
+  bitrate at sizes some hardware encoders do not, such as a 4K film. The codec is checked under the
+  same preference before frame 0 (`probeFilm` takes it too), so a refusal names it; the report's
+  `output.hardwareAcceleration` and `encoderConfig` say what was asked and what was configured. Not
+  for a PNG sequence.
 - **`name`** is the download name: metadata, never a path.
 
 **Where the file goes (`target`).** It is chosen before frame 0 and never changed during the film; the
