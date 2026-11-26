@@ -3,7 +3,7 @@ import { NullGraph, RenderPassNode, RenderBatch, RenderPassConfig } from '../../
 import type { Effect, DeclareContext, PassRequest } from './Effect';
 import type { ParamSchema, TargetHandle, PostFormat } from './types';
 import { TransientPool, PoolReport } from './TransientPool';
-import { ParamArena, layoutFields } from './ParamArena';
+import { ParamArena, layoutFields, FieldLayoutResult, ParamLayoutEntry } from './ParamArena';
 import { composePassShader, ComposedShader, PASS_HEADER_FLOATS } from './ShaderComposer';
 
 export interface PostChainConfig {
@@ -20,7 +20,32 @@ export interface PostChainConfig {
     outputToScreen?: boolean;
 }
 
+/** One pass that did not compile in an asynchronous compile (1.3.1). */
+export interface PostPassFailure {
+    /** The effect's name. */
+    effect: string;
+    /** The pass's name, as the effect declared it. */
+    pass: string;
+    /** What the device said about the pass's WGSL. */
+    message: string;
+}
+
+/**
+ * What `setChainAsync` and `compileAsync` reject with when a pass does not compile (1.3.1): every failing pass,
+ * not only the first. The chain on screen is untouched.
+ */
+export class PostChainCompileError extends Error {
+    constructor(public readonly failures: PostPassFailure[]) {
+        super(`PostChain: ${failures.length} pass(es) did not compile: ` +
+            failures.map(f => `"${f.effect}" (pass "${f.pass}"): ${f.message}`).join('; '));
+        this.name = 'PostChainCompileError';
+    }
+}
+
 const SCREEN = 'screen';
+
+/** Pipelines a chain keeps for reuse (1.3.1, NG-5), oldest first out. */
+const PIPELINE_CACHE_LIMIT = 64;
 
 interface LogicalPass {
     /** Global pass index; the user's scene pass is 0, post passes start at 1. */
@@ -32,6 +57,15 @@ interface LogicalPass {
     body: string;
 }
 
+/** What declaring a chain's effects on a pool gives (1.3.1: on the chain's pool, or on a scratch one). */
+interface Declared {
+    sceneColorH: TargetHandle;
+    sceneDepthH: TargetHandle | null;
+    finalTargetH: TargetHandle;
+    schemas: ParamSchema[];
+    logicalPasses: LogicalPass[];
+}
+
 interface CompiledPass {
     node: RenderPassNode;
     batch: RenderBatch;
@@ -40,6 +74,13 @@ interface CompiledPass {
     attachment: GPURenderPassColorAttachment | null;
     headerF32: Float32Array;
     headerU32: Uint32Array;
+}
+
+/** A pass's shader, composed, and what its pipeline targets. */
+interface ComposedPass {
+    composed: ComposedShader;
+    format: GPUTextureFormat;
+    screen: boolean;
 }
 
 /**
@@ -76,6 +117,14 @@ export class PostChain {
     private readonly sequence: RenderPassNode[] = [];
     private compiled = false;
 
+    /**
+     * Render pipelines by composed code, target format and screen-ness (1.3.1, NG-5): a recompile, a resize
+     * that changes the pass count and the debug blit compile only what this chain has not compiled before.
+     */
+    private readonly pipelines = new Map<string, GPURenderPipeline>();
+    /** Bumped by every compile and destroy: an asynchronous compile that finds it moved was superseded (1.3.1). */
+    private ticket = 0;
+
     private sceneColorH: TargetHandle | null = null;
     private sceneDepthH: TargetHandle | null = null;
     private finalTargetH: TargetHandle | null = null;
@@ -100,10 +149,9 @@ export class PostChain {
         this.scale = config.scale ?? 1.0;
         this.gbufferDepth = config.gbuffer?.depth;
         if (this.gbufferDepth && this.gbufferDepth !== 'depth24plus') {
-            // BatchManager hardcodes 'depth24plus' for any depth-tested pipeline
-            // (core/BatchManager.ts:48); a different scene depth format would
-            // mismatch the user's scene batches.
-            console.warn(`PostChain: gbuffer.depth "${this.gbufferDepth}" will mismatch the engine's hardcoded depth24plus pipeline state; use 'depth24plus'.`);
+            // Batches default to 'depth24plus' for any depth-tested pipeline (core/BatchManager.ts,
+            // pipelineDescriptor); a different scene depth format mismatches them unless they say so.
+            console.warn(`PostChain: gbuffer.depth "${this.gbufferDepth}": give every batch drawn into the scene pass depthFormat: "${this.gbufferDepth}" (1.3.1), or they default to depth24plus and mismatch it.`);
         }
         this.outputToScreen = config.outputToScreen ?? true;
         this.baseWidth = engine.width;
@@ -158,18 +206,28 @@ export class PostChain {
 
     /** COMPILE. Not per-frame. Invalidates any previously returned sequence contents. */
     public setChain(effects: Effect[]): void {
-        const seen = new Set<Effect>();
-        for (const e of effects) {
-            if (seen.has(e)) {
-                throw new Error(`PostChain: effect instance "${e.name}" appears twice; each instance may occupy one slot.`);
-            }
-            seen.add(e);
-        }
+        checkUnique(effects);
         this.effects = effects.slice();
         this.compile();
     }
 
+    /**
+     * setChain, with every pass's pipeline compiled asynchronously first (1.3.1, NG-3). The chain on screen
+     * keeps drawing meanwhile. On success the new chain is installed at once, from pipelines already compiled,
+     * so its first frame compiles nothing. On failure it rejects with a {@link PostChainCompileError} naming
+     * every pass that did not compile, and the chain on screen is untouched. A later setChain, setChainAsync,
+     * compile, compileAsync or destroy supersedes it: it then rejects, saying so, and installs nothing.
+     */
+    public async setChainAsync(effects: Effect[]): Promise<void> {
+        checkUnique(effects);
+        const list = effects.slice();
+        await this.precompile(list, ++this.ticket);
+        this.effects = list;
+        this.compile();
+    }
+
     public compile(): void {
+        this.ticket++;
         if (this.effects.length === 0) {
             throw new Error('PostChain: chain contains no enabled effects.');
         }
@@ -180,19 +238,26 @@ export class PostChain {
 
         this.declareAndResolve();
 
-        // Arena: one padded 256-byte slice per effect; effects flush their
-        // pending constructor values into their slice on first bind.
+        // Arena: one padded 256-byte slice per effect. An effect flushes its pending constructor values into
+        // its slice on its first bind, and carries the values of the slot it held into the new one on any later
+        // bind (1.3.1: a recompile used to zero them).
         if (this.arena) this.arena.destroy();
         this.arena = new ParamArena(
             this.device,
             this.enabledEffects.map((e, i) => ({ name: e.name, schema: this.schemas[i] })),
         );
-        this.enabledEffects.forEach((e, i) => e.bind(this.arena!.slotFor(i)));
+        this.enabledEffects.forEach((e, i) => e.bind(this.arena!.slotFor(i), true));
 
         this.instantiate();
         this.compiled = true;
         this.debugPassIndex = -1;
         this.refreshSequence();
+    }
+
+    /** compile(), with every pass's pipeline compiled asynchronously first (1.3.1): see {@link setChainAsync}. */
+    public async compileAsync(): Promise<void> {
+        await this.precompile(this.effects, ++this.ticket);
+        this.compile();
     }
 
     /** Flat and fully expanded — Bloom appears as its individual passes. */
@@ -217,14 +282,24 @@ export class PostChain {
         }
     }
 
-    /** Adopt a worker-computed arena by reference. Length must equal paramFloatCount. */
-    public setRawParams(data: Float32Array): void {
+    /**
+     * Adopt a worker-computed arena by reference. Length must equal paramFloatCount. The adopted array holds
+     * what its owner writes: an effect writes its constructor values on its first bind only. With
+     * `{ seed: true }` (1.3.1), every effect's current values are copied into `data` first, so its owner starts
+     * from them and writes only what it changes.
+     */
+    public setRawParams(data: Float32Array, options: { seed?: boolean } = {}): void {
         if (!this.compiled) throw new Error('PostChain: setRawParams() called before setChain().');
-        this.arena!.adopt(data);
-        // Re-point every effect's slot into the adopted array. Pending values
-        // were already flushed on the first bind, so this cannot stomp
-        // worker-written data.
-        this.enabledEffects.forEach((e, i) => e.bind(this.arena!.slotFor(i)));
+        this.arena!.adopt(data, options.seed === true);
+        // Re-point every effect's slot into the adopted array, carrying nothing: the array's values are its
+        // owner's (or, seeded, already the effects').
+        this.enabledEffects.forEach((e, i) => e.bind(this.arena!.slotFor(i), false));
+    }
+
+    /** A copy of the arena as it stands (1.3.1, NG-4): every effect's current values, laid out as describeLayout() says. */
+    public paramsSnapshot(): Float32Array {
+        if (!this.compiled) throw new Error('PostChain: paramsSnapshot() called before setChain().');
+        return this.arena!.snapshot();
     }
 
     public get paramFloatCount(): number {
@@ -232,7 +307,12 @@ export class PostChain {
         return this.arena!.floatCount;
     }
 
-    public describeLayout(): Record<string, { offsetFloats: number; floats: number; fields: string[] }> {
+    /**
+     * Each enabled effect's slice of the arena, keyed by its name (`Vignette`, `Vignette#2`), in chain order:
+     * its offset and length in floats, its field names, and (1.3.1) its place in the chain and each field's
+     * `{ name, type, offsetFloats }`, the offset counted from the arena's start.
+     */
+    public describeLayout(): Record<string, ParamLayoutEntry> {
         if (!this.compiled) throw new Error('PostChain: describeLayout() called before setChain().');
         return this.arena!.describeLayout();
     }
@@ -283,7 +363,8 @@ export class PostChain {
 
         if (this.logicalPasses.length !== this.compiledPasses.length) {
             // Effect declarations are size-dependent (e.g. Bloom clamps its mip
-            // count) and the pass count changed — full re-instantiation.
+            // count) and the pass count changed — full re-instantiation, from the
+            // pipeline cache wherever a pass's code and format are unchanged (1.3.1).
             this.instantiate();
         } else {
             for (let i = 0; i < this.logicalPasses.length; i++) {
@@ -301,10 +382,12 @@ export class PostChain {
     /**
      * Release everything this chain made: its pooled targets, its parameter arena, and (1.2.1) the
      * engine batches and passes of every compiled pass and of the debug blit, each batch's buffers freed
-     * through the engine's clearBatch and each pass forgotten. Idempotent. Destroy a chain before the
+     * through the engine's clearBatch and each pass forgotten; (1.3.1) its pipeline cache, and any
+     * asynchronous compile still pending, which then rejects. Idempotent. Destroy a chain before the
      * engine; a world that replaces its chain leaves nothing of the old one behind.
      */
     public destroy(): void {
+        this.ticket++;
         this.releaseEngineNodes();
         this.pool?.destroy();
         this.arena?.destroy();
@@ -312,6 +395,7 @@ export class PostChain {
         this.arena = null;
         this.compiled = false;
         this.sequence.length = 0;
+        this.pipelines.clear();
     }
 
     /**
@@ -353,52 +437,74 @@ export class PostChain {
             this.pool.resize(iw, ih);
         }
         const pool = this.pool;
+        const declared = this.declarePasses(pool, this.enabledEffects);
+        this.sceneColorH = declared.sceneColorH;
+        this.sceneDepthH = declared.sceneDepthH;
+        this.schemas = declared.schemas;
+        this.logicalPasses = declared.logicalPasses;
+        this.finalTargetH = declared.finalTargetH;
+        pool.resolve();
 
-        this.sceneColorH = pool.alloc({ scale: 1, format: this.format }, 'sceneColor');
-        pool.markWrite(this.sceneColorH, 0, { passName: 'Scene', loadOp: 'clear' });
+        // The pool's textures moved: re-point the scene pass attachments.
+        this.sceneColorAttachment.view = pool.view(this.sceneColorH);
+        if (this.sceneDepthH && this.sceneDepthAttachment) {
+            this.sceneDepthAttachment.view = pool.view(this.sceneDepthH);
+        }
+    }
+
+    /**
+     * Steps 1-4 on `pool`, in its declare phase: the scene targets, each effect's targets and passes, the chain
+     * refs resolved and the lifetimes marked. Allocates nothing on the GPU (TransientPool's declare phase), so
+     * an asynchronous compile runs it on a scratch pool while the chain on screen keeps its own (1.3.1).
+     */
+    private declarePasses(pool: TransientPool, effects: Effect[]): Declared {
+        const iw = this.internalWidth;
+        const ih = this.internalHeight;
+
+        const sceneColorH = pool.alloc({ scale: 1, format: this.format }, 'sceneColor');
+        pool.markWrite(sceneColorH, 0, { passName: 'Scene', loadOp: 'clear' });
+        let sceneDepthH: TargetHandle | null = null;
         if (this.gbufferDepth) {
-            this.sceneDepthH = pool.alloc({ scale: 1, format: this.gbufferDepth as PostFormat }, 'sceneDepth');
-            pool.markWrite(this.sceneDepthH, 0, { passName: 'Scene', loadOp: 'clear' });
-        } else {
-            this.sceneDepthH = null;
+            sceneDepthH = pool.alloc({ scale: 1, format: this.gbufferDepth as PostFormat }, 'sceneDepth');
+            pool.markWrite(sceneDepthH, 0, { passName: 'Scene', loadOp: 'clear' });
         }
 
         // Declare: effects record targets and pass requests in order.
         const raw: { effectIndex: number; req: PassRequest }[] = [];
-        this.schemas = [];
-        this.enabledEffects.forEach((effect, ei) => {
+        const schemas: ParamSchema[] = [];
+        effects.forEach((effect, ei) => {
             const ctx: DeclareContext = {
                 target: (spec, debugName) => pool.alloc(spec, `${effect.name}/${debugName}`),
                 pass: (req) => raw.push({ effectIndex: ei, req }),
-                has: (resource) => resource === 'depth' ? this.sceneDepthH !== null : false,
+                has: (resource) => resource === 'depth' ? sceneDepthH !== null : false,
                 width: iw,
                 height: ih,
             };
             const decl = effect.declare(ctx);
-            this.schemas.push(decl.params);
+            schemas.push(decl.params);
         });
         if (raw.length === 0) {
             throw new Error('PostChain: enabled effects declared no passes.');
         }
 
         // Resolve chain refs and mark lifetimes.
-        let cursor = this.sceneColorH;
+        let cursor = sceneColorH;
         let chainCount = 0;
-        this.logicalPasses = [];
+        const logicalPasses: LogicalPass[] = [];
 
         raw.forEach((r, i) => {
             const index = i + 1; // scene pass is 0
             const isLast = i === raw.length - 1;
-            const effect = this.enabledEffects[r.effectIndex];
+            const effect = effects[r.effectIndex];
 
             const inputs: TargetHandle[] = r.req.inputs.map(ref => {
                 if (ref === 'chain') return cursor;
-                if (ref === 'scene') return this.sceneColorH!;
+                if (ref === 'scene') return sceneColorH;
                 if (ref === 'depth') {
-                    if (!this.sceneDepthH) {
+                    if (!sceneDepthH) {
                         throw new Error(`PostChain: effect "${effect.name}" requires gbuffer.depth, which was not declared in the PostChain constructor.`);
                     }
-                    return this.sceneDepthH;
+                    return sceneDepthH;
                 }
                 if (ref === 'velocity') {
                     throw new Error(`PostChain: effect "${effect.name}" requires gbuffer.velocity, which is not supported in v1.`);
@@ -424,7 +530,7 @@ export class PostChain {
             if (output !== SCREEN) pool.markWrite(output, index, { passName: r.req.name, loadOp: 'clear' });
             if (r.req.output === 'chain' && output !== SCREEN) cursor = output;
 
-            this.logicalPasses.push({
+            logicalPasses.push({
                 index,
                 name: r.req.name,
                 effectIndex: r.effectIndex,
@@ -434,14 +540,107 @@ export class PostChain {
             });
         });
 
-        this.finalTargetH = cursor;
-        pool.resolve();
+        return { sceneColorH, sceneDepthH, finalTargetH: cursor, schemas, logicalPasses };
+    }
 
-        // The pool's textures moved: re-point the scene pass attachments.
-        this.sceneColorAttachment.view = pool.view(this.sceneColorH);
-        if (this.sceneDepthH && this.sceneDepthAttachment) {
-            this.sceneDepthAttachment.view = pool.view(this.sceneDepthH);
+    /** One pass's WGSL, composed, and the target its pipeline draws into. Legal in either pool phase. */
+    private composePass(lp: LogicalPass, pool: TransientPool, params: FieldLayoutResult): ComposedPass {
+        const screen = lp.output === SCREEN;
+        const composed = composePassShader({
+            body: lp.body,
+            paramsWgsl: params.wgsl,
+            paramsTouchField: params.touchField,
+            inputs: lp.inputs.map(h => ({ depth: pool.info(h).format.startsWith('depth') })),
+            encodeToSRGB: screen && !this.engine.ctx.format.endsWith('-srgb'),
+            label: lp.name,
+        });
+        return { composed, screen, format: screen ? this.engine.ctx.format : pool.info(lp.output as TargetHandle).format };
+    }
+
+    /** The debug blit's WGSL: the screen pass that shows one pass's output. */
+    private composeDebugBlit(): ComposedShader {
+        const minimal = layoutFields([], 'Params');
+        return composePassShader({
+            body: `fn effect(uv: vec2f) -> vec4f { return sampleInput0(uv); }`,
+            paramsWgsl: minimal.wgsl,
+            paramsTouchField: minimal.touchField,
+            inputs: [{ depth: false }],
+            encodeToSRGB: !this.engine.ctx.format.endsWith('-srgb'),
+            label: 'DebugView blit',
+        });
+    }
+
+    private static pipelineKey(code: string, format: GPUTextureFormat, screen: boolean): string {
+        return `${screen ? 'screen' : 'target'}|${format}|${code}`;
+    }
+
+    /** Keep a pipeline for reuse, most recent last; the oldest goes past PIPELINE_CACHE_LIMIT. */
+    private remember(key: string, pipeline: GPURenderPipeline): void {
+        this.pipelines.delete(key);
+        this.pipelines.set(key, pipeline);
+        if (this.pipelines.size > PIPELINE_CACHE_LIMIT) this.pipelines.delete(this.pipelines.keys().next().value!);
+    }
+
+    /**
+     * One pass's batch (1.3.1, NG-5): from the pipeline this chain compiled before for the same code and target,
+     * if it did; else compiled now and kept. The screen pass gets ctx.depthTexture force-attached by the
+     * pipeline; depthWriteEnabled:false / 'always' keeps the fullscreen triangle from touching it (relying on
+     * z=0 vs cleared 1.0 is fragile).
+     */
+    private passBatch(node: RenderPassNode, code: string, format: GPUTextureFormat, screen: boolean): RenderBatch {
+        const key = PostChain.pipelineKey(code, format, screen);
+        const cached = this.pipelines.get(key);
+        const batch = this.engine.createBatch(node, cached
+            ? { pipeline: cached, strideFloats: PASS_HEADER_FLOATS, maxInstances: 1 }
+            : { shaderCode: code, strideFloats: PASS_HEADER_FLOATS, maxInstances: 1, targetFormat: format, depthWriteEnabled: false, depthCompare: 'always' });
+        this.remember(key, batch.pipeline);
+        return batch;
+    }
+
+    /**
+     * Compile, asynchronously, every pipeline `effects` needs that this chain has not compiled yet (1.3.1,
+     * NG-3): their passes declared on a scratch pool, which allocates nothing, so the chain on screen is not
+     * touched. Rejects with every pass that did not compile; or, when a later compile or destroy moved the
+     * ticket meanwhile, saying it was superseded.
+     */
+    private async precompile(effects: Effect[], ticket: number): Promise<void> {
+        const enabled = effects.filter(e => e.enabled);
+        if (enabled.length === 0) {
+            throw new Error('PostChain: chain contains no enabled effects.');
         }
+        const pool = new TransientPool(this.device, this.internalWidth, this.internalHeight, this.format);
+        const declared = this.declarePasses(pool, enabled);
+        const jobs: { key: string; effect: string; pass: string; compiling: Promise<GPURenderPipeline> }[] = [];
+        const want = (effect: string, pass: string, code: string, format: GPUTextureFormat, screen: boolean) => {
+            const key = PostChain.pipelineKey(code, format, screen);
+            if (this.pipelines.has(key) || jobs.some(j => j.key === key)) return;
+            jobs.push({
+                key, effect, pass,
+                compiling: this.engine.compileRenderPipelineAsync({ depth: screen }, {
+                    shaderCode: code, label: `Post/${pass}`, targetFormat: format, depthWriteEnabled: false, depthCompare: 'always',
+                }),
+            });
+        };
+        for (const lp of declared.logicalPasses) {
+            const { composed, format, screen } = this.composePass(lp, pool, layoutFields(declared.schemas[lp.effectIndex]));
+            want(enabled[lp.effectIndex].name, lp.name, composed.code, format, screen);
+        }
+        want('PostChain', 'DebugView blit', this.composeDebugBlit().code, this.engine.ctx.format, true);
+
+        const settled = await Promise.allSettled(jobs.map(j => j.compiling));
+        if (ticket !== this.ticket) {
+            throw new Error('PostChain: this asynchronous compile was superseded by a later setChain, compile or destroy; it installed nothing.');
+        }
+        const failures: PostPassFailure[] = [];
+        settled.forEach((result, i) => {
+            if (result.status === 'fulfilled') {
+                this.remember(jobs[i].key, result.value);
+            } else {
+                const reason = result.reason as { deviceMessage?: string; message?: string };
+                failures.push({ effect: jobs[i].effect, pass: jobs[i].pass, message: reason?.deviceMessage ?? reason?.message ?? String(reason) });
+            }
+        });
+        if (failures.length > 0) throw new PostChainCompileError(failures);
     }
 
     /** Steps 6-7: compose WGSL, create engine passes/batches, bind, write headers. */
@@ -465,26 +664,15 @@ export class PostChain {
             });
         }
 
-        const swapchainIsSRGB = this.engine.ctx.format.endsWith('-srgb');
         // A recompile replaces every pass: the old ones' batches and passes go first.
         this.releaseEngineNodes();
 
         for (const lp of this.logicalPasses) {
-            const isScreen = lp.output === SCREEN;
-            const entry = arena.entries[lp.effectIndex];
-
-            const composed = composePassShader({
-                body: lp.body,
-                paramsWgsl: entry.layout.wgsl,
-                paramsTouchField: entry.layout.touchField,
-                inputs: lp.inputs.map(h => ({ depth: pool.info(h).format.startsWith('depth') })),
-                encodeToSRGB: isScreen && !swapchainIsSRGB,
-                label: lp.name,
-            });
+            const { composed, format, screen } = this.composePass(lp, pool, arena.entries[lp.effectIndex].layout);
 
             let attachment: GPURenderPassColorAttachment | null = null;
             let node: RenderPassNode;
-            if (isScreen) {
+            if (screen) {
                 node = this.engine.createPass({ name: `Post/${lp.name}`, isMainScreenPass: true });
             } else {
                 attachment = {
@@ -500,17 +688,7 @@ export class PostChain {
                 });
             }
 
-            // The screen pass gets ctx.depthTexture force-attached by the
-            // pipeline; depthWriteEnabled:false / 'always' keeps the fullscreen
-            // triangle from touching it (relying on z=0 vs cleared 1.0 is fragile).
-            const batch = this.engine.createBatch(node, {
-                shaderCode: composed.code,
-                strideFloats: PASS_HEADER_FLOATS,
-                maxInstances: 1,
-                targetFormat: isScreen ? this.engine.ctx.format : pool.info(lp.output as TargetHandle).format,
-                depthWriteEnabled: false,
-                depthCompare: 'always',
-            });
+            const batch = this.passBatch(node, composed.code, format, screen);
 
             const headerBytes = new ArrayBuffer(PASS_HEADER_FLOATS * 4);
             const cp: CompiledPass = {
@@ -586,24 +764,9 @@ export class PostChain {
     }
 
     private createDebugBlit(): void {
-        const minimal = layoutFields([], 'Params');
-        this.debugComposed = composePassShader({
-            body: `fn effect(uv: vec2f) -> vec4f { return sampleInput0(uv); }`,
-            paramsWgsl: minimal.wgsl,
-            paramsTouchField: minimal.touchField,
-            inputs: [{ depth: false }],
-            encodeToSRGB: !this.engine.ctx.format.endsWith('-srgb'),
-            label: 'DebugView blit',
-        });
+        this.debugComposed = this.composeDebugBlit();
         this.debugNode = this.engine.createPass({ name: 'Post/DebugView', isMainScreenPass: true });
-        this.debugBatch = this.engine.createBatch(this.debugNode, {
-            shaderCode: this.debugComposed.code,
-            strideFloats: PASS_HEADER_FLOATS,
-            maxInstances: 1,
-            targetFormat: this.engine.ctx.format,
-            depthWriteEnabled: false,
-            depthCompare: 'always',
-        });
+        this.debugBatch = this.passBatch(this.debugNode, this.debugComposed.code, this.engine.ctx.format, true);
     }
 
     private refreshSequence(): void {
@@ -649,5 +812,16 @@ export class PostChain {
         this.engine.updateBatchData(this.debugBatch!, f, 1);
 
         this.sequence.push(this.debugNode!);
+    }
+}
+
+/** Each effect instance may occupy one slot. */
+function checkUnique(effects: Effect[]): void {
+    const seen = new Set<Effect>();
+    for (const e of effects) {
+        if (seen.has(e)) {
+            throw new Error(`PostChain: effect instance "${e.name}" appears twice; each instance may occupy one slot.`);
+        }
+        seen.add(e);
     }
 }

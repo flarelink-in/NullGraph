@@ -16,24 +16,11 @@
 // NOTE: the design doc calls the header `pass`, but `pass` is a WGSL reserved
 // word — the generated symbol is `passInfo`.
 
-export const PASS_HEADER_FLOATS = 8;
+// The camera struct from core's one description (1.3.1, NG-19): it matches Camera.bufferData (108 floats,
+// 432 bytes) field for field. Imported from its own module, so post carries that string and nothing else of core.
+import { CAMERA_WGSL } from '../../core/cameraLayout';
 
-/** Matches Camera.bufferData (108 floats / 432 bytes), see core/Camera.ts. */
-const CAMERA_WGSL = `struct Camera {
-    viewProj: mat4x4f,
-    view: mat4x4f,
-    proj: mat4x4f,
-    invViewProj: mat4x4f,
-    invView: mat4x4f,
-    invProj: mat4x4f,
-    eye: vec3f,
-    time: f32,
-    near: f32,
-    far: f32,
-    fovRads: f32,
-    aspect: f32,
-    _padEnd: vec4f,
-};`;
+export const PASS_HEADER_FLOATS = 8;
 
 /** Static per-pass header, written once at compile via updateBatchData. */
 const PASS_HEADER_WGSL = `struct PassHeader {

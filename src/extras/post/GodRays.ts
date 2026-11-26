@@ -6,7 +6,8 @@ import { PostEffectBase } from './PostEffectBase';
 export interface GodRaysOptions {
   /** Screen-space origin of light rays in UV space [0..1, 0..1]. Default [0.5, 0.5]. */
   lightPosition?: [number, number];
-  /** Marching sample count. Default 32. */
+  /** Marching sample count, an integer from 8 to 64, compiled into the shader. Default 32. Refused outside
+   *  that range (1.3.1: it was clamped without a word). */
   samples?: number;
   /** Ray reach spread multiplier. Default 1.0. */
   density?: number;
@@ -73,7 +74,10 @@ export class GodRays extends PostEffectBase {
 
   constructor(opts: GodRaysOptions = {}) {
     super();
-    this.samples = Math.max(8, Math.min(64, opts.samples ?? 32));
+    this.samples = opts.samples ?? 32;
+    if (!Number.isInteger(this.samples) || this.samples < 8 || this.samples > 64) {
+      throw new Error(`GodRays: samples ${opts.samples} must be an integer from 8 to 64; it is compiled into the shader.`);
+    }
     this.initParams(SCHEMA, {
       lightPosition: opts.lightPosition,
       density: opts.density,

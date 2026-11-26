@@ -76,6 +76,27 @@ export function layoutFields(fields: ParamSchema, structName: string = 'Params')
     };
 }
 
+/** One parameter's place in the arena (1.3.1): its float offset counted from the arena's start. */
+export interface ParamFieldLayout {
+    name: string;
+    type: ParamType;
+    offsetFloats: number;
+}
+
+/** One effect's slice in `PostChain.describeLayout()`. */
+export interface ParamLayoutEntry {
+    /** The slice's first float, from the arena's start. */
+    offsetFloats: number;
+    /** The slice's length in floats (a multiple of SLICE_FLOATS). */
+    floats: number;
+    /** The field names, in schema order. */
+    fields: string[];
+    /** The effect's place among the chain's enabled effects (1.3.1). */
+    index: number;
+    /** Each field's name, type and offset from the arena's start (1.3.1). */
+    layout: ParamFieldLayout[];
+}
+
 export interface ArenaEntry {
     name: string;
     schema: ParamSchema;
@@ -137,27 +158,42 @@ export class ParamArena {
         return this.staging.subarray(e.sliceByteOffset / 4, (e.sliceByteOffset + e.sliceBytes) / 4);
     }
 
-    /** Adopt a worker-computed arena by reference. No copy. */
-    public adopt(data: Float32Array): void {
+    /**
+     * Adopt a worker-computed arena by reference. No copy, unless `seed` (1.3.1): then the values the arena
+     * holds now are copied into `data` first, bit for bit, so it starts from every effect's current values.
+     */
+    public adopt(data: Float32Array, seed: boolean = false): void {
         if (data.length !== this.staging.length) {
             throw new Error(`PostChain: setRawParams expected ${this.staging.length} floats, received ${data.length}.`);
         }
+        if (seed && data !== this.staging) {
+            new Uint32Array(data.buffer, data.byteOffset, data.length)
+                .set(new Uint32Array(this.staging.buffer, this.staging.byteOffset, this.staging.length));
+        }
         this.staging = data;
+    }
+
+    /** A copy of the arena as it stands (1.3.1): every effect's current values. */
+    public snapshot(): Float32Array {
+        return this.staging.slice();
     }
 
     public upload(queue: GPUQueue): void {
         queue.writeBuffer(this.buffer, 0, this.staging.buffer, this.staging.byteOffset, this.staging.byteLength);
     }
 
-    public describeLayout(): Record<string, { offsetFloats: number; floats: number; fields: string[] }> {
-        const out: Record<string, { offsetFloats: number; floats: number; fields: string[] }> = {};
-        for (const e of this.entries) {
+    public describeLayout(): Record<string, ParamLayoutEntry> {
+        const out: Record<string, ParamLayoutEntry> = {};
+        this.entries.forEach((e, index) => {
+            const base = e.sliceByteOffset / 4;
             out[e.name] = {
-                offsetFloats: e.sliceByteOffset / 4,
+                offsetFloats: base,
                 floats: e.sliceBytes / 4,
                 fields: e.schema.map(f => f.name),
+                index,
+                layout: e.schema.map((f, i) => ({ name: f.name, type: f.type, offsetFloats: base + e.layout.byteOffsets[i] / 4 })),
             };
-        }
+        });
         return out;
     }
 

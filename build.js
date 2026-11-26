@@ -20,6 +20,8 @@ async function build() {
                 'cameras':'src/extras/cameras/index.ts',
                 'lights':'src/extras/lights/index.ts',
                 'post':'src/extras/post/index.ts',
+                // 1.3.1 (NG-17): layoutFields alone, with no top-level statement but constants.
+                'post-layout':'src/extras/post/layout.ts',
                 'visibility':'src/extras/visibility/index.ts',
                 'shadows':'src/extras/shadows/index.ts',
                 'environment':'src/extras/environment/index.ts',

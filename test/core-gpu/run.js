@@ -18,9 +18,10 @@
 //       uncaptured and allocates nothing
 //   C11 (1.2.1) a PostChain's recompile and destroy() free its batches; removed stages and passes
 //       are forgotten
-//   RG1–RG6 (1.3.1) the core engine requests of docs/axion-requests-design.md on a real device:
+//   RG1–RG8 (1.3.1) the engine requests of docs/axion-requests-design.md on a real device:
 //       pipelines compiled once (RG1) and their failures (RG2); cull mode, front face, depth bias
-//       (RG3); storage: false (RG4); the main pass's clears (RG5); vertexCount (RG6)
+//       (RG3); storage: false (RG4); the main pass's clears (RG5); vertexCount (RG6); PostChain's
+//       asynchronous compile (RG7), its recompile and its pipeline cache (RG8)
 //
 // Two hosts, one file (test/gpu/harness-env.mjs): `npm run test:gpu` (Node/Dawn), or
 // `npm run dev:serve` → http://localhost:3000/test/core-gpu/. Both run headless (canvas null) —
@@ -554,7 +555,7 @@ function solidBatch(target, pass, rgba) {
 }
 
 // ===========================================================================
-// 1.3.1, the engine requests on a real device (docs/axion-requests-design.md §9): RG1–RG6.
+// 1.3.1, the engine requests on a real device (docs/axion-requests-design.md §9): RG1–RG8.
 // Each block makes its own headless engine on a device of its own, so one block's errors cannot land in another's.
 // ===========================================================================
 
@@ -778,6 +779,58 @@ const FILL_FROM_ROW = (z = 0.5) => GROUP0 + /* wgsl */ `
         `cleared to ${px(cleared, 64, 10, 50)} (want 51,102,153,255); reverse-Z centre ${reversed}`);
     check('RG6 (NG-10, part): vertexCount 6 draws two triangles over the whole screen; the default 3 draws one',
         six.join() === '255,255' && three[0] !== three[1], `corners (top-left, bottom-right) red: 3 vertices ${three}, 6 vertices ${six}`);
+    done();
+}
+
+// ---------------------------------------------------------------------------
+// RG7–RG8 (NG-3, the recompile fix, NG-5): a PostChain compiled asynchronously on a real device, a pass that does
+// not compile, a recompile that keeps Tonemap's exposure, and resizes that compile nothing.
+// ---------------------------------------------------------------------------
+{
+    const { PostChain, Tonemap, CustomEffect, Bloom } = await import('../../dist/post.js');
+    const { eng, dev, quiet, read, done } = await freshEngine();
+    let compiles = 0, syncCompiles = 0;
+    const createRenderPipeline = dev.createRenderPipeline.bind(dev);
+    const createRenderPipelineAsync = dev.createRenderPipelineAsync.bind(dev);
+    dev.createRenderPipeline = (d) => { compiles++; syncCompiles++; return createRenderPipeline(d); };
+    dev.createRenderPipelineAsync = (d) => { compiles++; return createRenderPipelineAsync(d); };
+
+    const chain = new PostChain(eng);
+    const scene = eng.createPass({ name: 'RG7 scene', isMainScreenPass: false, ...chain.sceneAttachments() });
+    const fill = eng.createBatch(scene, { shaderCode: FILL_FROM_ROW(0.5), strideFloats: 4, maxInstances: 1, targetFormat: 'rgba16float' });
+    eng.updateBatchData(fill, new Float32Array([0.25, 0.25, 0.25, 1]), 1);
+    const tonemap = new Tonemap({ exposure: 2, curve: 'none' });
+    const tint = new CustomEffect({ name: 'RG7 tint', code: 'fn effect(uv: vec2f) -> vec4f { let c = sampleInput0(uv); return vec4f(c.r, c.g * 0.5, c.b, c.a); }' });
+    const frame = async () => { chain.upload(); eng.render([scene, ...chain.getPassSequence()]); return px(await read(eng.screenTexture), 64, 32, 32); };
+
+    await chain.setChainAsync([tint, tonemap]);
+    let installedQuiet = false, before = null;
+    installedQuiet = await quiet(async () => { before = await frame(); });
+    let failure = null;
+    try { await chain.setChainAsync([new CustomEffect({ name: 'RG7 broken', code: 'fn effect(uv: vec2f) -> vec4f { return undefinedThing; }' }), tonemap]); }
+    catch (e) { failure = e; }
+    let afterFailure = null;
+    const failureQuiet = await quiet(async () => { afterFailure = await frame(); });
+    check('RG7 (NG-3): setChainAsync installs a chain compiled off the frame; a pass that does not compile rejects in the device\'s words and the chain on screen draws on',
+        installedQuiet && failureQuiet && failure?.name === 'PostChainCompileError' && failure.failures.length === 1
+            && failure.failures[0].effect === 'RG7 broken' && failure.failures[0].message.length > 20 && afterFailure.join() === before.join(),
+        `frame ${before}, after the failed compile ${afterFailure}; rejected ${failure?.name}: ${failure?.failures?.[0]?.message?.split('\n')[0].slice(0, 90)}`);
+
+    chain.compile();
+    const recompiled = await frame();
+    const syncBefore = syncCompiles, allBefore = compiles;
+    await chain.setChainAsync([new Bloom(), tonemap]);
+    const installSync = syncCompiles - syncBefore, installAsync = compiles - allBefore - installSync;
+    const counted = compiles;
+    chain.resize(8, 8); eng.resize(8, 8);
+    chain.resize(64, 64); eng.resize(64, 64);
+    const resizeCompiles = compiles - counted;
+    const resizedQuiet = await quiet(async () => { await frame(); });
+    check('RG8 (fix, NG-3, NG-5): a recompile keeps Tonemap\'s exposure on the device; setChainAsync installs Bloom with no compile of its own; resizes that change Bloom\'s passes compile nothing',
+        recompiled.join() === before.join() && installSync === 0 && installAsync > 0 && resizeCompiles === 0 && resizedQuiet,
+        `centre ${before} before the recompile, ${recompiled} after; setChainAsync compiled ${installAsync} asynchronously and ${installSync} at install; ` +
+        `${resizeCompiles} pipelines compiled by the resizes; quiet ${resizedQuiet}`);
+    chain.destroy();
     done();
 }
 

@@ -90,7 +90,11 @@ export class LensFlare extends PostEffectBase {
 
     constructor(opts: LensFlareOptions = {}) {
         super();
-        this.ghostCount = Math.max(1, Math.min(8, Math.floor(opts.ghosts ?? 4)));
+        this.ghostCount = opts.ghosts ?? 4;
+        // Refused, not clamped (1.3.1): the count is compiled into the shader, so a clamp changed the look unseen.
+        if (!Number.isInteger(this.ghostCount) || this.ghostCount < 1 || this.ghostCount > 8) {
+            throw new Error(`LensFlare: ghosts ${opts.ghosts} must be an integer from 1 to 8; it is compiled into the shader.`);
+        }
         this.initParams(SCHEMA, {
             threshold: opts.threshold,
             ghostDispersal: opts.ghostDispersal,

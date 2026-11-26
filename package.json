@@ -48,6 +48,10 @@
       "types": "./dist/extras/post/index.d.ts",
       "import": "./dist/post.js"
     },
+    "./post/layout": {
+      "types": "./dist/extras/post/layout.d.ts",
+      "import": "./dist/post-layout.js"
+    },
     "./visibility": {
       "types": "./dist/extras/visibility/index.d.ts",
       "import": "./dist/visibility.js"
@@ -123,7 +127,7 @@
     "spike:ort-counts": "node test/gpu/run-harness.mjs test/spikes/ort/counts.js __ORT_SPIKE_RESULTS__",
     "render": "node test/gpu/render.mjs",
     "test:agent-kit": "node --test test/agent-kit.test.mjs",
-    "test:post": "node test/post-arena.test.mjs && node test/post-pool.test.mjs && node test/post-shader-gen.test.mjs && node test/post-chain-release.test.mjs",
+    "test:post": "node test/post-arena.test.mjs && node test/post-pool.test.mjs && node test/post-shader-gen.test.mjs && node test/post-chain-release.test.mjs && node test/post-requests.test.mjs",
     "test:geometry": "node test/geometry-meshlets.test.mjs",
     "test:loaders": "node --test test/loaders-*.test.mjs",
     "test:visibility": "node test/visibility-cull.test.mjs && node test/material-bridge.test.mjs && node test/visibility-lifecycle.test.mjs && node --test test/visibility-hook.test.mjs test/visibility-lod.test.mjs",

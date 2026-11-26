@@ -40,6 +40,10 @@ export interface Effect {
     /** Called during compile. Must be pure and deterministic given the same ctx. */
     declare(ctx: DeclareContext): EffectDeclaration;
     /** Called after arena layout is fixed. The effect stores this view and all
-     *  its accessors write straight into it. No copies, no dirty flags. */
-    bind(slot: Float32Array): void;
+     *  its accessors write straight into it. No copies, no dirty flags.
+     *  `carry` (1.3.1): true when the chain recompiled, so the effect copies its
+     *  values from the slot it held before into this one; false or absent when the
+     *  slot is to be read as it is (an array adopted by `setRawParams` holds what
+     *  its owner wrote). */
+    bind(slot: Float32Array, carry?: boolean): void;
 }

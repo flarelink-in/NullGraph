@@ -10,14 +10,17 @@ import { layoutFields } from './ParamArena';
  * disagree about where a value lives.
  *
  * Values set before bind() (constructor options) are held in `pending` and
- * flushed on the FIRST bind only — a later re-bind (setRawParams adoption)
- * must not stomp worker-written data.
+ * flushed on the FIRST bind. A later bind points at the new slot as it is: a
+ * worker's adopted array holds what its owner wrote, and must not be stomped.
+ * A recompile asks for `carry` (1.3.1: it used to zero every value), and the
+ * values of the slot the effect held are copied into the new one.
  */
 export abstract class PostEffectBase implements Effect {
     public abstract readonly name: string;
     public enabled: boolean = true;
 
-    protected schema: ParamSchema = [];
+    /** This effect's parameters, in WGSL struct order (public and read-only since 1.3.1). */
+    public readonly schema: ParamSchema = [];
     private floatOffsets: Record<string, number> = {};
     private fieldTypes: Record<string, ParamType> = {};
     private slotF32: Float32Array | null = null;
@@ -25,7 +28,7 @@ export abstract class PostEffectBase implements Effect {
     private pending: Map<string, number | number[]> | null = null;
 
     protected initParams(schema: ParamSchema, overrides: Record<string, number | number[] | undefined> = {}): void {
-        this.schema = schema;
+        (this as { schema: ParamSchema }).schema = schema;
         const layout = layoutFields(schema);
         this.pending = new Map();
         schema.forEach((f, i) => {
@@ -36,12 +39,16 @@ export abstract class PostEffectBase implements Effect {
         });
     }
 
-    public bind(slot: Float32Array): void {
+    public bind(slot: Float32Array, carry: boolean = false): void {
+        const previous = this.slotU32;
         this.slotF32 = slot;
         this.slotU32 = new Uint32Array(slot.buffer, slot.byteOffset, slot.length);
         if (this.pending) {
             for (const [name, v] of this.pending) this.writeField(name, v);
             this.pending = null;
+        } else if (carry && previous) {
+            // Bit for bit, through u32 views: u32 and i32 fields are not floats.
+            this.slotU32.set(previous.subarray(0, Math.min(previous.length, this.slotU32.length)));
         }
     }
 
