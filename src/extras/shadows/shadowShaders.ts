@@ -37,13 +37,15 @@ struct ShadowData {
 
 /**
  * The shadow group bindings (§8.4). Group 3 by default: group 0 is engine-fixed, group 1 is the
- * material on the instance tier, group 2 is hardcoded into LightSystem's WGSL.
+ * material on the instance tier, group 2 is hardcoded into LightSystem's WGSL. `bindingBase` (1.3.1)
+ * moves the three bindings to `bindingBase` … `bindingBase + 2`, so they can share a group of the
+ * caller's own; `ShadowSystem.receiverEntries(bindingBase)` gives the matching entries.
  */
-export function buildShadowBindingsWGSL(group: number): string {
+export function buildShadowBindingsWGSL(group: number, bindingBase: number = 0): string {
     return /* wgsl */ `
-@group(${group}) @binding(0) var shadowMaps    : texture_depth_2d_array;
-@group(${group}) @binding(1) var shadowSampler : sampler_comparison;
-@group(${group}) @binding(2) var<uniform> shadow : ShadowData;
+@group(${group}) @binding(${bindingBase}) var shadowMaps    : texture_depth_2d_array;
+@group(${group}) @binding(${bindingBase + 1}) var shadowSampler : sampler_comparison;
+@group(${group}) @binding(${bindingBase + 2}) var<uniform> shadow : ShadowData;
 `;
 }
 

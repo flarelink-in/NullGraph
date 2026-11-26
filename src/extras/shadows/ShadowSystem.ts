@@ -993,21 +993,45 @@ export class ShadowSystem {
      * cascade array + ShadowData; Phase 2 binds the atlas + the view/slot tables (§9.5).
      */
     public applyToBatch(batch: RenderBatch): void {
+        this.engine.setRenderPassBindGroup(batch, this.receiverEntries(), this.config.shadowGroupIndex);
+    }
+
+    /**
+     * The receiver's bind group entries, at `bindingBase` and on (1.3.1): what `applyToBatch` binds, for a
+     * caller that puts them in a group of its own beside its other bindings. Declare them with
+     * `buildShadowBindingsWGSL(group, bindingBase)` (Phase 1) or `buildAtlasBindingsWGSL(group, bindingBase)`
+     * (the atlas): three entries, or five.
+     */
+    public receiverEntries(bindingBase: number = 0): GPUBindGroupEntry[] {
+        const resources: GPUBindingResource[] = this.atlas
+            ? [this.atlas.samplingView, this.atlas.comparisonSampler, { buffer: this.shadowParamsBuffer! },
+                { buffer: this.atlas.viewsBuffer }, { buffer: this.atlas.slotsBuffer }]
+            : [this.samplingViewP1, this.comparisonSamplerP1, { buffer: this.shadowDataBuffer }];
+        return resources.map((resource, i) => ({ binding: bindingBase + i, resource }));
+    }
+
+    /**
+     * Cascade `k`'s targets, for casters the caller draws itself (1.3.1; Phase 1 only):
+     * - `pass`: the cascade's depth-only pass, listed by `getPasses()`. Create batches in it with a depth-only
+     *   pipeline (`depthOnly`, with `depthBias`). The first call makes every cascade's pass, as `registerCaster`
+     *   does: a cascade no one draws into is still cleared each frame, where a layer never cleared reads depth 0
+     *   and shadows its whole range.
+     * - `camera`: its 432-byte camera uniform, written by `update()`: the `cameraBuffer` of those batches, and the
+     *   camera of the caller's own culls.
+     * - `casterParams`: its caster-parameter uniform (texel size, normal offset, constant bias), what
+     *   `buildShadowCasterWGSL`'s `casterParams` reads.
+     *
+     * No `VisibilitySystem` is needed: `registerCaster` is the path through one.
+     */
+    public getCascade(k: number): { pass: RenderPassNode; camera: GPUBuffer; casterParams: GPUBuffer } {
         if (this.atlas) {
-            this.engine.setRenderPassBindGroup(batch, [
-                { binding: 0, resource: this.atlas.samplingView },
-                { binding: 1, resource: this.atlas.comparisonSampler },
-                { binding: 2, resource: { buffer: this.shadowParamsBuffer! } },
-                { binding: 3, resource: { buffer: this.atlas.viewsBuffer } },
-                { binding: 4, resource: { buffer: this.atlas.slotsBuffer } },
-            ], this.config.shadowGroupIndex);
-            return;
+            throw new Error('ShadowSystem: getCascade() is the Phase 1 path; the atlas path has views, not cascades.');
         }
-        this.engine.setRenderPassBindGroup(batch, [
-            { binding: 0, resource: this.samplingViewP1 },
-            { binding: 1, resource: this.comparisonSamplerP1 },
-            { binding: 2, resource: { buffer: this.shadowDataBuffer } },
-        ], this.config.shadowGroupIndex);
+        if (!Number.isInteger(k) || k < 0 || k >= this.config.cascades) {
+            throw new Error(`ShadowSystem: cascade ${k} does not exist; this system has ${this.config.cascades} (0 … ${this.config.cascades - 1}).`);
+        }
+        for (let c = 0; c < this.config.cascades; c++) this.getOrCreatePass(c);
+        return { pass: this.passes[k], camera: this.cascadeBuffers[k], casterParams: this.casterParamsBuffers[k] };
     }
 
     // ---------------------------------------------------------------------------

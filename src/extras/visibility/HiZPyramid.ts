@@ -29,6 +29,12 @@ export class HiZPyramid {
     private height: number = 0;
     private stages: ComputeStageNode[] = [];
     private built: boolean = false;
+    /**
+     * The two mip shaders' pipelines (from the depth source, from the mip below), compiled once and shared by
+     * every mip of every configure (1.3.1): a resize compiles nothing, and a first configure compiles two.
+     */
+    private fromDepth?: GPUComputePipeline;
+    private fromMip?: GPUComputePipeline;
 
     constructor(private engine: NullGraph) {
         this.device = engine.device;
@@ -37,7 +43,8 @@ export class HiZPyramid {
     /**
      * (Re)allocate the pyramid for a depth source of `width`×`height` and build the per-mip
      * compute stages that fill it from `depthSource`. Called by the VisibilitySystem when Hi-Z
-     * is enabled and again on resize.
+     * is enabled and again on resize. The previous configure's stages are removed from the engine (1.3.1:
+     * they were left there, one per mip per resize).
      */
     public configure(depthSource: GPUTextureView, width: number, height: number): void {
         this.width = Math.max(1, width);
@@ -56,15 +63,16 @@ export class HiZPyramid {
         this.view = this.texture.createView();
 
         // One compute stage per mip. Mip 0 reads the depth source; mip L reads pyramid mip L-1.
-        this.stages = [];
+        this.removeStages();
         for (let level = 0; level < this.mipLevels; level++) {
             const [w, h] = hiZMipSize(this.width, this.height, level);
             const fromDepth = level === 0;
-            const stage = this.engine.createComputeStage({
-                name: `Hi-Z mip ${level}`,
-                shaderCode: buildHiZMipWGSL(fromDepth),
-                dispatchCount: [Math.ceil(w / 8), Math.ceil(h / 8), 1],
-            });
+            const name = `Hi-Z mip ${level}`, dispatchCount: [number, number, number] = [Math.ceil(w / 8), Math.ceil(h / 8), 1];
+            const known = fromDepth ? this.fromDepth : this.fromMip;
+            const stage = this.engine.createComputeStage(known
+                ? { name, pipeline: known, dispatchCount }
+                : { name, shaderCode: buildHiZMipWGSL(fromDepth), dispatchCount });
+            if (fromDepth) this.fromDepth = stage.computePipeline; else this.fromMip = stage.computePipeline;
 
             const srcView = fromDepth
                 ? depthSource
@@ -88,12 +96,18 @@ export class HiZPyramid {
         return this.stages;
     }
 
+    /** The current stages, forgotten by the engine (1.3.1). */
+    private removeStages(): void {
+        for (const stage of this.stages) this.engine.removeComputeStage(stage);
+        this.stages = [];
+    }
+
     public destroy(): void {
         if (this.texture) {
             this.texture.destroy();
             this.texture = undefined as unknown as GPUTexture;
         }
-        this.stages = [];
+        this.removeStages();
         this.built = false;
     }
 }

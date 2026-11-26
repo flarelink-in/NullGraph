@@ -63,13 +63,15 @@ struct ShadowParams {
  * so view/slot counts are runtime values and the shader is not recompiled when a light starts
  * casting.
  */
-export function buildAtlasBindingsWGSL(group: number): string {
+export function buildAtlasBindingsWGSL(group: number, bindingBase: number = 0): string {
+    // `bindingBase` (1.3.1): the five bindings at `bindingBase` … `bindingBase + 4`, as buildShadowBindingsWGSL.
+    const b = bindingBase;
     return /* wgsl */ `
-@group(${group}) @binding(0) var shadowAtlas   : texture_depth_2d;
-@group(${group}) @binding(1) var shadowSampler : sampler_comparison;
-@group(${group}) @binding(2) var<uniform> shadow : ShadowParams;
-@group(${group}) @binding(3) var<storage, read> shadowViews : array<ShadowView>;
-@group(${group}) @binding(4) var<storage, read> shadowSlots : array<ShadowSlot>;
+@group(${group}) @binding(${b}) var shadowAtlas   : texture_depth_2d;
+@group(${group}) @binding(${b + 1}) var shadowSampler : sampler_comparison;
+@group(${group}) @binding(${b + 2}) var<uniform> shadow : ShadowParams;
+@group(${group}) @binding(${b + 3}) var<storage, read> shadowViews : array<ShadowView>;
+@group(${group}) @binding(${b + 4}) var<storage, read> shadowSlots : array<ShadowSlot>;
 `;
 }
 

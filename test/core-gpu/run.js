@@ -18,10 +18,11 @@
 //       uncaptured and allocates nothing
 //   C11 (1.2.1) a PostChain's recompile and destroy() free its batches; removed stages and passes
 //       are forgotten
-//   RG1–RG8 (1.3.1) the engine requests of docs/axion-requests-design.md on a real device:
+//   RG1–RG11 (1.3.1) the engine requests of docs/axion-requests-design.md on a real device:
 //       pipelines compiled once (RG1) and their failures (RG2); cull mode, front face, depth bias
 //       (RG3); storage: false (RG4); the main pass's clears (RG5); vertexCount (RG6); PostChain's
-//       asynchronous compile (RG7), its recompile and its pipeline cache (RG8)
+//       asynchronous compile (RG7), its recompile and its pipeline cache (RG8); per-node timing
+//       (RG9); Hi-Z rebuilt from a resized source (RG10); a caster the caller draws (RG11)
 //
 // Two hosts, one file (test/gpu/harness-env.mjs): `npm run test:gpu` (Node/Dawn), or
 // `npm run dev:serve` → http://localhost:3000/test/core-gpu/. Both run headless (canvas null) —
@@ -555,7 +556,7 @@ function solidBatch(target, pass, rgba) {
 }
 
 // ===========================================================================
-// 1.3.1, the engine requests on a real device (docs/axion-requests-design.md §9): RG1–RG8.
+// 1.3.1, the engine requests on a real device (docs/axion-requests-design.md §9): RG1–RG11.
 // Each block makes its own headless engine on a device of its own, so one block's errors cannot land in another's.
 // ===========================================================================
 
@@ -831,6 +832,127 @@ const FILL_FROM_ROW = (z = 0.5) => GROUP0 + /* wgsl */ `
         `centre ${before} before the recompile, ${recompiled} after; setChainAsync compiled ${installAsync} asynchronously and ${installSync} at install; ` +
         `${resizeCompiles} pipelines compiled by the resizes; quiet ${resizedQuiet}`);
     chain.destroy();
+    done();
+}
+
+// ---------------------------------------------------------------------------
+// RG9 (NG-15): a render pass and a compute stage timed per node by GPUProfiler; a disabled stage reads null.
+// ---------------------------------------------------------------------------
+{
+    const { eng, dev, quiet, done } = await freshEngine();
+    const profiler = new GPUProfiler(dev);
+    if (!profiler.supported) {
+        check('RG9 (NG-15): GPUProfiler without timestamp-query does nothing and raises nothing',
+            eng.capabilities.timestampQuery === false, 'this adapter has no timestamp-query');
+    } else {
+        const screen = eng.createPass({ name: 'RG9 screen', isMainScreenPass: true });
+        const fill = eng.createBatch(screen, { shaderCode: FILL_FROM_ROW(0.5), strideFloats: 4, maxInstances: 1 });
+        eng.updateBatchData(fill, new Float32Array([1, 1, 1, 1]), 1);
+        const out = dev.createBuffer({ size: 4 * 64 * 256, usage: GPUBufferUsage.STORAGE });
+        const busy = eng.createComputeStage({
+            name: 'RG9 busy', dispatchCount: [256, 1, 1], shaderCode: /* wgsl */ `
+                @group(0) @binding(0) var<storage, read_write> out: array<f32>;
+                @compute @workgroup_size(64) fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
+                    var x = f32(id.x);
+                    for (var i = 0u; i < 4096u; i++) { x = fract(sin(x) * 43758.5453 + f32(i)); }
+                    out[id.x] = x;
+                }` });
+        eng.setComputePassBindGroup(busy, [{ binding: 0, resource: { buffer: out } }], 0);
+        const idle = eng.createComputeStage({ name: 'RG9 idle', shaderCode: '@compute @workgroup_size(1) fn cs_main() {}' });
+        idle.enabled = false;
+        profiler.track(screen, 'screen');
+        profiler.track(busy, 'busy');
+        profiler.track(idle, 'idle');
+        let frameMs = null, tracked = null;
+        const reported = new Promise((resolve) => {
+            profiler.begin();
+            eng.render([busy, idle, screen]);
+            profiler.end((ms) => { frameMs = ms; }, (t) => { tracked = t; resolve(); });
+        });
+        const timedQuiet = await quiet(() => Promise.race([reported, new Promise(r => setTimeout(r, 5000))]));
+        const by = Object.fromEntries((tracked ?? []).map(t => [t.label, t.ms]));
+        check('RG9 (NG-15): GPUProfiler times a tracked render pass and compute stage within the frame; a disabled stage reads null',
+            timedQuiet && eng.capabilities.timestampQuery && frameMs > 0 && by.screen !== null && by.screen >= 0 && by.busy > 0
+                && by.idle === null && by.busy <= frameMs,
+            `frame ${frameMs} ms; tracked ${JSON.stringify(tracked)}; quiet ${timedQuiet}`);
+    }
+    done();
+}
+
+// ---------------------------------------------------------------------------
+// RG10 (NG-12): Hi-Z rebuilt from a resized depth source draws cleanly; the engine's stage list stays one pyramid.
+// ---------------------------------------------------------------------------
+{
+    const { VisibilitySystem } = await import('../../dist/visibility.js');
+    const { eng, dev, quiet, done } = await freshEngine();
+    const depthTexture = (s) => dev.createTexture({ size: [s, s], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    const first = depthTexture(64);
+    const vis = new VisibilitySystem(eng, { maxInstances: 64, hiZ: { depthSource: first.createView(), width: 64, height: 64 } });
+    const pyramid = () => vis.hiZ.getBuildStages();
+    const firstQuiet = await quiet(() => eng.render(pyramid()));
+    first.destroy();
+    const second = depthTexture(128);
+    vis.resize(128, 128, second.createView());
+    const resizedQuiet = await quiet(() => eng.render(pyramid()));
+    vis.resize(128, 128);
+    const keptQuiet = await quiet(() => eng.render(pyramid()));
+    const held = eng.computeStages.filter(s => /^Hi-Z mip/.test(s.name)).length;
+    check('RG10 (NG-12): Hi-Z rebuilt from the resized depth source runs with no validation error; the engine holds one pyramid\'s stages',
+        firstQuiet && resizedQuiet && keptQuiet && held === pyramid().length,
+        `quiet ${firstQuiet}/${resizedQuiet}/${keptQuiet}; the engine holds ${held} Hi-Z stages for a pyramid of ${pyramid().length}`);
+    vis.destroy();
+    second.destroy();
+    done();
+}
+
+// ---------------------------------------------------------------------------
+// RG11 (NG-11): a caster the caller draws, with a depth-only pipeline and depth bias, lands in cascade 0's layer.
+// ---------------------------------------------------------------------------
+{
+    const { ShadowSystem } = await import('../../dist/shadows.js');
+    const { Camera } = await import('../../dist/index.js');
+    const { eng, dev, quiet, done } = await freshEngine();
+    const shadows = new ShadowSystem(eng, { cascades: 2, resolution: 256, shadowDistance: 20 });
+    const camera = new Camera(60, 1, 0.1, 100);
+    camera.updateView([0, 5, 10], [0, 0, 0]);
+    shadows.update(camera);
+    const { pass, camera: cascadeCamera } = shadows.getCascade(0);
+    // The caster covers the whole cascade at depth 0.25: its own shader, the cascade's camera at group 0.
+    const pipeline = await eng.compileRenderPipelineAsync(pass, {
+        label: 'RG11 caster', depthOnly: true, depthBias: 2,
+        shaderCode: /* wgsl */ `
+            @group(0) @binding(0) var<uniform> camera: array<vec4<f32>, 27>;
+            @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+                return vec4<f32>(p * 2.0 - 1.0, 0.25 + camera[0].x * 0.0, 1.0);
+            }`,
+    });
+    const caster = eng.createBatch(pass, { pipeline, storage: false, strideFloats: 4, maxInstances: 1, cameraBuffer: cascadeCamera });
+    caster.currentInstanceCount = 1;
+    const drawQuiet = await quiet(() => eng.render(shadows.getPasses()));
+    // Read the depth layers back through a compute textureLoad (depth24plus cannot be copied).
+    const out = dev.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+    const probe = eng.createComputeStage({ name: 'RG11 probe', shaderCode: /* wgsl */ `
+        @group(0) @binding(0) var maps: texture_depth_2d_array;
+        @group(0) @binding(1) var<storage, read_write> out: array<f32>;
+        @compute @workgroup_size(1) fn cs_main() {
+            out[0] = textureLoad(maps, vec2<i32>(128, 128), 0, 0);
+            out[1] = textureLoad(maps, vec2<i32>(128, 128), 1, 0);
+        }` });
+    eng.setComputePassBindGroup(probe, [{ binding: 0, resource: shadows.receiverEntries()[0].resource }, { binding: 1, resource: { buffer: out } }], 0);
+    eng.render([probe]);
+    const buf = dev.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = dev.createCommandEncoder();
+    enc.copyBufferToBuffer(out, 0, buf, 0, 16);
+    dev.queue.submit([enc.finish()]);
+    await buf.mapAsync(GPUMapMode.READ);
+    const [layer0, layer1] = new Float32Array(buf.getMappedRange().slice(0, 8));
+    buf.unmap();
+    check('RG11 (NG-11): a caster drawn by the caller into getCascade(0).pass, with its own depth-only pipeline, fills cascade 0\'s layer only',
+        drawQuiet && pass.batches.includes(caster) && shadows.getPasses().length === 2 && Math.abs(layer0 - 0.25) < 1e-3 && layer1 === 1,
+        `quiet ${drawQuiet}; ${shadows.getPasses().length} cascade passes; depth at the centre: cascade 0 ${layer0} (want 0.25), ` +
+        `cascade 1 ${layer1} (want 1: cleared, though only cascade 0 was asked for)`);
+    shadows.destroy();
     done();
 }
 

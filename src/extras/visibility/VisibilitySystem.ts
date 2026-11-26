@@ -30,7 +30,7 @@ import {
 } from './visibilityShaders';
 import { INSTANCE_FLOATS } from './cullMath';
 import { buildMaterialFragment } from '../materials/materialFragments';
-import type { VisibilityConfig, InstanceDrawOptions, MeshletDrawOptions, VisibilityMaterial } from './types';
+import type { VisibilityConfig, InstanceDrawOptions, MeshletDrawOptions, VisibilityMaterial, HiZConfig } from './types';
 
 /** Triangles in one meshlet × 3 corners = the meshlet draw's static index count (124 × 3). */
 const MESHLET_DRAW_INDEX_COUNT = 124 * 3;
@@ -98,6 +98,8 @@ export class VisibilitySystem {
 
     // --- Hi-Z ---
     private hiZ: HiZPyramid | null = null;
+    /** The depth source the pyramid is built from, and its size: config.hiZ at construction, resize()'s since (1.3.1). */
+    private hiZSource: HiZConfig | null = null;
 
     // --- meshlet-tier shared work buffers ---
     private visibleInstancesBuffer: GPUBuffer | null = null;
@@ -149,11 +151,12 @@ export class VisibilitySystem {
 
         if (this.occlusion) {
             this.hiZ = new HiZPyramid(engine);
-            const hiZCfg = config.hiZ!;
+            // A copy: resize() may replace the source (1.3.1), and the config object is the caller's.
+            this.hiZSource = { ...config.hiZ! };
             this.hiZ.configure(
-                hiZCfg.depthSource,
-                hiZCfg.width ?? engine.width,
-                hiZCfg.height ?? engine.height,
+                this.hiZSource.depthSource,
+                this.hiZSource.width ?? engine.width,
+                this.hiZSource.height ?? engine.height,
             );
         }
     }
@@ -661,8 +664,8 @@ export class VisibilitySystem {
         u[3] = 0; // flags: reserved (occlusion is baked into the shader variant)
         // §7.2 — a shadow view's screen size is its TILE size, so the footprint→mip selection
         // stays correct; the main view uses the Hi-Z source / canvas size.
-        f[4] = rec.screenSize?.[0] ?? this.config.hiZ?.width ?? this.engine.width;
-        f[5] = rec.screenSize?.[1] ?? this.config.hiZ?.height ?? this.engine.height;
+        f[4] = rec.screenSize?.[0] ?? this.hiZSource?.width ?? this.engine.width;
+        f[5] = rec.screenSize?.[1] ?? this.hiZSource?.height ?? this.engine.height;
         f[6] = this.lodErrorPx;
         f[7] = 0;
         // §7.2 — the Hi-Z UV remap. Identity (1,1,0,0) for the main view; a shadow view passes
@@ -693,10 +696,22 @@ export class VisibilitySystem {
         return buffer;
     }
 
-    public resize(width: number, height: number): void {
+    /**
+     * Rebuild the Hi-Z pyramid for a new size. Give `depthSource` (1.3.1) when the depth texture was remade by the
+     * resize, as the engine's is: the pyramid is then rebuilt from it at `width` × `height`, and the system keeps
+     * it for later resizes. Without one, the source given at construction is kept, and its configured size if it
+     * had one.
+     */
+    public resize(width: number, height: number, depthSource?: GPUTextureView): void {
+        if (depthSource) {
+            if (!this.hiZSource) {
+                throw new Error('VisibilitySystem: resize() was given a depth source, and this system has no Hi-Z (config.hiZ).');
+            }
+            this.hiZSource = { depthSource, width, height };
+        }
         if (this.hiZ) {
-            const hiZCfg = this.config.hiZ!;
-            this.hiZ.configure(hiZCfg.depthSource, hiZCfg.width ?? width, hiZCfg.height ?? height);
+            const source = this.hiZSource!;
+            this.hiZ.configure(source.depthSource, source.width ?? width, source.height ?? height);
         }
         this.computeChain = null; // Hi-Z stages were rebuilt
     }
