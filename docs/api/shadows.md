@@ -115,6 +115,38 @@ shadows.registerCaster('ground', groundMeshIndex);
 Draw-call count is `cascades × casterMeshes`, **independent of instance count** — the same
 property the main pass has. 4 cascades × 6 caster meshes with 200 000 instances is 24 draws.
 
+### Casters you draw yourself (1.3.1)
+
+`registerCaster` draws casters through a `VisibilitySystem`. An app that owns its geometry, its instance buffers
+and its culls draws its casters itself, into each cascade's pass, with no `VisibilitySystem`:
+
+```ts
+shadows.update(camera);                          // writes every cascade's camera, as for any frame
+const caster = await engine.compileRenderPipelineAsync(shadows.getCascade(0).pass, {
+    label: 'my caster', shaderCode: casterWGSL, vertexLayouts, depthOnly: true,
+    depthBias: 2, depthBiasSlopeScale: 1.5,      // against acne; or apply the bias in the vertex shader
+});
+for (let k = 0; k < cascades; k++) {
+    const { pass, camera: cascadeCamera } = shadows.getCascade(k);
+    const batch = engine.createBatch(pass, { pipeline: caster, strideFloats: 16, maxInstances, cameraBuffer: cascadeCamera });
+    engine.setBatchGeometry(batch, vertexBuffer, indexBuffer, indexCount);
+    // …your own cull against cascadeCamera fills batch's instances
+}
+engine.render([...myCulls, ...shadows.getPasses(), scenePass]);
+```
+
+- **`getCascade(k)`** (Phase 1) gives `{ pass, camera, casterParams }`:
+  - `pass`: cascade `k`'s depth-only pass, listed by `getPasses()`. The first call makes every cascade's pass, as
+    `registerCaster` does, so a cascade no one draws into is still cleared each frame: a layer never cleared reads
+    depth 0, which puts its whole range in shadow;
+  - `camera`: its 432-byte camera uniform, written by `update()`: the `cameraBuffer` of your batches, and what your
+    culls test against;
+  - `casterParams`: its caster-parameter uniform (texel size, normal offset, constant bias), which
+    `buildShadowCasterWGSL`'s shader reads at `@binding(3)` of the shadow group, if you reuse that shader.
+- **One pipeline serves every cascade** (and every caster of that layout): the cascade passes have the same depth
+  format and no color target. Compile it with `depthOnly: true`, so it has no fragment stage.
+- **The atlas path** (`atlasSize`) has views, not cascades: `getCascade` is refused there.
+
 ## 4. Decorate the lighting + bind the receiver
 
 `wrapLighting` returns a layout of the same shape as `LightSystem.getShaderLayout()`, whose
@@ -132,6 +164,19 @@ const batch = vis.createInstanceDrawBatch(scenePass, 'rock', rockMeshIndex, {
 lights.applyToBatch(batch, 2);        // the light buffers at group 2
 shadows.applyToBatch(batch);          // shadowMaps + sampler + ShadowData at group 3
 ```
+
+**The receiver's bindings in a group of your own** (1.3.1). `applyToBatch` binds the shadow map, its comparison
+sampler and `ShadowData` at bindings 0–2 of `shadowGroupIndex`. To put them beside your own bindings, declare them
+at a base and bind the matching entries yourself:
+
+```ts
+const wgsl = SHADOW_STRUCTS_WGSL + buildShadowBindingsWGSL(2, 4) + SHADOW_SAMPLING_WGSL;   // group 2, bindings 4–6
+engine.setRenderPassBindGroup(batch, [...myEntries, ...shadows.receiverEntries(4)], 2);
+```
+
+`receiverEntries(bindingBase)` gives what `applyToBatch` binds, from `bindingBase` on: three entries in Phase 1,
+five in the atlas path (declare those with `buildAtlasBindingsWGSL(group, bindingBase)`). The default base is 0,
+and the WGSL at base 0 is 1.3.0's, byte for byte.
 
 Phase 1 shadows **exactly one directional light**, identified by direction match (two directional
 lights pointing the same way *are* the same light). Set the sun direction on both systems:
@@ -292,7 +337,8 @@ is a hard error naming the light.
 | `cascades` outside 1–4 | throws — `MAX_CASCADES` sizes the `ShadowData` uniform |
 | `resolution` not a power of two | throws — texel snapping assumes it |
 | `shadowGroupIndex` ≤ 2 | throws — collides with `LightSystem`'s `@group(2)` |
-| `registerCaster` without `visibility` | throws — Phase 1 has no CPU caster path |
+| `registerCaster` without `visibility` | throws — draw your own casters through `getCascade(k)` instead (1.3.1) |
+| `getCascade(k)` outside `0 … cascades − 1`, or in the atlas path | throws — names the cascades there are |
 | `getPasses()` before `update(camera)` | throws — cascade matrices unset |
 | `wrapLighting` on a technique with no layout | throws — needs `standard` or `clustered-forward` |
 | `getIncidentLight` marker moved in `LightSystem` | throws — the decorator is out of date |
@@ -312,9 +358,11 @@ is a hard error naming the light.
   via `lightViewOcclusion`).
 - **Fixed-radius PCF only.** PCSS / VSM / ESM / MSM are out of scope for both phases (the atlas
   makes them *possible*; picking one is a separate quality decision).
-- **All bias lives on the caster.** `PipelineConfig` exposes no `depthBias`/`cullMode`, and the
-  receiver has no normal in scope (§8.2) — so the constant and normal offsets are applied in the
-  depth-only vertex shader. This is why Phase 1 needs no rasterizer-state change.
+- **All bias lives on the caster.** The receiver has no normal in scope (§8.2), so the built-in
+  caster shader applies the constant and normal offsets in its depth-only vertex shader, and Phase 1
+  needs no rasterizer-state change. Before 1.3.1 `PipelineConfig` had no `depthBias` or `cullMode`;
+  since then a caster you draw yourself may set the rasterizer's bias instead (`depthBias`,
+  `depthBiasSlopeScale`, `depthBiasClamp`).
 - **Conservative always beats clever.** A caster wrongly culled is a missing shadow in the *lit*
   image. Every cascade fit errs toward including geometry (§5.3 sphere fit, §5.4 extrusion), and
   the atlas-wide Hi-Z is a *max* reduction, so neighbour bleed causes under-culling, never

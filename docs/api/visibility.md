@@ -285,7 +285,8 @@ function frame() {
 
 `getComputeStages()` returns a cached array and reads the shared camera uniform, so no per-call
 camera is needed. Call `vis.resize(w, h)` alongside `engine.resize`, and `vis.destroy()` on
-teardown.
+teardown. When the resize remade the Hi-Z depth texture, as a resize usually does, pass its new view:
+`vis.resize(w, h, depthView)` (1.3.1; see [§7](#7-hi-z-occlusion)).
 
 ## 6. Materials — the one-liner
 
@@ -357,6 +358,13 @@ texture (`TEXTURE_BINDING`) that the pyramid is rebuilt from each frame.
   nothing: a depth footprint of exactly 0 (a never-rendered, zero-initialized texture) is treated as
   "no history". Pinned on a GPU by `test/visibility-gpu` V3a; before Cycle A it culled *everything*.
 - Per-instance opt-out: `INSTANCE_FLAG_NO_OCCLUSION`.
+- **After a resize, give the new depth view** (1.3.1): `vis.resize(w, h, depthView)` rebuilds the pyramid from it
+  at `w × h`, and the system keeps it for later resizes. Without one, the pyramid is rebuilt from the source given
+  at construction, at its configured size if it had one, so a texture the resize destroyed is refused at submit.
+  `config.hiZ` itself is not changed. Giving a view to a system without Hi-Z throws.
+- **A resize compiles nothing** (1.3.1). The pyramid compiles its two mip shaders (from depth, from a mip) once and
+  shares them across mips and resizes, and each rebuild removes the previous stages from the engine. Before 1.3.1
+  every configure compiled one pipeline per mip and left the old stages with the engine.
 
 ## 8. Post-Processing Presets Integration
 

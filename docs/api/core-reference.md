@@ -25,6 +25,8 @@ engine binds these groups for you and a mismatch throws at bind-group creation.
 
 - **Group 0** is filled automatically for every batch: binding 0 is the global camera uniform,
   binding 1 is the batch's own instance storage buffer (what `updateBatchData` streams into).
+  `storage: false` (1.3.1) binds the camera alone, for a shader that reads no instances; `cameraBuffer`
+  replaces the camera for one batch (a shadow cascade's, say).
 - **Group 1** is the conventional "material" slot. The material classes and
   `createTextureBindGroup` default to group index 1.
 - **Group 2** is the conventional "lights" slot (`LightSystem.applyToBatch` defaults to it).
@@ -119,6 +121,21 @@ struct Camera {
 @group(0) @binding(0) var<uniform> camera: Camera;
 ```
 
+**The struct and its offsets are exported** (1.3.1) as the one description `Camera` and post's shader composer
+use, so a shader or a worker need not copy them:
+
+```ts
+import { CAMERA_WGSL, CAMERA_LAYOUT } from 'null-graph';
+
+const shader = `${CAMERA_WGSL}
+@group(0) @binding(0) var<uniform> camera: Camera;
+…`;
+const eye = camera.bufferData.subarray(CAMERA_LAYOUT.eye, CAMERA_LAYOUT.eye + 3);   // floats 96–98
+```
+
+`CAMERA_LAYOUT` holds each field's float offset (`viewProj` 0, `view` 16, `proj` 32, `invViewProj` 48, `invView` 64,
+`invProj` 80, `eye` 96, `time` 99, `near` 100, `far` 101, `fovRads` 102, `aspect` 103) and `floats: 108`.
+
 > The inverse matrices exist for World-space reconstruction (SSR, decals, SSAO), billboarding, and
 > clustered light culling. See [Deprecated API §3](../deprecated-api.md) for the migration note if you
 > maintained a shader against the old 20-float camera.
@@ -162,12 +179,17 @@ const stage = engine.createComputeStage({
 | Field | Type | Notes |
 |---|---|---|
 | `name` | `string` | Debug label. |
-| `shaderCode` | `string` | WGSL; entry point `cs_main`. |
+| `shaderCode` | `string` | WGSL; entry point `cs_main`. Exactly one of `shaderCode` and `pipeline` (1.3.1: before, it was required). |
+| `pipeline` | `GPUComputePipeline` | (1.3.1) A pipeline compiled once, by `engine.compileComputePipelineAsync` or elsewhere: the stage compiles nothing. It stays the caller's. |
 | `dispatchCount` | `[x,y,z]` **or** `() => [x,y,z]` | Workgroup counts. A function is re-evaluated each frame — use it for size-dependent dispatch (e.g. tied to canvas resolution). |
 | `workgroupSize` | `[x,y,z]` | **Deprecated.** Accepted, and read by nothing in 1.2.1: the `@workgroup_size(...)` in the WGSL alone sets the size. Size `dispatchCount` from that. Retained for compatibility throughout 1.x; removal planned for 2.0, not before. |
 | `preClearBuffers` | `BufferClearConfig[]` | Buffer resets run **immediately before** the dispatch, every frame. |
 
 `BufferClearConfig` = `{ buffer: GPUBuffer, offset: number, data: Uint32Array | Float32Array }`.
+
+The node, `ComputeStageNode`, carries `kind: 'compute'` (1.3.1, what `render()` dispatches on), `enabled` (a
+disabled stage costs nothing in the frame) and `timestampWrites` (1.3.1): timestamps for this stage alone, which
+then runs in a compute pass of its own. `GPUProfiler.track` sets them ([profiler.md](./profiler.md)).
 
 The dynamic-dispatch form is why culling stages can react to a resize without recompiling:
 

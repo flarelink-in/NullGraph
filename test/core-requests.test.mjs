@@ -538,5 +538,47 @@ await check('R13 (NG-15): timestamp-query is negotiated; a timed pass gets its t
     assert(mock.rec.computePasses.length === 1 && mock.rec.computePasses[0].pipelines.length === 4, 'untimed stages no longer share a pass');
 });
 
+// ---------------------------------------------------------------------------
+// The guide's example (docs/api/core.md, "Pipelines compiled once"): checked against the built types, bundled,
+// and run, as test/visibility-hook.test.mjs checks the visibility guide's.
+// ---------------------------------------------------------------------------
+
+await check('R29 (NG-2): the core guide\'s cellDraws example type-checks against dist\'s types and compiles one render and one compute pipeline, asynchronously, for every cell', async () => {
+    const { readFileSync, mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+    const { execFileSync } = await import('node:child_process');
+    const { join } = await import('node:path');
+    const { fileURLToPath, pathToFileURL } = await import('node:url');
+    const { build } = await import('esbuild');
+    const root = fileURLToPath(new URL('../', import.meta.url));
+    const guide = readFileSync(join(root, 'docs/api/core.md'), 'utf8');
+    const examples = [...guide.matchAll(/```ts\r?\n([\s\S]*?)```/g)].map(m => m[1]).filter(s => s.includes('export async function cellDraws'));
+    assert(examples.length === 1, `the guide holds ${examples.length} cellDraws examples`);
+    const dir = mkdtempSync(join(root, 'test/.core-api-'));
+    try {
+        writeFileSync(join(dir, 'example.ts'), examples[0]);
+        writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
+            target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', strict: true,
+            noEmit: true, skipLibCheck: true, types: ['@webgpu/types'], lib: ['ES2022', 'DOM', 'DOM.Iterable'],
+        }, files: ['example.ts'] }));
+        try { execFileSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '--project', join(dir, 'tsconfig.json')], { cwd: root, stdio: 'pipe' }); }
+        catch (error) { throw new Error(`the example does not type-check:\n${error.stdout}\n${error.stderr}`); }
+        const output = await build({ stdin: { contents: examples[0], loader: 'ts', resolveDir: root },
+            bundle: true, format: 'esm', platform: 'node', write: false, logLevel: 'silent' });
+        const module = join(dir, 'example.mjs');
+        writeFileSync(module, output.outputFiles[0].text);
+        const { cellDraws } = await import(pathToFileURL(module).href);
+
+        const { engine, mock } = await engineOnMock();
+        const scene = depthPass(engine);
+        const { draw, cull, batches, stages } = await cellDraws(engine, scene, SHADER, COMPUTE, 3);
+        assert(mock.rec.renderPipelinesAsync.length === 1 && mock.rec.computePipelinesAsync.length === 1,
+            `compiled ${mock.rec.renderPipelinesAsync.length} render and ${mock.rec.computePipelinesAsync.length} compute pipelines asynchronously`);
+        assert(mock.rec.renderPipelines.length === 0 && mock.rec.computePipelines.length === 0, 'something compiled synchronously');
+        assert(mock.rec.renderPipelinesAsync[0].primitive.cullMode === 'back', 'cullMode did not reach the pipeline');
+        assert(batches.length === 3 && batches.every(b => b.pipeline === draw) && scene.batches.length === 3, 'the batches do not share the pipeline');
+        assert(stages.length === 3 && stages.every(s => s.computePipeline === cull), 'the stages do not share the pipeline');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 log(failures === 0 ? '\nAll core request tests passed.' : `\n${failures} test(s) FAILED.`);
 process.exit(failures === 0 ? 0 : 1);

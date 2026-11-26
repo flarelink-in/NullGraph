@@ -105,8 +105,9 @@ window.addEventListener('resize', () => post.resize(canvas.width, canvas.height)
 | `gbuffer` | `{ depth?: GPUTextureFormat }` | — | Declares what the scene pass emits beyond color. Set `depth: 'depth24plus'` if any effect reads `'depth'` (e.g. SSAO). |
 | `outputToScreen` | `boolean` | `true` | `true`: the last pass targets the swapchain and does linear→display encode. `false`: the result stays **linear** in `outputView`. |
 
-> `gbuffer.depth` must be `'depth24plus'` — the engine's `BatchManager` hardcodes that format for any
-> depth-tested pipeline, and a mismatch warns at construction. The depth here is the pool's
+> Batches default to `'depth24plus'` for any depth-tested pipeline, so another `gbuffer.depth` warns at
+> construction: every batch drawn into the scene pass must then say `depthFormat: '<that format>'`
+> (1.3.1; before, the format was hardcoded and could not be matched). The depth here is the pool's
 > *samplable* scene depth, distinct from the engine's internal `ctx.depthTexture`.
 
 `PostFormat` is one of: `'rgba16float'`, `'rgba8unorm'`, `'rg11b10ufloat'`, `'r8unorm'`, `'r16float'`,
@@ -127,6 +128,41 @@ param writes, one `writeBuffer`, and a cached array.
 | `resize(w, h)` (on canvas resize) | `setRawParams(...)` (worker path) |
 
 Calling `getPassSequence()`, `upload()`, `paramFloatCount`, etc. before `setChain()` throws.
+
+**A recompile keeps every effect's values** (1.3.1). `compile()` builds a new arena, and each effect carries the
+values of the slice it held into its new one, bit for bit: a `setChain` with the same effects, a recompile, and an
+effect moved to another chain keep what was set. Before 1.3.1 a recompile zeroed them, so a `Tonemap` drew black
+at exposure 0 until something wrote it again.
+
+### Compiling off the frame (1.3.1)
+
+`setChain` and `compile` compile every pass with the synchronous `createBatch`: the first frame afterwards waits
+while the GPU compiles, and a WGSL error in a custom effect throws nothing. `setChainAsync(effects)` and
+`compileAsync()` compile every pass's pipeline asynchronously first:
+
+```ts
+try {
+    await post.setChainAsync([new Bloom(), myCustomEffect, new Tonemap()]);   // the old chain draws meanwhile
+} catch (e) {
+    if ((e as Error).name !== 'PostChainCompileError') throw e;
+    for (const f of (e as PostChainCompileError).failures) console.error(`${f.effect} (${f.pass}): ${f.message}`);
+    // the chain on screen is untouched
+}
+```
+
+- **On success** the new chain is installed at once, from pipelines already compiled: its first frame compiles
+  nothing.
+- **On failure** they reject with a `PostChainCompileError` whose `failures` lists every pass that did not compile,
+  each with its effect's name, its pass's name and the device's message. The chain on screen is untouched.
+- **A later `setChain`, `setChainAsync`, `compile`, `compileAsync` or `destroy()` supersedes a pending one,** which
+  then rejects, saying so, and installs nothing.
+- The passes are declared on a scratch pool, which allocates nothing, so the chain on screen is not touched while
+  they compile. An effect changed meanwhile is compiled at install, as `setChain` would.
+
+**Each chain keeps the pipelines it compiled** (1.3.1), keyed by a pass's composed code, its target format and
+whether it draws to the screen, up to 64, oldest first out, emptied by `destroy()`. A recompile, the debug blit and
+a resize that changes the pass count (Bloom's mips follow the size) compile only what the chain has not compiled
+before.
 
 ### Render-sequence integration
 
@@ -281,7 +317,7 @@ const flare = new LensFlare({ threshold: 1.2, ghosts: 4, ghostDispersal: 0.3, in
 | `threshold` | `1.2` | runtime | Luminance that contributes to flares. |
 | `ghostDispersal` / `haloWidth` / `chromaShift` | `0.3` / `0.25` / `0.01` | runtime | Ghost spacing, halo radius, per-sample fringing. |
 | `intensity` | `0.15` | runtime | Flare strength. |
-| `ghosts` | `4` | **constructor** | Ghost count (1–8). |
+| `ghosts` | `4` | **constructor** | Ghost count, an integer from 1 to 8. Refused outside that range (1.3.1: it was clamped and floored without a word). |
 
 ### `ColorGrade`
 
@@ -404,7 +440,8 @@ const aa = new FXAA({ edgeThreshold: 0.125, edgeThresholdMin: 0.0312, subpixel: 
 ```
 
 > **All params above are runtime unless a row says otherwise.** The only constructor-tier options in
-> the whole library are `Bloom.mips`, `Tonemap.curve`, and `LensFlare.ghosts` — changing those means
+> the whole library are `Bloom.mips`, `Tonemap.curve`, `LensFlare.ghosts` and `GodRays.samples` (an
+> integer from 8 to 64, refused outside it since 1.3.1, as `ghosts` is) — changing those means
 > constructing a new effect and calling `setChain()` again (see the next section).
 
 ¹ `vec3f` params (`tint`, `color`, `lift`/`gamma`/`gain`) are set through a named method rather than a
@@ -460,7 +497,7 @@ Params split into two tiers:
   **straight into the effect's arena slice** (a `Float32Array` subview). No allocation, no dirty
   flag, no bind-group rebuild. Change them every frame if you like; the next `upload()` flushes the
   whole arena in one `writeBuffer`.
-- **Constructor** — only `Bloom.mips`, `Tonemap.curve`, and `LensFlare.ghosts`. These change the
+- **Constructor** — only `Bloom.mips`, `Tonemap.curve`, `LensFlare.ghosts` and `GodRays.samples`. These change the
   *shape* of the compiled shader/passes, so changing them means constructing a new effect and
   calling `setChain()` again. Everything else is runtime.
 
@@ -588,10 +625,12 @@ The whole param set is one flat, compact `Float32Array`, so a worker can own it:
 // Main thread, once: learn the layout
 const floatCount = post.paramFloatCount;
 const layout = post.describeLayout();
-// e.g. { SSAO: { offsetFloats: 0, floats: 64, fields: ['radius','bias','intensity','samples'] },
-//        Bloom: { offsetFloats: 64, floats: 64, fields: [...] }, ... }
+// e.g. { SSAO: { offsetFloats: 0, floats: 64, fields: ['radius','bias','intensity','samples'], index: 0,
+//               layout: [{ name: 'radius', type: 'f32', offsetFloats: 0 }, …] },
+//        Bloom: { offsetFloats: 64, floats: 64, fields: [...], index: 1, layout: [...] }, ... }
 
-// Worker: compute a Float32Array of length `floatCount`, write fields at their offsets, post it back.
+// Worker: start from post.paramsSnapshot() (every effect's current values), write what it changes at
+// layout's offsets, post it back.
 
 // Main thread, per frame: adopt by reference (no copy) and flush
 post.setRawParams(workerArray); // length must equal paramFloatCount
@@ -600,7 +639,22 @@ post.upload();
 
 `setRawParams` adopts the array by reference and re-points every effect's accessor into it, so
 subsequent property reads/writes still work. Pending constructor values were already flushed on first
-bind, so adoption can't stomp worker-written data.
+bind, so adoption can't stomp worker-written data. The adopted array therefore holds only what its owner
+wrote: a parameter it leaves at zero is zero (a `Tonemap` at exposure 0 draws black).
+
+**What a worker needs, without a layout of its own** (1.3.1):
+- **`describeLayout()`** gives each slice's `index` (the effect's place among the enabled effects) and `layout`,
+  each field's `{ name, type, offsetFloats }` with the offset counted from the arena's start. `fields` stays.
+- **`paramsSnapshot()`** is a copy of the arena as it stands, every effect's current values in it.
+- **`setRawParams(data, { seed: true })`** copies those values into `data` first, then adopts it, so its owner
+  starts from them and writes only what it changes.
+- **An effect's `schema`** is public and read-only: its fields, in WGSL struct order.
+- **`null-graph/post/layout`** exports `layoutFields`, `SLICE_BYTES`, `SLICE_FLOATS` and the schema types alone,
+  with nothing at its top level but constants: about 850 B minified, where importing `layoutFields` from
+  `null-graph/post` carries about 7 KB. `null-graph/post` exports the same functions.
+
+After a recompile (`setChain`, `compile`, a resize that changes the pass count) the arena is a new one, laid out
+anew: read `describeLayout()` again and adopt again.
 
 ---
 
@@ -681,12 +735,14 @@ pass (0-based into `getPassSequence()`) and blits that pass's output straight to
 | `new PostChain(engine, config?)` | build | Create the chain. |
 | `sceneAttachments(opts?)` | build | Color/depth attachments for your scene pass. |
 | `setChain(effects)` | build | Set the ordered effect list and `compile()`. |
-| `compile()` | build | (Re)build pool, arena, and pass pipelines. |
+| `compile()` | build | (Re)build pool, arena, and pass pipelines. Effects keep their values (1.3.1). |
+| `setChainAsync(effects)` / `compileAsync()` | build | (1.3.1) The same, every pipeline compiled asynchronously first; rejects with a `PostChainCompileError` naming every failing pass, the chain on screen untouched. |
 | `getPassSequence()` | frame | Flat `RenderPassNode[]` to append to `engine.render()`. |
 | `upload()` | frame | Flush the whole param arena (one `writeBuffer`) and advance the pool frame. |
-| `setRawParams(data)` | frame | Adopt a worker-computed `Float32Array` by reference. |
+| `setRawParams(data, { seed? })` | frame | Adopt a worker-computed `Float32Array` by reference; `seed` (1.3.1) copies the current values into it first. |
+| `paramsSnapshot()` | inspect | (1.3.1) A copy of the arena: every effect's current values. |
 | `paramFloatCount` | getter | Total float length of the arena. |
-| `describeLayout()` | inspect | Per-effect `{ offsetFloats, floats, fields }`. |
+| `describeLayout()` | inspect | Per-effect `{ offsetFloats, floats, fields }`, and (1.3.1) `index` and each field's `{ name, type, offsetFloats }`. |
 | `describe()` | inspect | Human-readable pass graph. |
 | `memoryReport()` | inspect | `TransientPool` usage report. |
 | `debugView(passIndex)` | debug | Blit an intermediate pass to screen; `-1` disables. |

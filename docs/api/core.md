@@ -25,6 +25,22 @@ const result = await engine.init(canvas, {
 if (!result.success) throw new Error(result.error);
 ```
 
+**A failed init says why** (1.3.1). The result carries a `code` beside `error`, and the error is logged:
+
+| `code` | When |
+|---|---|
+| `'BAD_OPTIONS'` | an option init refuses (the message names it and the way out) |
+| `'NO_WEBGPU'` | no `navigator.gpu`: an old browser, or Node without Dawn |
+| `'NO_ADAPTER'` | `requestAdapter` gave no adapter, or threw |
+| `'DEVICE_REQUEST_FAILED'` | `adapter.requestDevice` rejected |
+| `'CANVAS_CONTEXT_FAILED'` | the canvas gave no `'webgpu'` context, or refused its configuration |
+| `'INIT_FAILED'` | anything else |
+
+With `throwOnFailure: true`, init rejects instead, with a `NullGraphInitError` (`code`, `cause`, the same message),
+and logs nothing. A caller that forgets to read `success` then cannot go on with `engine.device` undefined. The
+default stays `false`, because the result form is what existing callers read. Recognise the error by `name`
+(`'NullGraphInitError'`) where a second bundled copy of null-graph may have thrown it: each copy has its own class.
+
 `canvas` may be an `HTMLCanvasElement` **or** an `OffscreenCanvas`, so the whole engine can run in a
 Web Worker — **or `null`**, see below. After init you can read `engine.width` / `engine.height`,
 reach shared GPU resources via `engine.ctx` (e.g. `engine.ctx.cameraUniformBuffer`), and access
@@ -101,7 +117,7 @@ Executable versions of both: `test/core-gpu` (C1–C6) and `test/onnx-gpu` (O1�
 
 To stay in sync with WebGPU's progression, `init()` **opportunistically enables** a curated set of
 forward-looking features whenever the adapter supports them — currently `subgroups`, `shader-f16`,
-`bgra8unorm-storage`, and `dual-source-blending` (`PROGRESSION_FEATURES`). This is purely additive:
+`bgra8unorm-storage`, `dual-source-blending` and (1.3.1) `timestamp-query` (`PROGRESSION_FEATURES`). This is purely additive:
 every candidate is checked against the adapter's support list first, so it can only ever *enable* an
 optional capability, never fail init. Set `autoNegotiate: false` to request only your explicit
 `desiredFeatures`.
@@ -127,6 +143,7 @@ caps.subgroups;           // boolean — subgroup ops (enable subgroups;) availa
 caps.shaderF16;           // boolean — 16-bit floats (enable f16;) available
 caps.bgra8unormStorage;   // boolean — bgra8unorm usable as a storage texture
 caps.dualSourceBlending;  // boolean — @blend_src(0/1) available
+caps.timestampQuery;      // boolean — (1.3.1) GPUProfiler and a node's timestampWrites work
 caps.subgroupMinSize;     // number  — hardware subgroup size range (0 if unsupported)
 caps.subgroupMaxSize;     // number
 caps.has('timestamp-query'); // membership test against the enabled feature set
@@ -163,10 +180,22 @@ const hudBatch = engine.createBatch(hudPass, { /* shader args */ });
 engine.createTextureBindGroup(hudBatch, offscreenTexture.createView(), sampler);
 ```
 
-**A main-screen pass always clears to `(0.05, 0.05, 0.05, 1)`** (1.2.1, `RenderPipeline`). The engine replaces its
-attachments with the screen's, so any `colorAttachments` or `clearValue` it was given are ignored. For another
-background, clear an offscreen pass of your own (a post chain's scene attachments are one), or draw a fullscreen
-batch first.
+**A main-screen pass clears to its own `clearValue` and `depthClearValue`** (1.3.1; before, always to
+`(0.05, 0.05, 0.05, 1)` and 1). The defaults are those, and both are public and mutable on the pass: the next frame
+clears to the new value. The engine replaces a main-screen pass's attachments with the screen's, so any
+`colorAttachments` it was given are ignored, and on any other pass the two options are refused by name: that pass
+clears through its own attachments.
+
+```ts
+const screen = engine.createPass({ name: 'world', isMainScreenPass: true, clearValue: { r: 0.4, g: 0.6, b: 0.9, a: 1 } });
+const reversed = engine.createPass({ name: 'reverse-Z', isMainScreenPass: true, depthClearValue: 0 });   // batches use depthCompare: 'greater'
+```
+
+**Nodes are told apart by a tag** (1.3.1): `RenderPassNode.kind` is `'render'`, `ComputeStageNode.kind` is
+`'compute'`, and `render()` dispatches on it, where it used `instanceof`. A node made by another bundled copy of
+null-graph (1.3.1 or later) therefore runs. An entry that is not an object (`null`, `undefined`, the `false` of
+`cond && pass`) is skipped, as before; an object of neither kind is skipped with one warning per object, naming its
+index: a node of a copy older than 1.3.1 has no tag.
 
 ## Indirect Drawing (GPU Compute Culling)
 Stop relying on the CPU to figure out what to render. A **compute stage** evaluates thousands of
@@ -226,6 +255,77 @@ const physicsBatch = engine.createBatch(scenePass, {
 });
 ```
 
+## Pipelines compiled once (1.3.1)
+
+`createBatch` and `createComputeStage` compile a shader module and a pipeline on every call. An app that draws one
+shader in many batches (a batch per streamed cell, say) can compile it once instead, while frames go on, and give
+the pipeline to each batch, which then compiles nothing:
+
+```ts
+import type { ComputeStageNode, NullGraph, RenderBatch, RenderPassNode } from 'null-graph';
+
+/** One shader for every cell's batch, and one cull kernel for every cell's stage, each compiled once. */
+export async function cellDraws(engine: NullGraph, scene: RenderPassNode, drawWGSL: string, cullWGSL: string, cells: number) {
+    const draw = await engine.compileRenderPipelineAsync(scene, { label: 'cell draw', shaderCode: drawWGSL, cullMode: 'back' });
+    const cull = await engine.compileComputePipelineAsync({ name: 'cell cull', shaderCode: cullWGSL });
+    const batches: RenderBatch[] = [];
+    const stages: ComputeStageNode[] = [];
+    for (let i = 0; i < cells; i++) {
+        batches.push(engine.createBatch(scene, { pipeline: draw, label: `cell ${i}`, strideFloats: 16, maxInstances: 1024 }));
+        stages.push(engine.createComputeStage({ name: `cell ${i} cull`, pipeline: cull, dispatchCount: [16, 1, 1] }));
+    }
+    return { draw, cull, batches, stages };
+}
+```
+
+- **`compileRenderPipelineAsync(target, options)`** compiles what `createBatch` would for the same options, with
+  `createRenderPipelineAsync`. `target` is the pass its batches will draw in, or `{ depth: boolean }` before that
+  pass exists: the pass decides only whether the pipeline has depth state (a main-screen pass, or one with a depth
+  attachment, has). `options` is a `RenderPipelineOptions`: `shaderCode`, `label`, and every field that shapes a
+  pipeline, checked as `createBatch` checks them.
+- **`compileComputePipelineAsync({ name, shaderCode })`** does the same for a compute stage (`cs_main`).
+- **A batch or a stage takes exactly one of `shaderCode` and `pipeline`.** `createBatchAsync` and
+  `createComputeStageAsync` take a pipeline too, and then compile nothing.
+- **Given a pipeline, a field that would shape one is refused by name**, since it could only be ignored:
+  `vertexLayouts`, `topology`, `cullMode`, `frontFace`, `targetFormat(s)`, `blend`, `targetBlends`, the depth fields,
+  `depthOnly`, `multisample`. The batch's own fields (`label`, `strideFloats`, `maxInstances`, `isIndirect`,
+  `viewport`, `cameraBuffer`, `storage`, `vertexCount`) stay. Its buffers and group 0 come from the pipeline's
+  layout, as they always have.
+- **A pipeline must suit the pass it draws in** (color formats, depth, sample count). The engine cannot read a
+  compiled pipeline's state, so a mismatch is WebGPU's own validation error at the first draw.
+- **The pipeline stays yours.** `clearBatch` frees a batch's buffers, never its pipeline, which other batches may
+  share.
+- **A shader that does not compile rejects with a `NullGraphCompileError`**: `kind` (`'render pipeline'`,
+  `'compute pipeline'`, or for the asynchronous creates `'batch'` and `'compute stage'`), `label`, and
+  `deviceMessage`, what the device said about the WGSL. Its message is as before 1.3.1, `NullGraph: <kind> "<label>"
+  did not compile: <deviceMessage>`, and nothing is raised uncaptured. Recognise it by `name` across bundled copies.
+
+## Pipeline state (1.3.1)
+
+`RenderPipelineOptions`, and so a batch's `PipelineConfig`, sets more than `topology` and one blend:
+
+| Field | Sets | Refused when |
+|---|---|---|
+| `cullMode`, `frontFace` | the primitive state: `'none'` and `'ccw'` unless given | — |
+| `depthBias`, `depthBiasSlopeScale`, `depthBiasClamp` | the depth bias: a constant in the depth format's units, a slope factor, a clamp. Against acne in a shadow caster's depth-only pipeline | the target has no depth, where it would be ignored |
+| `depthFormat` | the depth format, `'depth24plus'` unless given | the target has no depth; on a main-screen pass, anything but `'depth24plus'`, the format of the engine's depth texture |
+| `targetBlends` | a blend per color target, in `targetFormats` order, `undefined` for none | given with `blend`; a length other than the number of targets |
+| `multisample` | the multisample state, for a pass whose attachments share its sample count (and a `resolveTarget`) | a count above 1 on a main-screen pass: its screen and depth textures are single-sampled |
+
+A config that sets none of these builds the descriptor 1.3.0 built, key for key. A scene pass whose depth is
+`depth32float` (a post chain's `gbuffer.depth`, a reverse-Z depth) needs `depthFormat: 'depth32float'` on every
+batch drawn into it.
+
+## Batches without instances, and a vertex count (1.3.1)
+
+- **`storage: false`** binds the camera alone at group 0, for a shader that reads no instances: a sky, a fullscreen
+  pass. Under `layout: 'auto'` such a shader's group 0 has no binding 1, and binding the batch's storage there was a
+  validation error, so shaders had to read a dummy word of it. The storage buffer is still allocated, so
+  `updateBatchData` still sets the instance count. The shader must still use the camera, or `'auto'` drops binding
+  0 as well.
+- **`vertexCount`** (default 3) is how many vertices each instance of a batch without index and vertex buffers
+  draws: `draw(vertexCount, instances)`. `RenderBatch.vertexCount` is mutable.
+
 ## Streaming Instance Data (Zero-Copy)
 Batches are backed by a pre-allocated storage buffer. Blast a flat `Float32Array` — computed on the
 main thread or in a Web Worker — straight into it. The default instance stride is 14 floats
@@ -263,6 +363,10 @@ engine.render([cullStage, scenePass, postPass]); // explicit order
 // engine.render();                     // legacy: replays all createPass() nodes
 ```
 
+Consecutive compute stages share one compute pass until a buffer clear or a render pass ends it. A node with
+`timestampWrites` (1.3.1, set by `GPUProfiler.track`) gets them on the pass that runs it, and a timed compute stage
+runs in a compute pass of its own, so its time is its alone ([profiler.md](./profiler.md)).
+
 ## Camera & resource managers
 
 A core `Camera` produces the view/projection matrices the engine uploads; `engine.bufferManager` and
@@ -290,13 +394,15 @@ Full signatures — the `Camera` methods, the WGSL camera struct, and every `Buf
 
 | Method | Purpose |
 |---|---|
-| `init(canvas, options)` | Boot WebGPU; returns `{ success, enabledFeatures, error? }`. |
+| `init(canvas, options)` | Boot WebGPU; returns `{ success, enabledFeatures, error?, code? }` (1.3.1: `code` on every failure). With `throwOnFailure: true` (1.3.1) a failure rejects with a `NullGraphInitError` instead. |
 | `init(null, { width, height })` | Boot headless — the main pass renders into `engine.screenTexture`. |
 | `init(canvas \| null, { device })` | Adopt an existing device (e.g. ONNX Runtime's) instead of requesting one. |
 | `resize(w, h)` | Reallocate the depth texture (and the headless screen texture) for a new size. |
 | `createPass(config)` | Create a render pass (screen or offscreen). |
 | `removePass(pass)` | (1.2.1) Forget a pass: `render()` without a sequence stops drawing it. Its batches stay: `clearBatch` them first. True when the engine held it. |
-| `createBatch(pass, config)` | Create a render batch (pipeline + storage buffer). |
+| `compileRenderPipelineAsync(target, options)` | (1.3.1) Compile a render pipeline once, for any number of batches; rejects with a `NullGraphCompileError`. |
+| `compileComputePipelineAsync({ name, shaderCode })` | (1.3.1) The same for compute stages. |
+| `createBatch(pass, config)` | Create a render batch (pipeline + storage buffer). Given `pipeline` (1.3.1), it compiles nothing. |
 | `createBatchAsync(pass, config)` | (1.2.1) The same batch, its pipeline from `createRenderPipelineAsync`: frames go on while it compiles, so a world rebuilds without freezing the one on screen. Nothing is allocated and the pass is untouched until the pipeline exists. A shader that does not compile rejects, naming the batch, with the device's message about the WGSL; so does an engine destroyed during the compile. |
 | `clearBatch(pass, batch)` | Remove a batch from its pass and free the buffers the engine allocated for it (never a caller's shared buffer). |
 | `createComputeStage(config)` | Create a standalone GPU compute stage. |
