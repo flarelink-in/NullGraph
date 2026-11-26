@@ -21,6 +21,9 @@
 //   --allow-error <regex>    a console error that is known noise (repeatable)
 //   --width <n> --height <n> viewport in CSS px (default 1440 × 900)
 //   --timeout <s>            load and wait-for timeout (default 120)
+//   --cdp-timeout <s>        how long one DevTools call on the page may go unanswered (default 30): then
+//                            the run ends with exit 2, naming the call (1.3.1). A call on a worker's
+//                            session rejects instead, as a worker can go away mid-call.
 //   --chrome <path>
 //
 // Steps (a JSON array; fx, fy are fractions of the --canvas element's box, x, y are page CSS px)
@@ -31,7 +34,8 @@
 // Exit codes
 //   0  no uncaught exception, no console error, no WebGPU uncaptured error or device loss
 //   1  any of those — each is listed in report.json
-//   2  bad arguments, no Chrome, the page never loaded, or a wait-for timed out
+//   2  bad arguments, no Chrome, the page never loaded, a wait-for timed out, a DevTools call on the page
+//      went unanswered for --cdp-timeout seconds, or the DevTools connection closed
 //
 // What it proves: the page ran these interactions with no recorded error, and the screenshots show
 // what was on screen. What it does not: that the screenshots look right — read them.
@@ -47,7 +51,7 @@ import { extname, join, normalize, resolve } from 'node:path';
 // ---------------------------------------------------------------------------
 const argv = process.argv.slice(2);
 const VALUE = new Set(['--actions', '--out', '--serve', '--wait-for', '--canvas', '--allow-error',
-    '--width', '--height', '--timeout', '--chrome']);
+    '--width', '--height', '--timeout', '--cdp-timeout', '--chrome']);
 const opts = { allowError: [] };
 let target = null;
 for (let i = 0; i < argv.length; i++) {
@@ -76,6 +80,9 @@ const OUT = resolve(opts.out ?? 'drive-out');
 const WIDTH = Number(opts.width ?? 1440);
 const HEIGHT = Number(opts.height ?? 900);
 const TIMEOUT_MS = Number(opts.timeout ?? 120) * 1000;
+// One DevTools call's bound (1.3.1): a page or GPU process that stops answering once hung the driver for 9 minutes.
+const CDP_TIMEOUT_MS = Number(opts.cdpTimeout ?? 30) * 1000;
+if (!(CDP_TIMEOUT_MS > 0)) usage(`--cdp-timeout must be a positive number of seconds (got ${opts.cdpTimeout})`);
 const CANVAS = opts.canvas ?? 'canvas';
 mkdirSync(OUT, { recursive: true });
 
@@ -157,7 +164,8 @@ let page = null;
 for (const deadline = Date.now() + 30_000; !page && Date.now() < deadline;) {
     try {
         const port = Number(readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]);
-        page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find(t => t.type === 'page' && t.webSocketDebuggerUrl);
+        page = (await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) })).json())
+            .find(t => t.type === 'page' && t.webSocketDebuggerUrl);
     } catch { /* not listening yet */ }
     if (!page) await sleep(200);
 }
@@ -167,11 +175,25 @@ await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = () => fail(new Er
 
 let nextId = 1;
 const pending = new Map();
+// Every call is bounded (1.3.1). One on the page's own session that goes unanswered ends the run with exit 2,
+// naming it; one on a worker's session rejects, as a worker can be gone before it answers.
 const send = (method, params = {}, sessionId) => new Promise((ok, fail) => {
     const id = nextId++;
-    pending.set(id, { ok, fail });
+    const timer = setTimeout(() => {
+        pending.delete(id);
+        const waited = `did not answer within ${CDP_TIMEOUT_MS / 1000} s`;
+        if (sessionId) fail(new Error(`DevTools call ${method} on a worker's session ${waited}`));
+        else finish(2, `DevTools call ${method} ${waited}: the page or its GPU process stopped answering`);
+    }, CDP_TIMEOUT_MS);
+    pending.set(id, {
+        ok: (value) => { clearTimeout(timer); ok(value); },
+        fail: (error) => { clearTimeout(timer); fail(error); },
+    });
     ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
 });
+// Chrome exiting or crashing closes the socket, and nothing would ever answer again.
+let finishing = false;
+ws.onclose = () => { if (!finishing) finish(2, 'the DevTools connection closed: Chrome exited or crashed'); };
 
 // Every device the page or a worker creates reports its uncaptured errors and its loss as console
 // errors — evidence that does not depend on how Chrome words its own console warnings.
@@ -255,6 +277,7 @@ ws.onmessage = (ev) => {
 
 const report = { url, viewport: [WIDTH, HEIGHT], steps: [], screenshots: [], errors, warnings: 0, consoleLines: 0 };
 function finish(code, note) {
+    finishing = true;
     if (note) report.note = note;
     report.warnings = warnings;
     report.consoleLines = lines.length;
