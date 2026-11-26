@@ -1,4 +1,5 @@
 import type { EngineInitOptions, GPUCapabilities } from './types';
+import { NullGraphInitError, messageOf } from './errors';
 
 /**
  * The curated set of forward-looking WebGPU features NullGraph opportunistically enables
@@ -11,6 +12,8 @@ export const PROGRESSION_FEATURES: readonly GPUFeatureName[] = [
     'shader-f16',
     'bgra8unorm-storage',
     'dual-source-blending',
+    // 1.3.1 (NG-15): GPUProfiler and a node's timestampWrites. Costs nothing until a query is written.
+    'timestamp-query',
 ];
 
 /**
@@ -128,14 +131,22 @@ export class WebGPUContext {
         this.depthSamplable = options.samplableDepth ?? false;
 
         if (canvas) {
-            this.context = canvas.getContext('webgpu') as GPUCanvasContext;
+            const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
+            if (!context) {
+                throw new NullGraphInitError('CANVAS_CONTEXT_FAILED', "NullGraph.init: the canvas gave no 'webgpu' context; it may hold another kind already.");
+            }
+            this.context = context;
             this.format = options.format ?? navigator.gpu.getPreferredCanvasFormat();
 
-            this.context.configure({
-                device: this.device,
-                format: this.format,
-                alphaMode: 'premultiplied'
-            });
+            try {
+                context.configure({
+                    device: this.device,
+                    format: this.format,
+                    alphaMode: 'premultiplied'
+                });
+            } catch (e) {
+                throw new NullGraphInitError('CANVAS_CONTEXT_FAILED', messageOf(e), e);
+            }
 
             // The canvas's own size, not options.width/height: the depth attachment has to match
             // the texture getCurrentTexture() returns, and that is sized by the canvas element.
@@ -202,7 +213,7 @@ export class WebGPUContext {
         // does it with Dawn — or adopt a device. The message names both ways out, briefly: every
         // byte of a thrown string ships in the bundle.
         if (!gpu) {
-            throw new Error("WebGPU unavailable: navigator.gpu is missing. Install one (Node: Dawn) or pass init(…, { device }).");
+            throw new NullGraphInitError('NO_WEBGPU', "WebGPU unavailable: navigator.gpu is missing. Install one (Node: Dawn) or pass init(…, { device }).");
         }
 
         // --- ADAPTER REQUEST WITH POWER PREFERENCE ---
@@ -230,11 +241,15 @@ export class WebGPUContext {
                 `NullGraph: Adapter request failed with powerPreference. ` +
                 `Falling back to default. Error:`, e
             );
-            adapter = await gpu.requestAdapter();
+            try {
+                adapter = await gpu.requestAdapter();
+            } catch (again) {
+                throw new NullGraphInitError('NO_ADAPTER', messageOf(again), again);
+            }
         }
 
         if (!adapter) {
-            throw new Error("No appropriate GPU adapter found.");
+            throw new NullGraphInitError('NO_ADAPTER', "No appropriate GPU adapter found.");
         }
 
         // Log which GPU we got for debugging. adapter.info is a structured object;
@@ -273,10 +288,14 @@ export class WebGPUContext {
             }
         }
 
-        this.device = await adapter.requestDevice({
-            requiredFeatures: [...requested],
-            requiredLimits,
-        });
+        try {
+            this.device = await adapter.requestDevice({
+                requiredFeatures: [...requested],
+                requiredLimits,
+            });
+        } catch (e) {
+            throw new NullGraphInitError('DEVICE_REQUEST_FAILED', messageOf(e), e);
+        }
         this.ownsDevice = true;
 
         // Snapshot what the device actually granted so downstream systems (e.g. the
@@ -357,20 +376,20 @@ function validateInitOptions(
     // (engine.capabilities reports what it has); without a canvas nothing gives a screen size.
     if (options.device) {
         if (options.powerPreference !== undefined) {
-            throw new Error('NullGraph.init: powerPreference does nothing on an adopted device — set it where the device is requested.');
+            throw new NullGraphInitError('BAD_OPTIONS', 'NullGraph.init: powerPreference does nothing on an adopted device — set it where the device is requested.');
         }
         if (options.autoNegotiate !== undefined) {
-            throw new Error('NullGraph.init: autoNegotiate does nothing on an adopted device — its features are fixed; read engine.capabilities.');
+            throw new NullGraphInitError('BAD_OPTIONS', 'NullGraph.init: autoNegotiate does nothing on an adopted device — its features are fixed; read engine.capabilities.');
         }
     }
 
     if (!canvas) {
         const { width, height } = options;
         if (width === undefined || height === undefined) {
-            throw new Error('NullGraph.init: headless init (canvas = null) needs options.width and options.height.');
+            throw new NullGraphInitError('BAD_OPTIONS', 'NullGraph.init: headless init (canvas = null) needs options.width and options.height.');
         }
         if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
-            throw new Error(
+            throw new NullGraphInitError('BAD_OPTIONS', 
                 `NullGraph.init: headless screen size must be positive integers, got ` +
                 `${width} x ${height}.`);
         }
@@ -397,6 +416,7 @@ function buildCapabilities(device: GPUDevice, info: GPUAdapterInfo | undefined):
         shaderF16: enabled.has('shader-f16'),
         bgra8unormStorage: enabled.has('bgra8unorm-storage'),
         dualSourceBlending: enabled.has('dual-source-blending'),
+        timestampQuery: enabled.has('timestamp-query'),
         // subgroupMinSize/MaxSize live on GPUAdapterInfo and stay optional until every
         // browser reports them; treat "subgroups off" or "unreported" as 0.
         subgroupMinSize: subgroups ? (info?.subgroupMinSize ?? 0) : 0,

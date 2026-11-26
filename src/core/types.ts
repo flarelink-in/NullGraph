@@ -1,3 +1,5 @@
+import type { InitFailureCode } from './errors';
+
 export interface Material {
     applyToBatch(batch: RenderBatch, groupIndex?: number): GPUBindGroup;
     destroy(): void;
@@ -7,10 +9,14 @@ export interface Material {
 // RENDER PIPELINE CONFIGURATIONS
 // =========================================================
 
-export interface PipelineConfig {
+/**
+ * Everything that shapes a render pipeline (1.3.1): what `compileRenderPipelineAsync` takes, and the part of a
+ * {@link PipelineConfig} a batch compiles from when it is given `shaderCode`. A batch given a compiled
+ * `pipeline` takes none of these but `label`: they would be ignored, so they are refused by name.
+ */
+export interface RenderPipelineOptions {
+    /** WGSL with `vs_main` and, unless `depthOnly`, `fs_main`. */
     shaderCode: string;
-    strideFloats: number;
-    maxInstances: number;
 
     /**
      * Name for the shader module and pipeline, quoted back by every WebGPU validation and
@@ -21,15 +27,43 @@ export interface PipelineConfig {
     // Geometry & Layout
     vertexLayouts?: GPUVertexBufferLayout[];
     topology?: GPUPrimitiveTopology;
+    /** Which faces are culled (1.3.1). Default `'none'`, as before. */
+    cullMode?: GPUCullMode;
+    /** Which winding faces the camera (1.3.1). Default `'ccw'`. */
+    frontFace?: GPUFrontFace;
 
     // Targets & Blending
     targetFormats?: GPUTextureFormat[];
     targetFormat?: GPUTextureFormat; // Fallback for single target
+    /** One blend state for every color target. */
     blend?: GPUBlendState;
+    /**
+     * A blend state per color target, in `targetFormats` order, `undefined` for no blending (1.3.1).
+     * Refused together with `blend`, and unless it has one entry per target.
+     */
+    targetBlends?: (GPUBlendState | undefined)[];
 
     // Depth State
     depthWriteEnabled?: boolean;
     depthCompare?: GPUCompareFunction;
+    /**
+     * The depth attachment's format (1.3.1). Default `'depth24plus'`. Refused for a target without depth,
+     * and on a main-screen pass for anything but `'depth24plus'`, the format of the engine's depth texture.
+     */
+    depthFormat?: GPUTextureFormat;
+    /**
+     * Depth bias (1.3.1): a constant in the depth format's units, a slope factor, and a clamp. Against shadow
+     * acne in a caster's depth-only pipeline. Refused for a target without depth, where it would be ignored.
+     */
+    depthBias?: number;
+    depthBiasSlopeScale?: number;
+    depthBiasClamp?: number;
+
+    /**
+     * Multisampling (1.3.1), for a pass whose attachments have the same sample count (and a `resolveTarget`).
+     * A count above 1 is refused on a main-screen pass, whose screen and depth textures are single-sampled.
+     */
+    multisample?: GPUMultisampleState;
 
     /**
      * Depth-only rendering (shadows-design.md §12.1): when set, the pipeline omits the
@@ -38,6 +72,45 @@ export interface PipelineConfig {
      * `RenderPassNode` needs only its `depthStencilAttachment` set).
      */
     depthOnly?: boolean;
+}
+
+/**
+ * What `compileRenderPipelineAsync` compiles for when the pass does not exist yet (1.3.1): the pass decides
+ * only whether the pipeline has depth state. A main-screen pass, or a pass with a depth attachment, has depth.
+ */
+export interface PipelineTargets {
+    depth: boolean;
+}
+
+export interface PipelineConfig extends Omit<RenderPipelineOptions, 'shaderCode'> {
+    /**
+     * WGSL to compile for this batch. Exactly one of `shaderCode` and {@link pipeline} (1.3.1: before, it was
+     * required).
+     */
+    shaderCode?: string;
+
+    /**
+     * A render pipeline compiled once, by `engine.compileRenderPipelineAsync` or elsewhere (1.3.1). The batch
+     * compiles nothing: its buffers and group 0 come from this pipeline's layout, and the pipeline-shaping
+     * fields of {@link RenderPipelineOptions} are refused. It must suit the pass the batch is drawn in (color
+     * formats, depth, sample count): the engine cannot read a pipeline's state, so a mismatch is WebGPU's
+     * validation error at the first draw. The pipeline stays the caller's; `clearBatch` never frees it.
+     */
+    pipeline?: GPURenderPipeline;
+
+    strideFloats: number;
+    maxInstances: number;
+
+    /**
+     * Bind the batch's instance storage at group 0, binding 1 (1.3.1). Default `true`. `false` binds the
+     * camera alone, for a shader that reads no instances (a sky, a fullscreen pass), which `layout: 'auto'`
+     * would otherwise refuse. The storage buffer is still allocated, so `updateBatchData` still sets the
+     * instance count. The shader must still use the camera.
+     */
+    storage?: boolean;
+
+    /** Vertices per instance of a batch with no index and vertex buffers (1.3.1). Default 3. */
+    vertexCount?: number;
 
     /**
      * The group-0 binding-0 camera uniform, defaulting to `ctx.cameraUniformBuffer`
@@ -75,6 +148,8 @@ export class RenderBatch {
     public indexBuffer: GPUBuffer | null = null;
     public indexCount: number = 0;
     public indexFormat: GPUIndexFormat = 'uint16';
+    /** Vertices per instance when the batch has no index and vertex buffers (1.3.1). Mutable. */
+    public vertexCount: number = 3;
 
     // Instancing
     public currentInstanceCount: number = 0;
@@ -104,6 +179,8 @@ export interface EngineInitResult {
     success: boolean;
     enabledFeatures: ReadonlySet<string>;
     error?: string;
+    /** Why init failed (1.3.1), on every failure. See {@link InitFailureCode}. */
+    code?: InitFailureCode;
 }
 
 /**
@@ -150,6 +227,11 @@ export interface EngineInitOptions {
      * canvas, and to `'rgba8unorm'` without one (byte order a PNG writer can take as-is).
      */
     format?: GPUTextureFormat;
+    /**
+     * Reject with a {@link NullGraphInitError} (its `code`, its `cause`) when init fails, and log nothing
+     * (1.3.1). Default `false`: init resolves `{ success: false, error, code }` and logs the error, as before.
+     */
+    throwOnFailure?: boolean;
 }
 
 // =========================================================
@@ -180,6 +262,8 @@ export interface GPUCapabilities {
     readonly bgra8unormStorage: boolean;
     /** Dual-source blending (`@blend_src(0/1)`) is available. */
     readonly dualSourceBlending: boolean;
+    /** Timestamp queries (`GPUProfiler`, a node's `timestampWrites`) are available (1.3.1). */
+    readonly timestampQuery: boolean;
 
     /** Minimum hardware subgroup size; `0` when subgroups are unavailable/unreported. */
     readonly subgroupMinSize: number;
@@ -202,7 +286,13 @@ export interface BufferClearConfig {
 
 export interface ComputeStageConfig {
     name: string;
-    shaderCode: string;
+    /** WGSL with `cs_main`. Exactly one of `shaderCode` and {@link pipeline} (1.3.1: before, it was required). */
+    shaderCode?: string;
+    /**
+     * A compute pipeline compiled once, by `engine.compileComputePipelineAsync` or elsewhere (1.3.1): the stage
+     * compiles nothing. The pipeline stays the caller's.
+     */
+    pipeline?: GPUComputePipeline;
 
     // Dispatch dimensions or a function for dynamic evaluation (e.g., resizing window)
     dispatchCount?: [number, number, number] | (() => [number, number, number]);
@@ -244,8 +334,19 @@ export interface ComputeStageConfig {
 }
 
 export class ComputeStageNode {
+    /**
+     * What `RenderPipeline.render` dispatches on (1.3.1), where it used `instanceof`: a stage made by a second
+     * bundled copy of null-graph runs too.
+     */
+    public readonly kind = 'compute' as const;
     public name: string;
     public computePipeline!: GPUComputePipeline;
+
+    /**
+     * Timestamps for this stage alone (1.3.1), e.g. from `GPUProfiler.track`. A timed stage runs in a compute
+     * pass of its own, so the pass is split before and after it. Mutable; needs `timestamp-query`.
+     */
+    public timestampWrites?: GPUComputePassTimestampWrites;
     public customBindGroups: { [key: number]: GPUBindGroup } = {};
     public preClearBuffers: BufferClearConfig[];
 

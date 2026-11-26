@@ -1,6 +1,68 @@
 import { RenderPassNode } from "./RenderPass";
-import { Material, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStageNode } from "./types";
+import { Material, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStageNode, RenderPipelineOptions, PipelineTargets } from "./types";
 import { WebGPUContext } from "./WebGPUContext";
+import { NullGraphCompileError, messageOf } from "./errors";
+
+/** What a render pipeline is compiled for: whether its pass has depth, and whether it is the main screen. */
+interface TargetInfo { depth: boolean; main: boolean; }
+
+function targetInfo(target: RenderPassNode | PipelineTargets): TargetInfo {
+    if ((target as RenderPassNode).kind === 'render') {
+        const pass = target as RenderPassNode;
+        return { depth: pass.depthStencilAttachment !== undefined || pass.isMainScreenPass, main: pass.isMainScreenPass };
+    }
+    return { depth: !!(target as PipelineTargets).depth, main: false };
+}
+
+/**
+ * The fields that shape a render pipeline (1.3.1). A batch given a compiled `pipeline` refuses each one by
+ * name: it could only be ignored.
+ */
+const PIPELINE_SHAPE: readonly (keyof RenderPipelineOptions)[] = [
+    'vertexLayouts', 'topology', 'cullMode', 'frontFace', 'targetFormats', 'targetFormat', 'blend', 'targetBlends',
+    'depthWriteEnabled', 'depthCompare', 'depthFormat', 'depthBias', 'depthBiasSlopeScale', 'depthBiasClamp',
+    'multisample', 'depthOnly',
+];
+
+/** Exactly one of `shaderCode` and `pipeline`, and nothing a given pipeline would ignore (1.3.1). */
+function checkSource(what: string, config: { shaderCode?: string; pipeline?: unknown }, shape: readonly string[] = []): void {
+    const code = config.shaderCode !== undefined, given = config.pipeline !== undefined;
+    if (code === given) {
+        throw new Error(`${what}: give exactly one of shaderCode and pipeline (got ${code ? 'both' : 'neither'}).`);
+    }
+    if (!given) return;
+    for (const field of shape) {
+        if ((config as Record<string, unknown>)[field] !== undefined) {
+            throw new Error(`${what}: ${field} shapes a pipeline, and this one is compiled; give it to compileRenderPipelineAsync.`);
+        }
+    }
+}
+
+/**
+ * Refuse pipeline state that would be ignored or cannot match its target (1.3.1): depth state without depth,
+ * a depth format or a sample count the main screen does not have, blends that do not match the targets.
+ */
+function checkPipelineState(what: string, options: Omit<RenderPipelineOptions, 'shaderCode'>, target: TargetInfo, targets: number): void {
+    if (!target.depth) {
+        for (const field of ['depthFormat', 'depthBias', 'depthBiasSlopeScale', 'depthBiasClamp'] as const) {
+            if (options[field] !== undefined) {
+                throw new Error(`${what}: ${field} needs a depth attachment; this pass has none.`);
+            }
+        }
+    }
+    if (target.main && options.depthFormat !== undefined && options.depthFormat !== 'depth24plus') {
+        throw new Error(`${what}: a main-screen pass draws into the engine's depth24plus texture, not ${options.depthFormat}.`);
+    }
+    if (target.main && (options.multisample?.count ?? 1) > 1) {
+        throw new Error(`${what}: a main-screen pass is single-sampled; multisample needs a pass of its own.`);
+    }
+    if (options.targetBlends) {
+        if (options.blend) throw new Error(`${what}: give blend or targetBlends, not both.`);
+        if (options.targetBlends.length !== targets) {
+            throw new Error(`${what}: targetBlends has ${options.targetBlends.length} entries for ${targets} color target(s).`);
+        }
+    }
+}
 
 /** Bytes in a `dispatchWorkgroupsIndirect` argument triple: three `u32`. */
 export const DISPATCH_INDIRECT_BYTES = 12;
@@ -87,13 +149,26 @@ function batchLabel(pass: RenderPassNode, config: PipelineConfig): string {
  * kept by reference, as createBatch keeps them.
  */
 function snapshotConfig(config: PipelineConfig): PipelineConfig {
+    const blend = (b: GPUBlendState | undefined) => b ? { color: { ...b.color }, alpha: { ...b.alpha } } : undefined;
     return {
         ...config,
         vertexLayouts: config.vertexLayouts?.map(layout => ({ ...layout, attributes: [...layout.attributes].map(a => ({ ...a })) })),
         targetFormats: config.targetFormats ? [...config.targetFormats] : undefined,
-        blend: config.blend ? { color: { ...config.blend.color }, alpha: { ...config.blend.alpha } } : undefined,
+        blend: blend(config.blend),
+        targetBlends: config.targetBlends?.map(blend),
+        multisample: config.multisample ? { ...config.multisample } : undefined,
         viewport: config.viewport ? [...config.viewport] : undefined,
     };
+}
+
+/** A compute stage's pipeline: `cs_main`, `layout: 'auto'`, labelled with its name. */
+function computeDescriptor(label: string, module: GPUShaderModule): GPUComputePipelineDescriptor {
+    return { label, layout: 'auto', compute: { module, entryPoint: 'cs_main' } };
+}
+
+/** The color formats a pipeline's options give: none when depth-only, else the targets or the screen's. */
+function colorFormats(options: Omit<RenderPipelineOptions, 'shaderCode'>, screen: GPUTextureFormat): GPUTextureFormat[] {
+    return options.depthOnly ? [] : (options.targetFormats || [options.targetFormat || screen]);
 }
 
 export class BatchManager {
@@ -107,14 +182,67 @@ export class BatchManager {
     constructor(private ctx: WebGPUContext) {}
 
     /**
-     * Creates a pure rendering batch. No hidden compute execution.
+     * Creates a pure rendering batch. No hidden compute execution. Given a compiled `pipeline` (1.3.1), it
+     * compiles nothing.
      */
     public createBatch(pass: RenderPassNode, config: PipelineConfig): RenderBatch {
         refuseViewportMix(pass, config);
         const label = batchLabel(pass, config);
-        const shaderModule = this.ctx.device.createShaderModule({ label, code: config.shaderCode });
-        const pipeline = this.ctx.device.createRenderPipeline(this.pipelineDescriptor(pass, config, label, shaderModule));
+        this.checkBatch(pass, config, label);
+        if (config.pipeline) return this.finishBatch(pass, config, config.pipeline);
+        const shaderModule = this.ctx.device.createShaderModule({ label, code: config.shaderCode! });
+        const pipeline = this.ctx.device.createRenderPipeline(this.pipelineDescriptor(targetInfo(pass), config, label, shaderModule));
         return this.finishBatch(pass, config, pipeline);
+    }
+
+    /** A batch config's source (1.3.1: shader or pipeline), its pipeline state, and its vertex count, checked. */
+    private checkBatch(pass: RenderPassNode, config: PipelineConfig, label: string): void {
+        const what = `batch "${label}"`;
+        checkSource(what, config, PIPELINE_SHAPE);
+        if (!config.pipeline) checkPipelineState(what, config, targetInfo(pass), colorFormats(config, this.ctx.format).length);
+        if (config.vertexCount !== undefined && !(Number.isInteger(config.vertexCount) && config.vertexCount > 0)) {
+            throw new Error(`${what}: vertexCount ${config.vertexCount} must be a positive integer.`);
+        }
+    }
+
+    /**
+     * Make a module and compile its pipeline inside a validation error scope (1.2.1; one helper since 1.3.1).
+     * The scope catches the module's own error, which says what in the WGSL is wrong; the pipeline's rejection
+     * only says the module is invalid. A failure rejects with a NullGraphCompileError, nothing raised uncaptured;
+     * the scope is popped even when making the module throws.
+     */
+    private async compiled<T>(kind: NullGraphCompileError['kind'], label: string, code: string, compile: (module: GPUShaderModule) => Promise<T>): Promise<T> {
+        const device = this.ctx.device;
+        let compiling: Promise<T>, scope: Promise<GPUError | null>;
+        device.pushErrorScope('validation');
+        try {
+            compiling = compile(device.createShaderModule({ label, code }));
+        } finally {
+            scope = device.popErrorScope();
+        }
+        try {
+            return await compiling;
+        } catch (error) {
+            throw new NullGraphCompileError(kind, label, messageOf((await scope) ?? error));
+        }
+    }
+
+    /**
+     * Compile a render pipeline for `target` (1.3.1), as createBatch would for the same options, with
+     * createRenderPipelineAsync.
+     */
+    public async compileRenderPipelineAsync(target: RenderPassNode | PipelineTargets, options: RenderPipelineOptions): Promise<GPURenderPipeline> {
+        const info = targetInfo(target);
+        const label = options.label ?? `${(target as RenderPassNode).name ?? 'render'} pipeline`;
+        checkPipelineState(`render pipeline "${label}"`, options, info, colorFormats(options, this.ctx.format).length);
+        return this.compiled('render pipeline', label, options.shaderCode,
+            module => this.ctx.device.createRenderPipelineAsync(this.pipelineDescriptor(info, options, label, module)));
+    }
+
+    /** Compile a compute pipeline (1.3.1), as createComputeStage would, with createComputePipelineAsync. */
+    public compileComputePipelineAsync(options: { name: string; shaderCode: string }): Promise<GPUComputePipeline> {
+        return this.compiled('compute pipeline', options.name, options.shaderCode,
+            module => this.ctx.device.createComputePipelineAsync(computeDescriptor(options.name, module)));
     }
 
     /**
@@ -133,18 +261,11 @@ export class BatchManager {
         const config = snapshotConfig(given);
         refuseViewportMix(pass, config);
         const label = batchLabel(pass, config), device = this.ctx.device;
-        // The scope catches the module's own error, which says what in the WGSL is wrong; the
-        // pipeline's rejection only says the module is invalid.
-        device.pushErrorScope('validation');
-        const module = device.createShaderModule({ label, code: config.shaderCode });
-        const compiling = device.createRenderPipelineAsync(this.pipelineDescriptor(pass, config, label, module));
-        const scope = device.popErrorScope();
-        let pipeline: GPURenderPipeline;
-        try {
-            pipeline = await compiling;
-        } catch (error) {
-            throw new Error(`NullGraph: batch "${label}" did not compile: ${((await scope) ?? error as Error).message}`);
-        }
+        this.checkBatch(pass, config, label);
+        // Given a compiled pipeline (1.3.1), there is nothing to wait for.
+        if (config.pipeline) return this.finishBatch(pass, config, config.pipeline);
+        const pipeline = await this.compiled('batch', label, config.shaderCode!,
+            module => device.createRenderPipelineAsync(this.pipelineDescriptor(targetInfo(pass), config, label, module)));
         if (!alive()) {
             throw new Error(`NullGraph: batch "${label}" compiled after the engine was destroyed; nothing was allocated.`);
         }
@@ -153,22 +274,38 @@ export class BatchManager {
         return this.finishBatch(pass, config, pipeline);
     }
 
-    /** The render pipeline a batch's config asks for, its module already made. */
-    private pipelineDescriptor(pass: RenderPassNode, config: PipelineConfig, label: string, shaderModule: GPUShaderModule): GPURenderPipelineDescriptor {
+    /**
+     * The render pipeline a batch's options ask for, its module already made. A field left unset adds no key, so
+     * a config of 1.3.0 builds the descriptor it built then.
+     */
+    private pipelineDescriptor(target: TargetInfo, options: Omit<RenderPipelineOptions, 'shaderCode'>, label: string, shaderModule: GPUShaderModule): GPURenderPipelineDescriptor {
         // depthOnly (shadows-design.md §12.1): no color targets at all — a fragment-less render
         // pipeline is core WebGPU, and a pipeline whose color-target count disagrees with the
         // pass is a validation error.
-        const formats = config.depthOnly ? [] : (config.targetFormats || [config.targetFormat || this.ctx.format]);
+        const formats = colorFormats(options, this.ctx.format);
 
-        const colorTargets: GPUColorTargetState[] = formats.map(fmt => {
+        const colorTargets: GPUColorTargetState[] = formats.map((fmt, i) => {
             const target: GPUColorTargetState = { format: fmt };
-            if (config.blend) {
-                target.blend = config.blend;
+            // One blend for every target, or one per target (1.3.1).
+            const blend = options.targetBlends ? options.targetBlends[i] : options.blend;
+            if (blend) {
+                target.blend = blend;
             }
             return target;
         });
 
-        const expectsDepth = pass.depthStencilAttachment !== undefined || pass.isMainScreenPass;
+        const primitive: GPUPrimitiveState = { topology: options.topology || 'triangle-list' };
+        if (options.cullMode !== undefined) primitive.cullMode = options.cullMode;
+        if (options.frontFace !== undefined) primitive.frontFace = options.frontFace;
+
+        const depthStencil: GPUDepthStencilState = {
+            depthWriteEnabled: options.depthWriteEnabled !== undefined ? options.depthWriteEnabled : true,
+            depthCompare: options.depthCompare || 'less',
+            format: options.depthFormat ?? 'depth24plus',
+        };
+        if (options.depthBias !== undefined) depthStencil.depthBias = options.depthBias;
+        if (options.depthBiasSlopeScale !== undefined) depthStencil.depthBiasSlopeScale = options.depthBiasSlopeScale;
+        if (options.depthBiasClamp !== undefined) depthStencil.depthBiasClamp = options.depthBiasClamp;
 
         return {
             label,
@@ -176,25 +313,18 @@ export class BatchManager {
             vertex: {
                 module: shaderModule,
                 entryPoint: 'vs_main',
-                buffers: config.vertexLayouts || []
+                buffers: options.vertexLayouts || []
             },
-            ...(config.depthOnly ? {} : {
+            ...(options.depthOnly ? {} : {
                 fragment: {
                     module: shaderModule,
                     entryPoint: 'fs_main',
                     targets: colorTargets
                 }
             }),
-            primitive: {
-                topology: config.topology || 'triangle-list'
-            },
-            ...(expectsDepth ? {
-                depthStencil: {
-                    depthWriteEnabled: config.depthWriteEnabled !== undefined ? config.depthWriteEnabled : true,
-                    depthCompare: config.depthCompare || 'less',
-                    format: 'depth24plus'
-                }
-            } : {})
+            primitive,
+            ...(target.depth ? { depthStencil } : {}),
+            ...(options.multisample ? { multisample: options.multisample } : {}),
         };
     }
 
@@ -202,6 +332,7 @@ export class BatchManager {
     private finishBatch(pass: RenderPassNode, config: PipelineConfig, pipeline: GPURenderPipeline): RenderBatch {
         const batch = new RenderBatch();
         batch.stride = config.strideFloats;
+        batch.vertexCount = config.vertexCount ?? 3;
         batch.isIndirect = config.isIndirect || false;
         // Per-batch viewport (shadows-atlas-design.md §12.1) — undefined for every existing batch.
         batch.viewport = config.viewport;
@@ -237,13 +368,13 @@ export class BatchManager {
 
         // Render Bind Group (Group 0). The camera buffer is overridable per batch
         // (shadows-design.md §12.1) — a shadow cascade IS a camera, and this is the line that
-        // makes pointing the cull+draw chain at it possible.
+        // makes pointing the cull+draw chain at it possible. `storage: false` (1.3.1) binds the camera
+        // alone, for a shader that reads no instances.
+        const group0: GPUBindGroupEntry[] = [{ binding: 0, resource: { buffer: config.cameraBuffer || this.ctx.cameraUniformBuffer } }];
+        if (config.storage !== false) group0.push({ binding: 1, resource: { buffer: batch.storageBuffer } });
         batch.bindGroup = this.ctx.device.createBindGroup({
             layout: batch.pipeline.getBindGroupLayout(0),
-            entries: [
-                { binding: 0, resource: { buffer: config.cameraBuffer || this.ctx.cameraUniformBuffer } },
-                { binding: 1, resource: { buffer: batch.storageBuffer } }
-            ]
+            entries: group0,
         });
 
         batch.maxInstanceCount = config.maxInstances;
@@ -260,38 +391,27 @@ export class BatchManager {
      */
     public createComputeStage(config: ComputeStageConfig): ComputeStageNode {
         validateIndirectDispatch(config);
-        const stage = new ComputeStageNode(config);
-
-        // Labelled with the stage name so a WebGPU validation or compile error names the stage.
-        const computeModule = this.ctx.device.createShaderModule({ label: config.name, code: config.shaderCode });
-        stage.computePipeline = this.ctx.device.createComputePipeline({
-            label: config.name,
-            layout: 'auto',
-            compute: { module: computeModule, entryPoint: 'cs_main' }
-        });
-
+        checkSource(`ComputeStage "${config.name}"`, config);
+        const stage = new ComputeStageNode(config), device = this.ctx.device;
+        // Given a compiled pipeline (1.3.1), nothing is compiled. Labelled with the stage name so a WebGPU
+        // validation or compile error names the stage.
+        stage.computePipeline = config.pipeline ??
+            device.createComputePipeline(computeDescriptor(config.name, device.createShaderModule({ label: config.name, code: config.shaderCode! })));
         return stage;
     }
 
     /**
      * As createComputeStage, but the pipeline comes from createComputePipelineAsync: its compile
      * does not hold the caller (agents-ort-design.md §12.1). A shader that does not compile rejects,
-     * naming the stage, with the device's message; it raises no uncaptured error.
+     * naming the stage, with the device's message; it raises no uncaptured error. Given a compiled
+     * `pipeline` (1.3.1), it compiles nothing.
      */
     public async createComputeStageAsync(config: ComputeStageConfig): Promise<ComputeStageNode> {
         validateIndirectDispatch(config);
-        const stage = new ComputeStageNode(config), device = this.ctx.device;
-        // The scope catches the module's own error, which says what in the WGSL is wrong; the
-        // pipeline's rejection only says the module is invalid.
-        device.pushErrorScope('validation');
-        const module = device.createShaderModule({ label: config.name, code: config.shaderCode });
-        const pipeline = device.createComputePipelineAsync({ label: config.name, layout: 'auto', compute: { module, entryPoint: 'cs_main' } });
-        const scope = device.popErrorScope();
-        try {
-            stage.computePipeline = await pipeline;
-        } catch (error) {
-            throw new Error(`NullGraph: compute stage "${config.name}" did not compile: ${((await scope) ?? error as Error).message}`);
-        }
+        checkSource(`ComputeStage "${config.name}"`, config);
+        const stage = new ComputeStageNode(config);
+        stage.computePipeline = config.pipeline ?? await this.compiled('compute stage', config.name, config.shaderCode!,
+            module => this.ctx.device.createComputePipelineAsync(computeDescriptor(config.name, module)));
         return stage;
     }
 

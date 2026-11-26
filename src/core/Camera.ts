@@ -1,4 +1,5 @@
 import { mat4, vec3 } from 'gl-matrix';
+import { CAMERA_LAYOUT as AT } from './cameraLayout';
 
 /*
 struct Camera {
@@ -32,7 +33,7 @@ export class Camera {
     public inverseProjectionMatrix: mat4 = mat4.create();
 
     // The single, contiguous memory block (108 floats = 432 bytes)
-    public bufferData: Float32Array = new Float32Array(108);
+    public bufferData: Float32Array = new Float32Array(AT.floats);
 
     public fovDegrees: number;
     public near: number;
@@ -52,7 +53,7 @@ export class Camera {
     to update time in the padding slot directly call this,it sets in camera buffer
      */
     public updateTime(simTime: number) {
-        this.bufferData[99] = simTime; // Write directly into the padding slot!
+        this.bufferData[AT.time] = simTime; // Write directly into the padding slot!
     }
 
     public updateProjection(aspect: number) {
@@ -73,18 +74,18 @@ export class Camera {
         mat4.invert(this.inverseViewProjectionMatrix, this.viewProjectionMatrix);
 
         // --- MAP TO FLOAT32ARRAY ---
-        this.bufferData.set(this.viewProjectionMatrix, 0);       // Offset 0
+        this.bufferData.set(this.viewProjectionMatrix, AT.viewProj);       // Offset 0
         // View Matrix handles offset 16-31
-        this.bufferData.set(this.projectionMatrix, 32);          // Offset 32
-        this.bufferData.set(this.inverseViewProjectionMatrix, 48); // Offset 48
+        this.bufferData.set(this.projectionMatrix, AT.proj);          // Offset 32
+        this.bufferData.set(this.inverseViewProjectionMatrix, AT.invViewProj); // Offset 48
         // Inverse View handles offset 64-79
-        this.bufferData.set(this.inverseProjectionMatrix, 80);   // Offset 80
+        this.bufferData.set(this.inverseProjectionMatrix, AT.invProj);   // Offset 80
 
         // Scalar properties at the tail end
-        this.bufferData[100] = this.near;
-        this.bufferData[101] = this.far;
-        this.bufferData[102] = fovRads;
-        this.bufferData[103] = aspect;
+        this.bufferData[AT.near] = this.near;
+        this.bufferData[AT.far] = this.far;
+        this.bufferData[AT.fovRads] = fovRads;
+        this.bufferData[AT.aspect] = aspect;
     }
 
     public updateView(eye: vec3, target: vec3, up: vec3 = [0, 1, 0]) {
@@ -99,15 +100,15 @@ export class Camera {
         mat4.invert(this.inverseViewProjectionMatrix, this.viewProjectionMatrix);
 
         // --- MAP TO FLOAT32ARRAY ---
-        this.bufferData.set(this.viewProjectionMatrix, 0);       // Offset 0
-        this.bufferData.set(this.viewMatrix, 16);                // Offset 16
+        this.bufferData.set(this.viewProjectionMatrix, AT.viewProj);       // Offset 0
+        this.bufferData.set(this.viewMatrix, AT.view);                // Offset 16
         // Proj is at 32
-        this.bufferData.set(this.inverseViewProjectionMatrix, 48); // Offset 48
-        this.bufferData.set(this.inverseViewMatrix, 64);         // Offset 64
+        this.bufferData.set(this.inverseViewProjectionMatrix, AT.invViewProj); // Offset 48
+        this.bufferData.set(this.inverseViewMatrix, AT.invView);         // Offset 64
         // InvProj is at 80
 
         // Eye Position (vec3 at offset 96)
-        this.bufferData.set(eye, 96);                            // Offset 96
+        this.bufferData.set(eye, AT.eye);                            // Offset 96
         // Float 99 is implicit padding
     }
 }

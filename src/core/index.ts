@@ -3,6 +3,9 @@ export * from './NullGraph';
 export * from './Camera';
 export * from './types';
 export * from './RenderPass'
+// 1.3.1: typed failures (init, compiles), and the camera uniform's WGSL and offsets.
+export * from './errors';
+export * from './cameraLayout';
 
 // The executor and its two allocators. `NullGraph` drives these for you and most callers never
 // name them — they are exported because the execution model (compute-pass batching, the

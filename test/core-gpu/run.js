@@ -18,6 +18,9 @@
 //       uncaptured and allocates nothing
 //   C11 (1.2.1) a PostChain's recompile and destroy() free its batches; removed stages and passes
 //       are forgotten
+//   RG1–RG6 (1.3.1) the core engine requests of docs/axion-requests-design.md on a real device:
+//       pipelines compiled once (RG1) and their failures (RG2); cull mode, front face, depth bias
+//       (RG3); storage: false (RG4); the main pass's clears (RG5); vertexCount (RG6)
 //
 // Two hosts, one file (test/gpu/harness-env.mjs): `npm run test:gpu` (Node/Dawn), or
 // `npm run dev:serve` → http://localhost:3000/test/core-gpu/. Both run headless (canvas null) —
@@ -548,6 +551,234 @@ function solidBatch(target, pass, rgba) {
             && heldAfterRecompile === 1 + second.length && heldAfterDestroy === 1,
         `frames quiet ${firstQuiet}/${secondQuiet}/${sceneQuiet}/${stageQuiet}; first chain freed ${firstFreed}, second live ${secondLive} then freed ${secondFreed}; ` +
         `passes held over the baseline: ${heldAfterRecompile} after the recompile (scene + ${second.length}), ${heldAfterDestroy} after destroy(); forgotten ${forgotten}`);
+}
+
+// ===========================================================================
+// 1.3.1, the engine requests on a real device (docs/axion-requests-design.md §9): RG1–RG6.
+// Each block makes its own headless engine on a device of its own, so one block's errors cannot land in another's.
+// ===========================================================================
+
+/** A headless engine on its own device; `quiet(use)` is true when `use` raised no validation error. */
+async function freshEngine(w = 64, h = 64, options = {}) {
+    const adapter = await navigator.gpu.requestAdapter();
+    const dev = await adapter.requestDevice({
+        requiredFeatures: adapter.features.has('timestamp-query') ? ['timestamp-query'] : [],
+    });
+    const eng = new NullGraph();
+    const r = await eng.init(null, { device: dev, width: w, height: h, ...options });
+    if (!r.success) throw new Error(`init failed: ${r.error}`);
+    const quiet = async (use) => {
+        dev.pushErrorScope('validation');
+        await use();
+        await dev.queue.onSubmittedWorkDone();
+        return (await dev.popErrorScope()) === null;
+    };
+    const read = async (texture, tw = w, th = h) => {
+        const bpr = Math.ceil(tw * 4 / 256) * 256;
+        const buf = dev.createBuffer({ size: bpr * th, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        const enc = dev.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture }, { buffer: buf, bytesPerRow: bpr }, [tw, th]);
+        dev.queue.submit([enc.finish()]);
+        await buf.mapAsync(GPUMapMode.READ);
+        const src = new Uint8Array(buf.getMappedRange());
+        const out = new Uint8Array(tw * th * 4);
+        for (let y = 0; y < th; y++) out.set(src.subarray(y * bpr, y * bpr + tw * 4), y * tw * 4);
+        buf.unmap(); buf.destroy();
+        return out;
+    };
+    return { eng, dev, quiet, read, done: () => { eng.destroy(); dev.destroy(); } };
+}
+
+/** Fill shader: a full-screen triangle at depth `z` whose colour is the batch's first instance row. */
+const FILL_FROM_ROW = (z = 0.5) => GROUP0 + /* wgsl */ `
+    @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+        let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+        return vec4<f32>(p * 2.0 - 1.0 + touchGroup0(), ${z.toFixed(3)}, 1.0);
+    }
+    @fragment fn fs_main() -> @location(0) vec4<f32> { return instances[0]; }`;
+
+// ---------------------------------------------------------------------------
+// RG1 (NG-2): one pipeline compiled once backs several batches and stages, and draws what a compiled-per-batch
+// batch draws.
+// ---------------------------------------------------------------------------
+{
+    const { eng, dev, quiet, read, done } = await freshEngine();
+    const screen = eng.createPass({ name: 'RG1 screen', isMainScreenPass: true });
+    const pipeline = await eng.compileRenderPipelineAsync(screen, { label: 'RG1 fill', shaderCode: FILL_FROM_ROW() });
+    const left = eng.createBatch(screen, { pipeline, strideFloats: 4, maxInstances: 1, viewport: [0, 0, 32, 64] });
+    const right = eng.createBatch(screen, { pipeline, strideFloats: 4, maxInstances: 1, viewport: [32, 0, 32, 64] });
+    eng.updateBatchData(left, new Float32Array([1, 0, 0, 1]), 1);
+    eng.updateBatchData(right, new Float32Array([0, 0, 1, 1]), 1);
+    const drawQuiet = await quiet(() => eng.render([screen]));
+    const shared = await read(eng.screenTexture);
+    // The same frame from a batch that compiled its own pipeline.
+    eng.clearBatch(screen, left);
+    eng.clearBatch(screen, right);
+    const own = eng.createBatch(screen, { shaderCode: FILL_FROM_ROW(), strideFloats: 4, maxInstances: 1, viewport: [0, 0, 32, 64] });
+    eng.updateBatchData(own, new Float32Array([1, 0, 0, 1]), 1);
+    const second = eng.createBatch(screen, { pipeline, strideFloats: 4, maxInstances: 1, viewport: [32, 0, 32, 64] });
+    eng.updateBatchData(second, new Float32Array([0, 0, 1, 1]), 1);
+    eng.render([screen]);
+    const reference = await read(eng.screenTexture);
+    const same = shared.every((v, i) => v === reference[i]);
+
+    const compute = await eng.compileComputePipelineAsync({ name: 'RG1 write', shaderCode: /* wgsl */ `
+        @group(0) @binding(0) var<storage, read_write> out: array<u32>;
+        @group(0) @binding(1) var<uniform> value: vec4<u32>;
+        @compute @workgroup_size(1) fn cs_main() { out[0] = value.x; }` });
+    const values = [7, 9].map(v => {
+        const out = dev.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+        const uni = dev.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        dev.queue.writeBuffer(uni, 0, new Uint32Array([v, 0, 0, 0]));
+        const stage = eng.createComputeStage({ name: `RG1 stage ${v}`, pipeline: compute, dispatchCount: [1, 1, 1] });
+        eng.setComputePassBindGroup(stage, [{ binding: 0, resource: { buffer: out } }, { binding: 1, resource: { buffer: uni } }], 0);
+        return { stage, out };
+    });
+    const computeQuiet = await quiet(() => eng.render(values.map(v => v.stage)));
+    const got = [];
+    for (const v of values) got.push((await readU32(v.out, 1, dev))[0]);
+    check('RG1 (NG-2): a pipeline compiled once backs two batches and draws what a batch compiling its own draws; one compute pipeline backs two stages',
+        drawQuiet && computeQuiet && same && px(shared, 64, 8, 32).join() === '255,0,0,255' && px(shared, 64, 56, 32).join() === '0,0,255,255'
+            && left.pipeline === pipeline && right.pipeline === pipeline && values.every(v => v.stage.computePipeline === compute) && got.join() === '7,9',
+        `quiet ${drawQuiet}/${computeQuiet}; left ${px(shared, 64, 8, 32)}, right ${px(shared, 64, 56, 32)}; same as own-pipeline frame ${same}; stages wrote ${got}`);
+    done();
+}
+
+// ---------------------------------------------------------------------------
+// RG2 (NG-2, NG-24): a compile that fails rejects with a NullGraphCompileError in the device's words, and raises
+// nothing uncaptured.
+// ---------------------------------------------------------------------------
+{
+    const { eng, dev, done } = await freshEngine();
+    const caught = [];
+    for (const attempt of [
+        () => eng.compileRenderPipelineAsync({ depth: true }, { label: 'RG2 render', shaderCode: '@vertex fn vs_main() -> @builtin(position) vec4f { return nope; }' }),
+        () => eng.compileComputePipelineAsync({ name: 'RG2 compute', shaderCode: '@compute @workgroup_size(1) fn cs_main() { let x: u32 = 1.5; }' }),
+    ]) {
+        try { await attempt(); caught.push(null); } catch (e) { caught.push(e); }
+    }
+    await dev.queue.onSubmittedWorkDone();
+    const ok = caught.every(e => e?.name === 'NullGraphCompileError' && e.deviceMessage.length > 20 && e.message.includes(e.deviceMessage));
+    check('RG2 (NG-2, NG-24): a render or compute pipeline that does not compile rejects with a NullGraphCompileError carrying the device\'s message',
+        ok && caught[0].kind === 'render pipeline' && caught[1].kind === 'compute pipeline',
+        caught.map(e => e ? `${e.name} ${e.kind} "${e.label}": ${String(e.deviceMessage).split('\n')[0].slice(0, 90)}` : 'resolved').join(' | '));
+    done();
+}
+
+// ---------------------------------------------------------------------------
+// RG3 (NG-9): cull mode and front face; depth bias in a depth32float target, read back.
+// ---------------------------------------------------------------------------
+{
+    const { eng, dev, quiet, read, done } = await freshEngine();
+    const color = dev.createTexture({ size: [64, 64], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = dev.createTexture({ size: [64, 64], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const pass = eng.createPass({
+        name: 'RG3', isMainScreenPass: false,
+        colorAttachments: [{ view: color.createView(), clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    });
+    // A clockwise triangle on screen, around the centre: back-facing under the default front face (ccw).
+    const cw = GROUP0 + /* wgsl */ `
+        @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+            var p = array<vec2<f32>, 3>(vec2<f32>(-0.8, -0.8), vec2<f32>(0.0, 0.8), vec2<f32>(0.8, -0.8));
+            return vec4<f32>(p[i] + touchGroup0(), 0.5, 1.0);
+        }
+        @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(0.0, 1.0, 0.0, 1.0); }`;
+    const centre = async (cullMode, frontFace) => {
+        const b = eng.createBatch(pass, { shaderCode: cw, strideFloats: 4, maxInstances: 1, targetFormat: 'rgba8unorm', depthFormat: 'depth32float', cullMode, frontFace });
+        b.currentInstanceCount = 1;
+        eng.render([pass]);
+        const c = px(await read(color), 64, 32, 32);
+        eng.clearBatch(pass, b);
+        return c[1];
+    };
+    const culled = await centre('back', undefined), kept = await centre('back', 'cw'), none = await centre(undefined, undefined);
+    // Depth bias: a flat full-screen triangle at z = 0.5, unbiased and with a constant bias of 1000.
+    const depthAt = async (depthBias) => {
+        const b = eng.createBatch(pass, { shaderCode: FILL_FROM_ROW(0.5), strideFloats: 4, maxInstances: 1, targetFormat: 'rgba8unorm', depthFormat: 'depth32float', depthBias });
+        eng.updateBatchData(b, new Float32Array([1, 1, 1, 1]), 1);
+        eng.render([pass]);
+        const buf = dev.createBuffer({ size: 256 * 64, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        const enc = dev.createCommandEncoder();
+        enc.copyTextureToBuffer({ texture: depth }, { buffer: buf, bytesPerRow: 256 }, [64, 64]);
+        dev.queue.submit([enc.finish()]);
+        await buf.mapAsync(GPUMapMode.READ);
+        const z = new Float32Array(buf.getMappedRange())[32 * 64 + 32];
+        buf.unmap(); buf.destroy();
+        eng.clearBatch(pass, b);
+        return z;
+    };
+    let plainZ = 0, biasedZ = 0;
+    const biasQuiet = await quiet(async () => { plainZ = await depthAt(undefined); biasedZ = await depthAt(1000); });
+    const expected = 1000 * 2 ** -24;   // r = 2^(exponent(0.5) - 23) for a float depth format
+    check('RG3 (NG-9): cullMode drops a back face and frontFace keeps it; depthBias raises depth32float depth by its constant',
+        culled === 0 && kept === 255 && none === 255 && biasQuiet && Math.abs(plainZ - 0.5) < 1e-6
+            && biasedZ - plainZ > expected / 2 && biasedZ - plainZ < expected * 2,
+        `centre green: culled ${culled}, cw front ${kept}, no cull ${none}; depth ${plainZ} unbiased, ${biasedZ} with bias 1000 ` +
+        `(+${(biasedZ - plainZ).toExponential(3)}, expected about +${expected.toExponential(3)}); quiet ${biasQuiet}`);
+    color.destroy(); depth.destroy();
+    done();
+}
+
+// ---------------------------------------------------------------------------
+// RG4–RG6 (NG-7, NG-6, NG-10 part): group 0 with the camera alone; the main pass's clears; a vertex count.
+// ---------------------------------------------------------------------------
+{
+    const { eng, quiet, read, done } = await freshEngine();
+    const screen = eng.createPass({ name: 'RG4 screen', isMainScreenPass: true, clearValue: { r: 0.2, g: 0.4, b: 0.6, a: 1 } });
+    const clearQuiet = await quiet(() => eng.render([screen]));
+    const cleared = await read(eng.screenTexture);
+
+    // A sky: reads the camera and no instances, so 'auto' drops binding 1, and storage: false binds no storage.
+    const sky = eng.createBatch(screen, {
+        storage: false, strideFloats: 4, maxInstances: 1,
+        shaderCode: /* wgsl */ `
+            @group(0) @binding(0) var<uniform> camera: array<vec4<f32>, 27>;
+            @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+                return vec4<f32>(p * 2.0 - 1.0 + camera[0].x * 0.0, 0.5, 1.0);
+            }
+            @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.5, 0.0, 1.0); }`,
+    });
+    eng.updateBatchData(sky, new Float32Array(4), 1);
+    const skyQuiet = await quiet(() => eng.render([screen]));
+    const skyFrame = await read(eng.screenTexture);
+    eng.clearBatch(screen, sky);
+
+    // Two triangles from six vertices cover the screen; the default three cover half of it.
+    const quad = GROUP0 + /* wgsl */ `
+        @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+            var p = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
+                                        vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
+            return vec4<f32>(p[i] + touchGroup0(), 0.5, 1.0);
+        }
+        @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 1.0, 1.0, 1.0); }`;
+    const corners = async (vertexCount) => {
+        const b = eng.createBatch(screen, { shaderCode: quad, strideFloats: 4, maxInstances: 1, vertexCount });
+        b.currentInstanceCount = 1;
+        eng.render([screen]);
+        const f = await read(eng.screenTexture);
+        eng.clearBatch(screen, b);
+        return [px(f, 64, 2, 2)[0], px(f, 64, 61, 61)[0]];   // top-left, bottom-right
+    };
+    const three = await corners(undefined), six = await corners(6);
+
+    // Reverse-Z style: depth cleared to 0, a batch passing 'greater' draws.
+    const reverse = eng.createPass({ name: 'RG5 reverse', isMainScreenPass: true, depthClearValue: 0 });
+    const fill = eng.createBatch(reverse, { shaderCode: FILL_FROM_ROW(0.5), strideFloats: 4, maxInstances: 1, depthCompare: 'greater' });
+    eng.updateBatchData(fill, new Float32Array([0, 1, 1, 1]), 1);
+    eng.render([reverse]);
+    const reversed = px(await read(eng.screenTexture), 64, 32, 32);
+
+    check('RG4 (NG-7): storage: false binds the camera alone; a shader that reads no instances draws, with no validation error',
+        // 0.5 is 127.5 in rgba8unorm: AMD rounds it to 128, NVIDIA to 127. Within 1, as C1 compares.
+        skyQuiet && px(skyFrame, 64, 32, 32).every((v, i) => near(v, [255, 128, 0, 255][i])), `quiet ${skyQuiet}; centre ${px(skyFrame, 64, 32, 32)}`);
+    check('RG5 (NG-6): a main-screen pass clears to its clearValue, and to its depthClearValue (0: a greater-test batch draws)',
+        clearQuiet && px(cleared, 64, 10, 50).every((v, i) => near(v, [51, 102, 153, 255][i])) && reversed.join() === '0,255,255,255',
+        `cleared to ${px(cleared, 64, 10, 50)} (want 51,102,153,255); reverse-Z centre ${reversed}`);
+    check('RG6 (NG-10, part): vertexCount 6 draws two triangles over the whole screen; the default 3 draws one',
+        six.join() === '255,255' && three[0] !== three[1], `corners (top-left, bottom-right) red: 3 vertices ${three}, 6 vertices ${six}`);
+    done();
 }
 
 await finish('All core GPU tests passed.');

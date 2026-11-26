@@ -1,7 +1,8 @@
 import { Camera } from './Camera';
 import { BufferManager } from './BufferManager';
 import { RenderPassConfig, RenderPassNode } from "./RenderPass";
-import { EngineInitOptions, EngineInitResult, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStageNode, GPUCapabilities } from "./types";
+import { EngineInitOptions, EngineInitResult, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStageNode, GPUCapabilities, RenderPipelineOptions, PipelineTargets } from "./types";
+import { NullGraphInitError, messageOf } from './errors';
 export * from "./types";
 
 // Internal Modules
@@ -43,7 +44,9 @@ export class NullGraph {
      * @param options See {@link EngineInitOptions}. `{ device }` adopts an existing device (e.g.
      *   ONNX Runtime Web's `await ort.env.webgpu.device`) so the two share buffers with no copy.
      *   `samplableDepth` is required by `AerialPerspective.getApplyPass()` when it uses the
-     *   engine's own depth buffer.
+     *   engine's own depth buffer. `throwOnFailure` (1.3.1) makes a failure reject with a
+     *   {@link NullGraphInitError} instead of resolving `{ success: false }`.
+     * @returns On failure, `{ success: false, error, code }` (1.3.1: `code`), with the error logged.
      */
     public async init(
         canvas: HTMLCanvasElement | OffscreenCanvas | null,
@@ -67,11 +70,14 @@ export class NullGraph {
                 enabledFeatures: this.device.features
             };
         } catch (e) {
+            const failure = e instanceof NullGraphInitError ? e : new NullGraphInitError('INIT_FAILED', messageOf(e), e);
+            if (options.throwOnFailure) throw failure;
             console.error("NullGraph Initialization Failed:", e);
             return {
                 success: false,
                 enabledFeatures: new Set(),
-                error: e instanceof Error ? e.message : "Unknown Error"
+                error: failure.message,
+                code: failure.code,
             };
         }
     }
@@ -195,6 +201,30 @@ export class NullGraph {
         return true;
     }
 
+    /**
+     * Compile a render pipeline once, for any number of batches (1.3.1): `createBatch(pass, { pipeline, … })`
+     * then compiles nothing. Compiled with createRenderPipelineAsync, so frames go on meanwhile.
+     *
+     * @param target The pass its batches will draw in, or `{ depth }` before that pass exists: a main-screen
+     *   pass, or one with a depth attachment, gives the pipeline depth state.
+     * @param options The shader and everything that shapes the pipeline (`RenderPipelineOptions`), checked as
+     *   `createBatch` checks them.
+     * @returns The pipeline, which stays the caller's. A shader that does not compile rejects with a
+     *   `NullGraphCompileError` (kind `'render pipeline'`) carrying what the device said about its WGSL.
+     */
+    public compileRenderPipelineAsync(target: RenderPassNode | PipelineTargets, options: RenderPipelineOptions): Promise<GPURenderPipeline> {
+        return this.batchManager.compileRenderPipelineAsync(target, options);
+    }
+
+    /**
+     * Compile a compute pipeline once, for any number of stages (1.3.1): `createComputeStage({ pipeline, … })`
+     * then compiles nothing. A shader that does not compile rejects with a `NullGraphCompileError` (kind
+     * `'compute pipeline'`).
+     */
+    public compileComputePipelineAsync(options: { name: string; shaderCode: string }): Promise<GPUComputePipeline> {
+        return this.batchManager.compileComputePipelineAsync(options);
+    }
+
     public createBatch(pass: RenderPassNode, config: PipelineConfig): RenderBatch {
         const batch = this.batchManager.createBatch(pass, config);
         this.batches.push(batch);
@@ -208,6 +238,7 @@ export class NullGraph {
      * pipeline exists. A shader that does not compile rejects with an error naming the batch and what
      * the device said about its WGSL; so does an engine destroyed before the batch is returned. The
      * config is read once, at the call: changing or reusing it meanwhile changes nothing about this batch.
+     * Given a compiled `pipeline` (1.3.1), it compiles nothing.
      */
     public async createBatchAsync(pass: RenderPassNode, config: PipelineConfig): Promise<RenderBatch> {
         // Named as BatchManager names it, from the config as it is now.

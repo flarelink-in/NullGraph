@@ -3,10 +3,18 @@ import { RenderPassNode } from "./RenderPass";
 import { WebGPUContext } from "./WebGPUContext";
 
 export class RenderPipeline {
+    /** Sequence entries that are neither kind of node, each warned about once (1.3.1). */
+    private warned = new WeakSet<object>();
+
     constructor(private ctx: WebGPUContext) {}
 
     /**
      * Executes a clean sequence of compute stages and render passes linearly.
+     *
+     * Nodes are told apart by their `kind` tag (1.3.1), not `instanceof`, so a node made by another bundled copy
+     * of null-graph runs too. An entry that is not an object (`null`, `undefined`, the `false` of `cond && pass`)
+     * is skipped, as before; an object of neither kind is skipped with one warning per object (a node from a copy
+     * of null-graph before 1.3.1 has no tag).
      */
     public render(pipelineSequence: (ComputeStageNode | RenderPassNode)[]) {
         if (pipelineSequence.length === 0) return;
@@ -14,26 +22,28 @@ export class RenderPipeline {
         const commandEncoder = this.ctx.device.createCommandEncoder();
         let activeComputePass: GPUComputePassEncoder | null = null;
 
-        for (const node of pipelineSequence) {
-
-
+        for (let at = 0; at < pipelineSequence.length; at++) {
+            const node = pipelineSequence[at] as ComputeStageNode | RenderPassNode | null | undefined;
+            if (!node || typeof node !== 'object') continue;
 
             // =========================================================
             // 1. PROCESS STANDALONE COMPUTE STAGE
             // =========================================================
-            if (node instanceof ComputeStageNode) {
+            if (node.kind === 'compute') {
 
                 // A disabled stage costs nothing this frame — no buffer clears, no dispatch.
                 // Lets a system gate stages it owns without rebuilding the sequence array.
                 if (!node.enabled) continue;
 
-                if (node.preClearBuffers.length > 0) {
-                    // If a compute pass is already open, we MUST close it to issue a queue command
-                    if (activeComputePass) {
-                        activeComputePass.end();
-                        activeComputePass = null;
-                    }
+                // A timed stage (1.3.1) runs in a compute pass of its own, so its timestamps are its alone.
+                const timed = node.timestampWrites !== undefined;
 
+                if (activeComputePass && (node.preClearBuffers.length > 0 || timed)) {
+                    // If a compute pass is already open, we MUST close it to issue a queue command
+                    activeComputePass.end();
+                    activeComputePass = null;
+                }
+                if (node.preClearBuffers.length > 0) {
                     for (const clear of node.preClearBuffers) {
                         this.ctx.device.queue.writeBuffer(
                             clear.buffer,
@@ -44,7 +54,9 @@ export class RenderPipeline {
                 }
                 // Batch multiple consecutive compute stages into one WebGPU pass
                 if (!activeComputePass) {
-                    activeComputePass = commandEncoder.beginComputePass();
+                    activeComputePass = timed
+                        ? commandEncoder.beginComputePass({ timestampWrites: node.timestampWrites })
+                        : commandEncoder.beginComputePass();
                 }
 
                 activeComputePass.setPipeline(node.computePipeline);
@@ -66,12 +78,18 @@ export class RenderPipeline {
                     const counts = node.dispatchCount;
                     activeComputePass.dispatchWorkgroups(counts[0], counts[1], counts[2]);
                 }
+
+                // The timed stage's pass ends with it: the next stage opens its own.
+                if (timed) {
+                    activeComputePass.end();
+                    activeComputePass = null;
+                }
             }
 
                 // =========================================================
                 // 2. PROCESS RENDER PASS NODE (Offscreen or Onscreen)
             // =========================================================
-            else if (node instanceof RenderPassNode) {
+            else if (node.kind === 'render') {
                 // If a compute pass was active before this render pass, close it out
                 if (activeComputePass) {
                     activeComputePass.end();
@@ -82,22 +100,24 @@ export class RenderPipeline {
                 let depthStencilAttachment = node.depthStencilAttachment;
 
                 // Handle the main presentation swapchain fallback. The screen is the canvas's
-                // current texture, or the offscreen screen texture when there is no canvas.
+                // current texture, or the offscreen screen texture when there is no canvas. Its clears
+                // are the pass's own (1.3.1), (0.05, 0.05, 0.05, 1) and 1 unless it was given others.
                 if (node.isMainScreenPass) {
                     colorAttachments = [{
                         view: this.ctx.getScreenView(),
-                        clearValue: { r: 0.05, g: 0.05, b: 0.05, a: 1.0 },
+                        clearValue: node.clearValue,
                         loadOp: 'clear', storeOp: 'store',
                     }];
                     depthStencilAttachment = {
                         view: this.ctx.depthTexture.createView(),
-                        depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store',
+                        depthClearValue: node.depthClearValue, depthLoadOp: 'clear', depthStoreOp: 'store',
                     };
                 }
 
                 const passEncoder = commandEncoder.beginRenderPass({
                     colorAttachments: colorAttachments,
-                    ...(depthStencilAttachment ? { depthStencilAttachment } : {})
+                    ...(depthStencilAttachment ? { depthStencilAttachment } : {}),
+                    ...(node.timestampWrites ? { timestampWrites: node.timestampWrites } : {}),
                 });
 
                 // Viewport and scissor are PASS state, not per-draw state — once a batch narrows
@@ -154,11 +174,16 @@ export class RenderPipeline {
                     } else if (batch.vertexBuffer && batch.indexBuffer) {
                         passEncoder.drawIndexed(batch.indexCount, batch.currentInstanceCount, 0, 0, 0);
                     } else {
-                        passEncoder.draw(3, batch.currentInstanceCount, 0, 0);
+                        passEncoder.draw(batch.vertexCount, batch.currentInstanceCount, 0, 0);
                     }
                 }
 
                 passEncoder.end();
+            }
+            else if (!this.warned.has(node)) {
+                this.warned.add(node);
+                console.warn(`NullGraph: render() skipped entry ${at} (${(node as object).constructor?.name}): neither a pass nor a stage ` +
+                    `(a node of a null-graph before 1.3.1 has no kind).`);
             }
         }
 
