@@ -8,7 +8,9 @@
 //   EG3  the rebase: one pose on a cell border (x, z, a corner, y) drawn from the cells either side: the same tiles,
 //        each pixel's ground within 1 mm (plus the raster's sub-pixel snapping), the horizon within 1 pixel, no seam;
 //   EG6  shadows (E3.3): a ridge's shadow where the surface query puts it (silhouette agreement), no acne, and the
-//        casters' lifecycle (once per cascade, idempotent, removed by destroy, the atlas path refused).
+//        casters' lifecycle (once per cascade, idempotent, removed by destroy, the atlas path refused);
+//   EH22 the extraction gate (E3.5): a corridor landscape and a stepped plateau, unlike it in every size, drawn through
+//        the same adapter: no hole, and the finest level within 1 mm of the query.
 // Two hosts, one file: `npm run test:gpu -- --only terrain`, `npm run test:gpu:browser -- --only terrain`.
 
 import { NullGraph, Camera } from '../../dist/index.js';
@@ -18,6 +20,9 @@ import { ShadowSystem } from '../../dist/shadows.js';
 import { harnessEnv } from '../gpu/harness-env.mjs';
 import { readTextureRGBA8 } from '../gpu/readback.mjs';
 import { RECIPE, SEED, SRC } from '../fixtures/terrain-fixtures.mjs';
+import { adapter } from '../fixtures/terrain-eh22-adapter.mjs';
+import { CORRIDOR } from '../fixtures/terrain-eh22-corridor.mjs';
+import { PLATEAU } from '../fixtures/terrain-eh22-plateau.mjs';
 
 const { log, check, fatal, finish, saveImage } = harnessEnv('__TERRAIN_RESULTS__');
 const W = 480, H = 270, L = RECIPE.cellSize, K = RECIPE.finestLevel, ranges = terrainRanges(K);
@@ -424,9 +429,50 @@ check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.st
         [refusedOther, refusedAtlasCast, refusedAtlasReceive].join(' | '));
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// EH22 (the extraction gate), the GPU half: the corridor landscape and the stepped plateau drawn through the same
+// adapter (test/fixtures/terrain-eh22-adapter.mjs) and the same TerrainDraw calls: no hole, and the finest level
+// within 1 mm of the query (EG2's measure). The fixtures differ in every size the library takes from a recipe
+// ---------------------------------------------------------------------------------------------------------------
+{
+    const failed = [];
+    for (const fx of [CORRIDOR, PLATEAU]) {
+        const a = adapter(fx), out = TT.surfaceHit();
+        const colour = await TerrainDraw.create(engine, screen, { recipe: a.recipe, atlasTiles: 256 });
+        const where = await TerrainDraw.create(engine, posPass, { recipe: a.recipe, atlasTiles: 256, targetFormat: 'rgba32float', debug: 'position' });
+        const eye = [fx.view.x, a.height(fx.view.x, fx.view.z) + fx.view.above, fx.view.z];
+        const keys = a.cover(...eye);
+        for (const key of keys.values()) { const tile = a.tile(key); colour.setTile(tile); where.setTile(tile); }
+        const p = a.locate(...eye), local = [p.x, p.y, p.z], l = Math.hypot(...fx.view.look);
+        camera.updateView(local, [local[0] + fx.view.look[0] / l, local[1] + fx.view.look[1] / l, local[2] + fx.view.look[2] / l]);
+        engine.updateCamera(camera);
+        colour.view(p.cell, local); where.view(p.cell, local);
+        engine.render([screen, posPass]);
+        const rgba = await readTextureRGBA8(device, engine.screenTexture, W, H, 'rgba8unorm'), P = await readFloats(posTex);
+        await saveImage(`eh22-${fx.name.replace(/[^a-z]+/gi, '-')}`, rgba, W, H);
+        const hole = holes(rgba);
+        let compared = 0, worst = 0;
+        for (let q = 0; q < W * H; q++) {
+            if (P[q * 4 + 3] !== 1) continue;
+            const x = P[q * 4], y = P[q * 4 + 1], z = P[q * 4 + 2];
+            if (Math.hypot(x - local[0], y - local[1], z - local[2]) > 40) continue;          // the unmorphed finest level
+            const at = a.locate(Number(p.cell.x) * a.L + x, 200, Number(p.cell.z) * a.L + z);
+            a.surface.support(at, 0, 400, out);
+            if (!out.hit) continue;
+            worst = Math.max(worst, Math.abs((Number(at.cell.y) * a.L + out.y) - (Number(p.cell.y) * a.L + y)));
+            compared++;
+        }
+        log(`EH22 ${fx.name}: ${keys.size} tiles (N = ${a.N}, L = ${a.L} m, K = ${a.K}); ${hole} hole pixels; ${compared} pixels within 40 m, the largest difference from support ${(worst * 1000).toFixed(4)} mm`);
+        if (!(hole === 0 && compared >= 1000 && worst <= 0.001)) failed.push(`${fx.name}: ${hole} hole pixels, ${compared} pixels, worst ${worst} m`);
+        colour.destroy(); where.destroy();
+    }
+    check('EH22: the corridor landscape and the stepped plateau drawn through the same adapter: no hole, the finest level within 1 mm of the query',
+        failed.length === 0, failed.length ? failed.join('; ') : 'both');
+}
+
 // refusals by name (§10)
 let threw = '';
 try { await TerrainDraw.create(engine, screen, { recipe: RECIPE, material: { wgsl: 'fn colour() -> vec3f { return vec3f(1.0); }' } }); } catch (e) { threw = e.message; }
 check('a material without terrainColor is refused by name', /material WGSL does not define fn terrainColor\(p: vec3f, n: vec3f, w: vec4f\) -> vec3f/.test(threw), threw);
 draw.destroy(); posDraw.destroy();
-await finish(`EG1, EG2, EG3, EG6: all terrain GPU checks passed.`);
+await finish(`EG1, EG2, EG3, EG6, EH22: all terrain GPU checks passed.`);

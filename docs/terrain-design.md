@@ -11,7 +11,7 @@ and built** (§6.5, Results, "Q17 built").
 | **Parents** | [`work/plan.md`](./work/plan.md) §3 (Cycle E) and §5 items 15 and 18; Axion's NG-21 (`D:/orion-realms/axion-engine/docs/null-graph-requests.md`) |
 | **Companion** | [`terrain-pieces-design.md`](./terrain-pieces-design.md): (b)'s authored half |
 | **Phase** | E0, this design. Its phases E1–E4 are in §12; E5–E7 are the companion's |
-| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. **E1 and E2 closed** (2026-11-27): EH2 equal to the goldens in nine runs over four engine families. E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. **E3.3 built**: shadows cast and received (EG6: silhouette agreement, no acne, lifecycle), the rebase (EG3), EG2 at columns 2^40 and −2^62. **E3.4 built**: the ride's budget, in its own design ([`terrain-ride-design.md`](./terrain-ride-design.md)): one worker keeps every tile ready (EG4), and a frame fits D17 on both GPUs (EG5). E3.5 next. E4 not started |
+| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. **E1 and E2 closed** (2026-11-27): EH2 equal to the goldens in nine runs over four engine families. E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. **E3.3 built**: shadows cast and received (EG6: silhouette agreement, no acne, lifecycle), the rebase (EG3), EG2 at columns 2^40 and −2^62. **E3.4 built**: the ride's budget, in its own design ([`terrain-ride-design.md`](./terrain-ride-design.md)): one worker keeps every tile ready (EG4), and a frame fits D17 on both GPUs (EG5). **E3.5 built, E3 closed** (2026-11-27): two unrelated fixtures through one adapter (EH22), the draw entry's size line (9,400 B, approved). E4 next. E4 not started |
 
 **What this designs.** The ground half of (b), and the contracts both halves share. The ground:
 - is a heightfield made per cell from a seed, byte-identical in every JavaScript engine;
@@ -886,7 +886,7 @@ The analysis's estimates (§3 there), against what E0.1 measured on 2026-11-27 (
 | EH11 | Headless | Every query past its cap; the budget (`maxNewTiles`), the provider and `prewarm`; work counters at the caps; S13's costs, warm, with ten times their margin | Refused, naming the cap or budget, before any tile is made; counters within §7.2's bounds; costs within the budget | An unbounded query (I7); generation inside a tick that should find its tiles prewarmed |
 | EH12 | Headless | The guide's example: type-checked against `dist`'s declarations, bundled, run on a mock (as R29) | Passes | Guide drift (E4) |
 | EH21 | Headless (`test/terrain-draw.test.mjs`) | `selectTiles` over 300 frames: residency 1, 0.85 and 0.6 (roots 1, 0.9 and 0.75), drawn afresh each frame (evictions); cameras low and high, by column borders and corners, and 2^40 cells up | Each ready column covered exactly once and an unready one not at all; every tile and its ancestors resident; no edge joining levels more than one apart; a flag exactly where the neighbour is one level coarser; every shared edge the same polyline, bit for bit, through the vertex stage's function (S12's model, emulated f32); with everything resident, the pure distance cover | Residency-induced cracks missed by same-level sample tests; missing flags; a split before its children are resident |
-| EH22 | Headless and GPU | Corridor landscape and unrelated stepped plateau, unchanged adapter | Same API works; unused terrain absent from unrelated bundle | A configurable API concealing game policy |
+| EH22 | Headless and GPU | Corridor landscape and unrelated stepped plateau, unchanged adapter. As built (E3.5): the plateau unlike the corridor in every size a recipe gives (L 256 against 1,024 m, N 16 against 64, K 3 against 5); one adapter module for both, headless and drawn | Same API works: tiles equal to the point function, support bit for bit against the triangles, the data's own heights, no hole and the finest level within 1 mm drawn; a consumer bundle carries what it uses (generation and the query: no draw, no core; selection alone: no draw, no shader text, no gl-matrix); the declarations name no game (a guard) | A configurable API concealing game policy; a size taken from one recipe; load-time work in an entry |
 | EH23 | Headless | The material slope (Q17): `sampleGradient` at 2,000 points, near every fixture stamp and in far columns; every own vertex of three tiles from level 0 to the finest | Its height is `sampleHeight`'s, bit for bit; its gradient matches central differences (1e-5), or at a crease or lattice line a one-sided difference (1e-4) on one side, for at most 1% of points; each tile's weights equal §6.5's schema applied in the test, independently, to the tile's heights and that slope | A wrong term of the gradient; a tile's slope that is not the point function's; weights that leave the schema |
 | EG1 | Node/Dawn AMD and NVIDIA; Chrome AMD | A camera sweeping hills at grazing angles, tiles streamed in random order, over a magenta background | Zero magenta pixels | Cracks between levels or columns; holes while streaming (I4) |
 | EG2 | The same | A debug variant writes each pixel's interpolated world `x`, `y`, `z` to an `rgba32float` target. At 1,000 finest-level pixels, support at that `(x, z)` is compared with `y`. Depth is not used: at 50 m its precision is about 1.5 mm | Within 1 mm | Two surfaces (I5); a GPU diagonal differing from §6.3's |
@@ -955,7 +955,7 @@ Each refusal names what is wrong and the way out, as every module here does.
 | **E0.1, the spikes** | S10–S13 in `test/spikes/terrain/` (the analysis's §8), scripts only | Each spike's numbers in Results; Q2–Q6 decided from them by the user | **Done 2026-11-27** in one day; Q2–Q6 decided the same day |
 | **E1, the ground on the CPU** | `null-graph/terrain`: §6.1–§6.6 | Schema gate closed; EH1–EH5, EH7–EH10 and EH23, each seen failing first; EH2 in four engines; a size line | S–M. **Closed 2026-11-27** |
 | **E2, the terrain's answer** | `TerrainSurface` (§7) | EH6, EH11; S13's costs kept as a budget check | S. **Closed 2026-11-27** (Results, "E2") |
-| **E3, drawing** | `null-graph/terrain/draw` (§6.7) | EH21–EH22; EG1–EG6 on Node/Dawn AMD and NVIDIA and Chrome AMD, no WebGPU error; EG5 within D17 | M, in five phases (below) |
+| **E3, drawing** | `null-graph/terrain/draw` (§6.7) | EH21–EH22; EG1–EG6 on Node/Dawn AMD and NVIDIA and Chrome AMD, no WebGPU error; EG5 within D17 | M, in five phases (below). **Closed 2026-11-27** |
 | **E4, the guide and the release** | `docs/api/terrain.md` and its checked example (EH12); the release note; the agent kit; target 1.3.1 (Q8, decided) | `test:agent-kit`; every headless suite; the GPU matrix | S |
 | **E5–E7** | The companion's pieces, each when a line pulls it | The companion's exits | S–M each |
 
@@ -967,7 +967,7 @@ Each refusal names what is wrong and the way out, as every module here does.
 | E3.2 | `TerrainDraw`: the atlas, the shared grid mesh, the instances, the vertex stage (canonical positions, the edge rule, the morph, the normal), the material hook (Q7) | EG1 and EG2 on the three hosts, no WebGPU error. **Built 2026-11-27** (Results) |
 | E3.3 | Shadows (`casters`) and the rebase | EG6, EG3. **Built 2026-11-27** (Results) |
 | E3.4 | The ride's budget | EG4, EG5 within D17. Its design: [`terrain-ride-design.md`](./terrain-ride-design.md) (R1 and R2 decided by the user: the loop in the test; the worst second ≤ 50%). **Built 2026-11-27** (Results) |
-| E3.5 | Two unrelated recipes through the same adapter; the draw entry's size line | EH22; EH10 |
+| E3.5 | Two unrelated recipes through the same adapter; the draw entry's size line | EH22; EH10. **Built 2026-11-27** (Results) |
 
 **The cut line.** Nekobin's stretched line (N1.5) needs E1–E3. Axion can adopt E1–E2 first, meshing tiles itself (the
 fallback in §11), and swap to E3's drawing after.
@@ -2165,3 +2165,71 @@ condense now.md and proceed with E3.4"). The user decided its two questions:
 and two of EG5's measure. The ride design's Results have each one.
 
 **Next:** E3.5: EH22, two unrelated recipes through the same adapter, and the draw entry's size line for the user.
+
+### E3.5, two unrelated recipes through one adapter; E3 closed (2026-11-27, the same session)
+
+At the user's word ("ok yes proceed with E3.5").
+
+**Built:**
+- **Two fixtures, data only,** each in its own module:
+  - `test/fixtures/terrain-eh22-corridor.mjs`, the source kind: a winding route flattened across a column border, its
+    verge painted, a hill beside it. Cells of 1,024 m, 64 quads a tile, six levels.
+  - `terrain-eh22-plateau.mjs`, the contrasting kind: three nested rotated terraces set at 8, 14 and 20 m across a
+    column border, and a pit across another, with no route. Cells of 256 m, 16 quads a tile, four levels.
+
+  Each also gives a camera to draw from and the heights its data fixes.
+- **One adapter,** `terrain-eh22-adapter.mjs`, holding generation, the query and selection. Nothing in it knows which
+  fixture it has. EH22's headless half (`test/terrain-eh22.test.mjs`, now in `npm run test:terrain`) and its GPU
+  half (`test/terrain-gpu/run.js`) use it unchanged.
+- **EH10's draw line:** 8,833 B min+gzip measured, and the line 9,400 B, approved by the user ("9,400 B
+  (Recommended)").
+
+**Found and fixed: the draw entry did work at load.** A consumer importing only `selectTiles` from
+`null-graph/terrain/draw` (a data worker choosing tiles) carried 22 KB of gl-matrix.
+- The cause: E3.3's receiver imports the shadows' WGSL, and `shadowShaders` took `MAX_CASCADES` from `shadowMath`,
+  whose module-level `vec3.create()` and `mat4.create()` a bundler must keep.
+- The fix: `MAX_CASCADES` now lives in `src/extras/shadows/limits.ts`, a module with no imports.
+  `shadowShaders` and `atlasShaders` read it there, and `shadowMath` re-exports it, so every export is unchanged.
+- The result: selection alone went from 26,460 B to 4,320 B min, and the draw entry imports no gl-matrix. The shadows
+  suites pass (headless; 14/14 on the GPU).
+
+**EH22:**
+
+| Half | The corridor landscape | The stepped plateau |
+|---|---|---|
+| Generation: the camera's cover, every third sample against the point function | 173 tiles, 91,517 samples, all equal | 113 tiles, 5,537 samples, all equal |
+| The query: support bit for bit against the triangles; rays down | 2,000 and 2,000 | 2,000 and 2,000 |
+| The data's own heights (route levels; terrace heights, one in column 1) | 3, exact to 1 nm | 4, exact to 1 nm |
+| Drawn: holes; the finest level against support, within 40 m | 0; 78,675 pixels, at most 0.025 mm | 0; 90,891 pixels, at most 0.125 mm |
+
+The worst differences are NVIDIA's; AMD and Chrome measured 0.009 and 0.032 mm. The terrain suite is 12 of 12 on the
+three hosts, and `npm run test:terrain` 16 of 16.
+
+**Consumers carry what they use:**
+- The plateau's consumer of generation and the query bundles only `dist/terrain.js` and its fixture (29,958 B min).
+- Selection alone bundles only `dist/terrain-draw.js`'s selection (4,320 B min).
+- The draw does bring its shader text: the check of the check.
+- **A guard,** the gate's noun scan, which the gate itself calls "not a semantic generality test": the terrain's
+  declarations name no game.
+
+**Seen failing:**
+
+| Mutant | Caught by |
+|---|---|
+| The surface takes 64 quads a tile whatever the recipe | EH22 headless, on the plateau |
+| The draw takes 64 quads a tile | EH22 drawn: the plateau 5,358 hole pixels and 8.8 m off, while the corridor passes |
+| The draw entry does work at load (gl-matrix scratch) | EH22's bundle check |
+| The API names a route | EH22's guard |
+| The draw entry 1.2 KB larger | EH10: 9,985 B, above the 9,400 B line |
+
+**The extraction gate's four questions** (Axion's `docs/engine-and-game.md` §3), as E3 answers them:
+1. **The capability and the policy.** null-graph gives the capability: generation, the surface query, selection and
+   drawing. A game's policy (routes, terraces, looks) arrives as data: stamps, recipes and the material's WGSL.
+2. **Can an unrelated scene leave it out?** Yes, by EH10: an app importing neither entry carries none of either. By
+   EH22, a consumer carries only the parts it uses.
+3. **The contrasting fixture** is the stepped plateau, a test fixture, not a second game.
+4. **The tests** are EH22 (both fixtures, one adapter, both halves) and EH10.
+
+**E3 is closed:** EH21–EH22, EG1–EG6 on the three hosts with no WebGPU error, EG4, and EG5 within D17.
+
+**Next:** E4: the guide (`docs/api/terrain.md`, with E3.4's streaming loop) and EH12, the release note, the agent kit.

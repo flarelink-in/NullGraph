@@ -384,10 +384,14 @@ test('EH10: the entry bundles alone with no GPU code; an app importing neither e
     const generation = await bundle(`export { TERRAIN_FORMAT, makeTile, sampleHeight, sampleGradient, columnBounds, cellMayHoldGround, checkRecipe, checkStamp } from './dist/terrain.js';`);
     assert.ok(!/maxNewTiles|prewarm|cachedTiles/.test(generation.text), 'TerrainSurface in a bundle that imports only generation');
     // the draw entry (E3) bundles alone, without a second copy of core: it imports core's types and its camera WGSL only
-    // measured as the library ships it: gl-matrix external (null-graph depends on it; the shadows' WGSL brings its import)
+    // measured as the library ships it: gl-matrix external (null-graph depends on it; since E3.5 the draw imports none)
     const drawAlone = (await build({ stdin: { contents: `export * from './dist/terrain-draw.js';`, resolveDir: join(here, '..'), loader: 'js' }, bundle: true, minify: true, write: false, format: 'esm', logLevel: 'silent', external: ['gl-matrix'] })).outputFiles[0];
     assert.ok(!/NullGraphCompileError/.test(drawAlone.text), 'core bundled into null-graph/terrain/draw');
-    console.log(`        EH10: null-graph/terrain/draw ${drawAlone.contents.length} B min, ${gzipSync(drawAlone.contents).length} B min+gzip (its line comes with E3.5)`);
+    const gzDraw = gzipSync(drawAlone.contents).length;
+    console.log(`        EH10: null-graph/terrain/draw ${drawAlone.contents.length} B min, ${gzDraw} B min+gzip`);
+    // the draw entry's line, with E3.3's shadows and E3.5's leaner shadow import: 8,833 B measured, 9,400 B (about 6%
+    // above), approved by the user on 2026-11-27 ("9,400 B (Recommended)")
+    assert.ok(gzDraw <= 9400, `null-graph/terrain/draw is ${gzDraw} B min+gzip, above its 9,400 B line`);
     const gz = gzipSync(alone.contents).length, gzGeneration = gzipSync(generation.contents).length;
     console.log(`        EH10: null-graph/terrain ${alone.contents.length} B min, ${gz} B min+gzip; generation alone ${generation.contents.length} B min, ${gzGeneration} B min+gzip`);
     // generation's line, approved by the user on 2026-11-27 ("yes approve 8000 B size line"): 7,496 B measured with
