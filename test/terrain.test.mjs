@@ -383,6 +383,10 @@ test('EH10: the entry bundles alone with no GPU code; an app importing neither e
     // the data worker's half: generation, bounds and the point functions, without the surface query (E2)
     const generation = await bundle(`export { TERRAIN_FORMAT, makeTile, sampleHeight, sampleGradient, columnBounds, cellMayHoldGround, checkRecipe, checkStamp } from './dist/terrain.js';`);
     assert.ok(!/maxNewTiles|prewarm|cachedTiles/.test(generation.text), 'TerrainSurface in a bundle that imports only generation');
+    // the draw entry (E3) bundles alone, without a second copy of core: it imports core's types and its camera WGSL only
+    const drawAlone = await bundle(`export * from './dist/terrain-draw.js';`);
+    assert.ok(!/NullGraphCompileError/.test(drawAlone.text), 'core bundled into null-graph/terrain/draw');
+    console.log(`        EH10: null-graph/terrain/draw ${drawAlone.contents.length} B min, ${gzipSync(drawAlone.contents).length} B min+gzip (its line comes with E3.5)`);
     const gz = gzipSync(alone.contents).length, gzGeneration = gzipSync(generation.contents).length;
     console.log(`        EH10: null-graph/terrain ${alone.contents.length} B min, ${gz} B min+gzip; generation alone ${generation.contents.length} B min, ${gzGeneration} B min+gzip`);
     // generation's line, approved by the user on 2026-11-27 ("yes approve 8000 B size line"): 7,496 B measured with

@@ -1,0 +1,294 @@
+// TerrainDraw (docs/terrain-design.md §5.3, §6.4, §6.7; E3.2): the ground drawn from the data worker's tiles. One
+// pipeline compiled once; one shared grid mesh; an atlas of heights and weights in two texture arrays; an instance per
+// drawn tile; one indexed, instanced draw. The vertex stage is S12's (test/spikes/terrain/s12/gpu.js): canonical
+// positions, the edge rule on flagged edges, the morph toward the coarser level's midpoint, all from one call site.
+//
+// Frames (§6.7, I8): positions are relative to the camera's CELL, the camera's local position staying in its view
+// matrix (Axion's floating origin). A column's base is its cell difference times L, so every vertex position is an
+// exact f32 (a dyadic far below 2^24 ulps), and a vertex two tiles share is the same bits from either.
+
+import type { NullGraph, RenderBatch, RenderPassNode } from '../../../core';
+import { CAMERA_WGSL } from '../../../core/cameraLayout';
+import type { TerrainRecipe, Tile, TileKey } from '../types';
+import { checkRecipe } from '../validate';
+import { selectTiles, terrainRanges, type DrawnTile, type TerrainView } from './select';
+
+export interface TerrainDrawOptions {
+    /** For N, K and L; the draw generates nothing. */
+    readonly recipe: TerrainRecipe;
+    /** Atlas capacity in tiles, 64 to 1,024 and within the device's maxTextureArrayLayers (default 256: 4.6 MB of heights, 4.3 MB of weights). */
+    readonly atlasTiles?: number;
+    /** Metres per level, coarsest first, each the double of the next (§6.4). Default: terrainRanges(K), 64 m finest. */
+    readonly ranges?: readonly number[];
+    /** The outer share of each range given to the morph, 0.1 to 0.5 (0.3). */
+    readonly morph?: number;
+    /** Columns around the camera's drawn: (2R + 1)², R 0 to 15 (1, Axion's streaming radius). */
+    readonly radius?: number;
+    /** WGSL defining fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f (Q7). Default: four colours by the weights, lit by a fixed sun. */
+    readonly material?: { readonly wgsl: string };
+    /** The pass's color format, when it is not the engine's screen. */
+    readonly targetFormat?: GPUTextureFormat;
+    /** As the pass's (default 'depth24plus'). */
+    readonly depthFormat?: GPUTextureFormat;
+    /** 'position': write each pixel's cell-relative position to an rgba32float target, for EG2's check. */
+    readonly debug?: 'position';
+}
+
+export interface TerrainDrawStats { drawnTiles: number; residentTiles: number; morphingTiles: number }
+
+const DEFAULT_MATERIAL = `
+fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f {
+    let c = vec3f(0.31, 0.45, 0.20) * w.x + vec3f(0.46, 0.37, 0.26) * w.y + vec3f(0.43, 0.41, 0.39) * w.z + vec3f(0.92, 0.93, 0.95) * w.w;
+    let l = max(dot(n, normalize(vec3f(0.4, 0.8, 0.3))), 0.0);
+    return c * (0.35 + 0.65 * l);
+}`;
+const MATERIAL_SIGNATURE = /fn\s+terrainColor\s*\(\s*p\s*:\s*vec3f\s*,\s*n\s*:\s*vec3f\s*,\s*w\s*:\s*vec4f\s*\)\s*->\s*vec3f/;
+const STRIDE = 8;                     // words an instance: layer, level, i, j, edges, pad, x0, z0
+
+function shader(material: string, debug: boolean): string {
+    return `${CAMERA_WGSL}
+struct Inst { layer: u32, level: u32, i: u32, j: u32, edges: u32, pad: u32, x0: f32, z0: f32 };
+struct TerrainU { local: vec3f, baseY: f32, sK: f32, N: u32, K: u32, QK: u32, starts: array<vec4f, 3>, inv: array<vec4f, 3> };
+@group(0) @binding(0) var<uniform> camera: Camera;
+@group(0) @binding(1) var<storage, read> insts: array<Inst>;
+@group(1) @binding(0) var<uniform> T: TerrainU;
+@group(1) @binding(1) var heights: texture_2d_array<f32>;
+@group(1) @binding(2) var weights: texture_2d_array<f32>;
+
+fn startOf(k: u32) -> f32 { return T.starts[k / 4u][k % 4u]; }
+fn invOf(k: u32) -> f32 { return T.inv[k / 4u][k % 4u]; }
+fn heightAt(t: Inst, a: i32, b: i32) -> f32 { return textureLoad(heights, vec2i(a + 1, b + 1), i32(t.layer), 0).x - T.baseY; }
+
+// the canonical unmorphed vertex at the tile's own grid indices (a, b), relative to the camera's cell: exact in f32
+fn canon(t: Inst, a: i32, b: i32) -> vec3f {
+    let sh = T.K - t.level;
+    let fx = (t.i * T.N + u32(a)) << sh;
+    let fz = (t.j * T.N + u32(b)) << sh;
+    return vec3f(t.x0 + f32(fx) * T.sK, heightAt(t, a, b), t.z0 + f32(fz) * T.sK);
+}
+
+struct V { p: vec3f, a: i32, b: i32 };
+
+// §6.4: on a flagged edge the coarser tile's computation (its level, its morph; odd vertices onto the even one below),
+// elsewhere the tile's own; an odd vertex morphs toward the midpoint of the coarser edge it splits, along x, along z,
+// or along the cut (a + 1, b − 1)–(a − 1, b + 1). One call site, so a vertex on a shared edge runs the same instructions
+// on the same numbers from either side.
+fn vertexAt(t: Inst, a: i32, b: i32) -> V {
+    let N = i32(T.N);
+    let e = t.edges;
+    let onW = a == 0 && (e & 1u) != 0u;
+    let onE = a == N && (e & 2u) != 0u;
+    let onS = b == 0 && (e & 4u) != 0u;
+    let onN = b == N && (e & 8u) != 0u;
+    var aa = a; var bb = b; var stride = 1; var lev = t.level;
+    if (t.level > 0u && (onW || onE || onS || onN)) {
+        // (a corner on two flagged edges needs nothing more: its indices are 0 or N, both even)
+        if (onW || onE) { if ((bb & 1) == 1) { bb = bb - 1; } } else { if ((aa & 1) == 1) { aa = aa - 1; } }
+        stride = 2; lev = t.level - 1u;
+    }
+    let sh = t.level - lev;
+    let ga = (t.i * T.N + u32(aa)) >> sh;
+    let gb = (t.j * T.N + u32(bb)) >> sh;
+    let C = canon(t, aa, bb);
+    let ox = (ga & 1u) == 1u;
+    let oz = (gb & 1u) == 1u;
+    var out: V; out.a = aa; out.b = bb; out.p = C;
+    if (lev == 0u || (!ox && !oz)) { return out; }
+    var A: vec3f; var B: vec3f;
+    if (ox && !oz) { A = canon(t, aa - stride, bb); B = canon(t, aa + stride, bb); }
+    else if (!ox && oz) { A = canon(t, aa, bb - stride); B = canon(t, aa, bb + stride); }
+    else { A = canon(t, aa + stride, bb - stride); B = canon(t, aa - stride, bb + stride); }
+    let d = length(C - T.local);
+    let m = clamp((d - startOf(lev)) * invOf(lev), 0.0, 1.0);
+    out.p = C + ((A + B) * 0.5 - C) * m;
+    return out;
+}
+
+struct Out { @builtin(position) clip: vec4f, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) w: vec4f };
+
+@vertex fn vs_main(@location(0) ab: vec2u, @builtin(instance_index) ii: u32) -> Out {
+    let t = insts[ii];
+    let v = vertexAt(t, i32(ab.x), i32(ab.y));
+    // the normal from the tile's own samples either side (the halo at its border); the weights at the vertex used
+    let s = T.sK * f32(1u << (T.K - t.level));
+    let n = normalize(vec3f(heightAt(t, v.a - 1, v.b) - heightAt(t, v.a + 1, v.b), 2.0 * s, heightAt(t, v.a, v.b - 1) - heightAt(t, v.a, v.b + 1)));
+    var o: Out;
+    o.clip = camera.viewProj * vec4f(v.p, 1.0);
+    o.p = v.p;
+    o.n = n;
+    o.w = textureLoad(weights, vec2i(v.a, v.b), i32(t.layer), 0);
+    return o;
+}
+
+${material}
+
+@fragment fn fs_main(i: Out) -> @location(0) vec4f {
+    ${debug ? 'return vec4f(i.p, 1.0);' : 'return vec4f(terrainColor(i.p, normalize(i.n), i.w), 1.0);'}
+}
+`;
+}
+
+/** The shared grid: (N + 1)² vertices as (a, b), and 6N² indices cut from (a + 1, b) to (a, b + 1) (§6.3), facing up. */
+function grid(N: number): { vertices: Uint16Array; indices: Uint16Array } {
+    const side = N + 1, vertices = new Uint16Array(side * side * 2), indices = new Uint16Array(6 * N * N);
+    for (let b = 0; b < side; b++) for (let a = 0; a < side; a++) { vertices[(b * side + a) * 2] = a; vertices[(b * side + a) * 2 + 1] = b; }
+    let q = 0;
+    for (let b = 0; b < N; b++) for (let a = 0; a < N; a++) {
+        const v00 = b * side + a, v10 = v00 + 1, v01 = v00 + side, v11 = v01 + 1;
+        indices[q++] = v00; indices[q++] = v01; indices[q++] = v10;     // the lower triangle, counter-clockwise from above
+        indices[q++] = v11; indices[q++] = v10; indices[q++] = v01;     // the upper
+    }
+    return { vertices, indices };
+}
+
+const tileKey = (k: TileKey) => `${k.column.x},${k.column.z},${k.level},${k.i},${k.j}`;
+
+export class TerrainDraw {
+    readonly stats: TerrainDrawStats = { drawnTiles: 0, residentTiles: 0, morphingTiles: 0 };
+    private readonly slots = new Map<string, { slot: number; tile: Tile }>();
+    private readonly free: number[] = [];
+    private readonly columnRange = new Map<string, [number, number]>();
+    private readonly instData: ArrayBuffer;
+    private readonly words: Uint32Array; private readonly floats: Float32Array;
+    private readonly uniform = new ArrayBuffer(128);
+    private destroyed = false;
+
+    private constructor(private readonly engine: NullGraph, private readonly pass: RenderPassNode, private readonly batch: RenderBatch,
+        private readonly r: TerrainRecipe, private readonly capacity: number, private readonly ranges: readonly number[], private readonly starts: Float32Array,
+        private readonly radius: number, private readonly heights: GPUTexture, private readonly weightsTex: GPUTexture,
+        private readonly ubo: GPUBuffer, private readonly owned: GPUBuffer[]) {
+        for (let s = capacity - 1; s >= 0; s--) this.free.push(s);
+        this.instData = new ArrayBuffer(capacity * STRIDE * 4);
+        this.words = new Uint32Array(this.instData); this.floats = new Float32Array(this.instData);
+    }
+
+    /** Compiles the pipeline once (1.3.1's compileRenderPipelineAsync) and makes the atlas, the grid and the batch. */
+    static async create(engine: NullGraph, pass: RenderPassNode, options: TerrainDrawOptions): Promise<TerrainDraw> {
+        const r = checkRecipe(options.recipe), device = engine.device, N = r.tileQuads, K = r.finestLevel, L = r.cellSize;
+        const capacity = options.atlasTiles ?? 256, morph = options.morph ?? 0.3, radius = options.radius ?? 1;
+        const ranges = options.ranges ?? terrainRanges(K);
+        const limit = device.limits.maxTextureArrayLayers;
+        if (!(Number.isInteger(capacity) && capacity >= 64 && capacity <= 1024)) throw new RangeError(`TerrainDraw: atlasTiles ${capacity} is not an integer from 64 to 1024.`);
+        if (capacity > limit) throw new RangeError(`TerrainDraw: atlasTiles ${capacity} is above this device's maxTextureArrayLayers (${limit}).`);
+        if (!(morph >= 0.1 && morph <= 0.5)) throw new RangeError(`TerrainDraw: morph ${morph} is not in [0.1, 0.5].`);
+        if (!Array.isArray(ranges) || ranges.length !== K + 1 || ranges.some((x, k) => !(x > 0) || (k > 0 && x * 2 !== ranges[k - 1]))) {
+            throw new RangeError(`TerrainDraw: ranges must be ${K + 1} positive numbers, coarsest first, each the double of the next.`);
+        }
+        if (!(Number.isInteger(radius) && radius >= 0 && radius <= 15)) throw new RangeError(`TerrainDraw: radius ${radius} is not an integer from 0 to 15.`);
+        const material = options.material?.wgsl ?? DEFAULT_MATERIAL;
+        if (!MATERIAL_SIGNATURE.test(material)) throw new RangeError('TerrainDraw: material WGSL does not define fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f.');
+
+        const pipeline = await engine.compileRenderPipelineAsync(pass, {
+            label: options.debug ? 'terrain (positions)' : 'terrain', shaderCode: shader(material, options.debug === 'position'), cullMode: 'back',
+            vertexLayouts: [{ arrayStride: 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'uint16x2' }] }],
+            ...(options.targetFormat ? { targetFormat: options.targetFormat } : {}), ...(options.depthFormat ? { depthFormat: options.depthFormat } : {}),
+        });
+        const batch = engine.createBatch(pass, { pipeline, label: 'terrain', strideFloats: STRIDE, maxInstances: capacity });
+        const g = grid(N);
+        const vbo = device.createBuffer({ label: 'terrain grid vertices', size: g.vertices.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+        const ibo = device.createBuffer({ label: 'terrain grid indices', size: g.indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(vbo, 0, g.vertices as Uint16Array<ArrayBuffer>); device.queue.writeBuffer(ibo, 0, g.indices as Uint16Array<ArrayBuffer>);
+        engine.setBatchGeometry(batch, vbo, ibo, g.indices.length, 'uint16');
+        const heights = device.createTexture({ label: 'terrain heights', size: [N + 3, N + 3, capacity], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+        const weights = device.createTexture({ label: 'terrain weights', size: [N + 1, N + 1, capacity], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+        const ubo = device.createBuffer({ label: 'terrain uniforms', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        engine.setRenderPassBindGroup(batch, [
+            { binding: 0, resource: { buffer: ubo } },
+            { binding: 1, resource: heights.createView({ dimension: '2d-array' }) },
+            { binding: 2, resource: weights.createView({ dimension: '2d-array' }) },
+        ], 1);
+        // the morph bands in f32, as the vertex stage reads them: start_k = r_k (1 − morph), inv_k = 1 / (r_k − start_k)
+        const f = Math.fround, starts = new Float32Array(12), inv = new Float32Array(12);
+        for (let k = 0; k <= K; k++) { starts[k] = f(ranges[k] * (1 - morph)); inv[k] = f(1 / f(ranges[k] - starts[k])); }
+        const d = new TerrainDraw(engine, pass, batch, r, capacity, ranges, starts, radius, heights, weights, ubo, [vbo, ibo, ubo]);
+        const dv = new DataView(d.uniform);
+        dv.setFloat32(16, L / ((1 << K) * N), true); dv.setUint32(20, N, true); dv.setUint32(24, K, true); dv.setUint32(28, (1 << K) * N, true);
+        for (let k = 0; k < 12; k++) { dv.setFloat32(32 + k * 4, starts[k], true); dv.setFloat32(80 + k * 4, inv[k], true); }
+        engine.updateBatchData(batch, d.floats.subarray(0, 0), 0);
+        return d;
+    }
+
+    /** Copies a finest-or-coarser tile's heights and weights into an atlas layer; the same key again replaces it in place. */
+    setTile(tile: Tile): void {
+        this.alive();
+        const N = this.r.tileQuads, K = this.r.finestLevel, k = tile.key;
+        if (!(tile.heights instanceof Float32Array) || tile.heights.length !== (N + 3) * (N + 3) || !(tile.weights instanceof Uint8Array) || tile.weights.length !== (N + 1) * (N + 1) * 4) {
+            throw new RangeError(`TerrainDraw.setTile: tile (${k.i}, ${k.j}) at level ${k.level} is not a tile of this recipe (N = ${N}).`);
+        }
+        if (!(Number.isInteger(k.level) && k.level >= 0 && k.level <= K && k.i >= 0 && k.j >= 0 && k.i < 1 << k.level && k.j < 1 << k.level)) {
+            throw new RangeError(`TerrainDraw.setTile: tile (${k.i}, ${k.j}) is outside level ${k.level}'s grid (0 to ${K}).`);
+        }
+        const name = tileKey(k);
+        let entry = this.slots.get(name);
+        if (!entry) {
+            const slot = this.free.pop();
+            if (slot === undefined) throw new RangeError(`TerrainDraw: the atlas holds ${this.capacity} tiles; raise atlasTiles or shorten the ranges.`);
+            entry = { slot, tile };
+            this.slots.set(name, entry);
+        } else entry.tile = tile;
+        const q = this.engine.device.queue;
+        q.writeTexture({ texture: this.heights, origin: [0, 0, entry.slot] }, tile.heights as Float32Array<ArrayBuffer>, { bytesPerRow: (N + 3) * 4, rowsPerImage: N + 3 }, [N + 3, N + 3, 1]);
+        q.writeTexture({ texture: this.weightsTex, origin: [0, 0, entry.slot] }, tile.weights as Uint8Array<ArrayBuffer>, { bytesPerRow: (N + 1) * 4, rowsPerImage: N + 1 }, [N + 1, N + 1, 1]);
+        const col = `${k.column.x},${k.column.z}`, range = this.columnRange.get(col);
+        this.columnRange.set(col, range ? [Math.min(range[0], tile.min), Math.max(range[1], tile.max)] : [tile.min, tile.max]);
+        this.stats.residentTiles = this.slots.size;
+    }
+
+    /** Frees a tile's atlas layer. Call view() after the frame's setTile and removeTile calls: it draws only resident tiles. */
+    removeTile(key: TileKey): void {
+        this.alive();
+        const name = tileKey(key), entry = this.slots.get(name);
+        if (!entry) return;
+        this.slots.delete(name);
+        this.free.push(entry.slot);
+        const col = `${key.column.x},${key.column.z}`;
+        let lo = Infinity, hi = -Infinity;
+        for (const e of this.slots.values()) if (e.tile.key.column.x === key.column.x && e.tile.key.column.z === key.column.z) { lo = Math.min(lo, e.tile.min); hi = Math.max(hi, e.tile.max); }
+        if (lo === Infinity) this.columnRange.delete(col); else this.columnRange.set(col, [lo, hi]);
+        this.stats.residentTiles = this.slots.size;
+    }
+
+    /** Selects, balances and flags this frame's tiles from the camera (§6.4), and writes their instances once. */
+    view(cameraCell: { readonly x: bigint; readonly y: bigint; readonly z: bigint }, cameraLocal: readonly [number, number, number]): DrawnTile[] {
+        this.alive();
+        const r = this.r, L = r.cellSize, K = r.finestLevel, view: TerrainView = { cell: cameraCell, x: cameraLocal[0], y: cameraLocal[1], z: cameraLocal[2] };
+        const slots = this.slots;
+        const tiles = selectTiles({ cellSize: L, finestLevel: K, ranges: this.ranges, radius: this.radius }, view,
+            (column, level, i, j) => slots.has(`${column.x},${column.z},${level},${i},${j}`),
+            column => this.columnRange.get(`${column.x},${column.z}`) ?? [0, 0]);
+        // the camera's cell base in y: exact as an f32 while |cell.y|·L stays below 2^24 m; beyond, the ground is far out of reach
+        const dv = new DataView(this.uniform);
+        dv.setFloat32(0, view.x, true); dv.setFloat32(4, view.y, true); dv.setFloat32(8, view.z, true);
+        dv.setFloat32(12, Number(cameraCell.y) * L, true);
+        this.engine.device.queue.writeBuffer(this.ubo, 0, this.uniform);
+        const w = this.words, f = this.floats;
+        let n = 0, morphing = 0;
+        for (const t of tiles) {
+            const slot = (slots.get(`${t.column.x},${t.column.z},${t.level},${t.i},${t.j}`) as { slot: number }).slot, o = n * STRIDE;
+            w[o] = slot; w[o + 1] = t.level; w[o + 2] = t.i; w[o + 3] = t.j; w[o + 4] = t.edges; w[o + 5] = 0;
+            f[o + 6] = t.dx * L; f[o + 7] = t.dz * L;
+            if (t.level > 0) {
+                // morphing: its farthest corner lies past its level's morph start (a level-0 tile has nothing to morph to)
+                const T = L / (1 << t.level), x0 = t.dx * L - view.x + t.i * T, z0 = t.dz * L - view.z + t.j * T;
+                const fx = Math.max(Math.abs(x0), Math.abs(x0 + T)), fz = Math.max(Math.abs(z0), Math.abs(z0 + T));
+                if (Math.sqrt(fx * fx + fz * fz) > this.starts[t.level]) morphing++;
+            }
+            n++;
+        }
+        this.engine.updateBatchData(this.batch, f.subarray(0, n * STRIDE), n);
+        this.stats.drawnTiles = n; this.stats.morphingTiles = morphing;
+        return tiles;
+    }
+
+    /** Releases the batch, the atlas, the grid and the uniforms. */
+    destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        this.engine.clearBatch(this.pass, this.batch);
+        this.heights.destroy(); this.weightsTex.destroy();
+        for (const b of this.owned) b.destroy();
+        this.slots.clear();
+    }
+
+    private alive(): void { if (this.destroyed) throw new RangeError('TerrainDraw: it was destroyed.'); }
+}

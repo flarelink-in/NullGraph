@@ -11,7 +11,7 @@ and built** (§6.5, Results, "Q17 built").
 | **Parents** | [`work/plan.md`](./work/plan.md) §3 (Cycle E) and §5 items 15 and 18; Axion's NG-21 (`D:/orion-realms/axion-engine/docs/null-graph-requests.md`) |
 | **Companion** | [`terrain-pieces-design.md`](./terrain-pieces-design.md): (b)'s authored half |
 | **Phase** | E0, this design. Its phases E1–E4 are in §12; E5–E7 are the companion's |
-| **Status** | **Open** (Q7, Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. Waiting on the user: EH2's SpiderMonkey and Bun runs (Results). E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built; E3.2 (the GPU draw) waits on Q7. E4 not started |
+| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. Waiting on the user: EH2's SpiderMonkey and Bun runs (Results). E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. E3.3–E3.5 next. E4 not started |
 
 **What this designs.** The ground half of (b), and the contracts both halves share. The ground:
 - is a heightfield made per cell from a seed, byte-identical in every JavaScript engine;
@@ -399,6 +399,8 @@ As built in E2 (2026-11-27), with the refinements above: `recovery`, `surfaceHit
 ### 5.3 `null-graph/terrain/draw` (GPU)
 
 ```ts
+// As built in E3.2 (Results, "E3.2"): also `radius` (columns around the camera's, 1), `targetFormat` (a pass that is not
+// the screen), and `debug: 'position'` (each pixel's position, for EG2). `view` returns the drawn tiles; `casters` is E3.3's.
 export interface TerrainDrawOptions {
     readonly recipe: TerrainRecipe;                 // for N, K and L; the draw generates nothing
     readonly atlasTiles?: number;                   // capacity, 64 to 1,024 (default 256: 4.6 MB of heights, 4.3 MB of weights)
@@ -701,7 +703,9 @@ The model and the renderer are `test/spikes/terrain/lib/lod.js` and `s12/gpu.js`
   - computes the normal from the halo's neighbours;
   - projects through `CAMERA_WGSL`'s matrices.
 - **Camera-relative (I8).** A tile's origin is the cell difference `(κ − cameraCell)·L` (in `bigint`, then `Number`)
-  plus the tile's local origin.
+  plus the tile's local origin. **As built (E3.2):** positions are relative to the camera's cell, so a column's base is
+  a whole multiple of L, and every vertex position is an exact f32. Shared vertices agree without §6.4's next-column
+  rule (S12's camera-relative bases needed it), and the morph's distance is taken to the camera's local position.
   - The camera's own position stays in its view matrix, relative to its cell, as in Axion's floating origin.
   - Every magnitude stays within `(r + 1)·L` horizontally, about 0.25 mm of f32 precision.
   - Absolute f32 ground heights cannot preserve fine relief at arbitrary huge Y: that is outside this recipe schema.
@@ -954,7 +958,7 @@ Each refusal names what is wrong and the way out, as every module here does.
 | Phase | Builds | Exit |
 |---|---|---|
 | E3.1 | `selectTiles` and `terrainRanges` (§6.4: selection, balancing, the edge rule's flags), CPU only, in `null-graph/terrain/draw` | EH21. **Built 2026-11-27** (Results) |
-| E3.2 | `TerrainDraw`: the atlas, the shared grid mesh, the instances, the vertex stage (canonical positions, the edge rule, the morph, the normal), the material hook (Q7) | EG1 and EG2 on the three hosts, no WebGPU error |
+| E3.2 | `TerrainDraw`: the atlas, the shared grid mesh, the instances, the vertex stage (canonical positions, the edge rule, the morph, the normal), the material hook (Q7) | EG1 and EG2 on the three hosts, no WebGPU error. **Built 2026-11-27** (Results) |
 | E3.3 | Shadows (`casters`) and the rebase | EG6, EG3 |
 | E3.4 | The ride's budget | EG4, EG5 within D17 |
 | E3.5 | Two unrelated recipes through the same adapter; the draw entry's size line | EH22; EH10 |
@@ -1027,7 +1031,8 @@ recommendations and continue".
      exact and costs nothing.
    - It is close to the portfolio's look but not identical. Gradient noise comes later, if a look asks for it.
 7. **Q7, the material.** A WGSL hook (`terrainColor`) owned by the game's look, plus a default by weights; triplanar
-   textures only when a look pulls them. *Recommended.* **Open.**
+   textures only when a look pulls them. **Decided by the user, 2026-11-27: as recommended** (the hook and a default),
+   chosen over built-in triplanar textures and over default colours alone.
 8. **Q8, the version.** **Decided by the user, 2026-11-27: target 1.3.1**, rather than the proposed 1.4.0.
    Keep the current package version; this records the delivery target, not completed implementation or publication.
 9. **Q9, the far field.** Not built, unless S16 shows the stretched line's views need ground past the neighbourhood.
@@ -1944,3 +1949,59 @@ through the vertex stage's function (6,404 of them coarse to fine). The referenc
 for the draw entry's code too.
 
 **Next:** E3.2, the GPU draw, waits on Q7 (the material hook).
+
+**Q7 decided** by the user the same day: the WGSL hook and a default by the weights.
+
+### E3.2, `TerrainDraw` (2026-11-27, the same session)
+
+**Built:** `src/extras/terrain/draw/draw.ts`, exported from `null-graph/terrain/draw`.
+- **One pipeline,** compiled once with 1.3.1's `compileRenderPipelineAsync`; back faces culled (the grid faces up).
+- **One shared grid:** (N + 1)² vertices as `uint16x2` (a, b), and 6N² indices cut by §6.3's rule.
+- **The atlas:** an `r32float` texture array for heights ((N + 3)² a layer) and an `rgba8unorm` one for weights.
+  `setTile` writes a layer, `removeTile` frees it, and the caller streams; the atlas never evicts on its own, and when
+  full refuses by §10's name.
+- **An instance per drawn tile:** 8 words (layer, level, i, j, edge flags, the column's x0 and z0), written once a
+  frame by `view()`, which selects with E3.1's `selectTiles`. Column bounds come from the resident tiles' ranges.
+- **The vertex stage** is S12's function with one call site: canonical positions, the edge rule on flagged edges,
+  the midpoint morph along x, z or the cut.
+  - **Frame:** positions relative to the camera's cell (§6.7, Axion's floating origin), so every vertex is an exact
+    f32.
+  - **Normals and weights:** the normal comes from the tile's own samples either side (the halo at its border); the
+    weights are read at the vertex used.
+- **The material (Q7):** `fn terrainColor(p, n, w) -> vec3f`, the game's WGSL; by default, four colours by the
+  weights, lit by a fixed sun. A material without it is refused by name.
+- **Stats:** `drawnTiles`, `residentTiles`, and `morphingTiles` (tiles whose farthest corner lies past their level's
+  morph start).
+
+**Not yet:** shadows (`casters`, E3.3); normals that morph with their vertex, so a level's edge can show a seam in
+the lighting (not a crack).
+
+**The GPU suite:** `test/terrain-gpu/`, `npm run test:gpu -- --only terrain`, registered in `test/gpu/suites.mjs`.
+- **EG1:** four flights of 60 frames at grazing angles (6–56 m up, 3–15° down) through a column corner. Tiles stream
+  in 0–20 frames after they are first wanted, in random order (roots at once), and the least recently wanted are
+  evicted. Over a magenta clear, a hole is a magenta pixel that does not reach the top row through magenta ones.
+- **EG2:** a debug variant writes each pixel's position to an `rgba32float` target. At pixels within 40 m (the
+  unmorphed finest level, §6.4), `TerrainSurface.support` at the same (x, z) is compared.
+
+| Host | EG1: frames with holes | EG2: worst difference, 6,000 pixels | WebGPU errors |
+|---|---|---|---|
+| Node/Dawn, AMD iGPU | 0 of 240 (98 tiles a frame, 20,112 flagged edges, 541 uploads, 327 evictions) | 0.082 mm | 0 |
+| Node/Dawn, GTX 1650 | 0 of 240 | 0.27 mm | 0 |
+| Chrome 158, AMD iGPU | 0 of 240 | 0.082 mm | 0 |
+
+Its first EG2 run read 0.97 m: the harness had evicted a tile that view needed, so a coarser level drew there. The
+harness now marks a view's tiles before evicting; the library was not changed for it.
+
+**Seen failing:** mutants of `dist/terrain-draw.js`, under Node on the AMD iGPU:
+
+| Mutant | Result |
+|---|---|
+| the vertex stage ignores the edge rule's flags | EG1: holes in 216 of 240 frames |
+| the grid cut on the other diagonal | EG2: 7.7 cm |
+| every odd vertex fully morphed | EG2: 13 cm |
+| a corner on two flagged edges not collapsed both ways | not caught, and equivalent: a corner's indices are 0 or N, both even. The line (S12's) was dead and is removed |
+
+EH10 now holds that the draw entry bundles without a second copy of core: core's error name in it fails the check,
+seen with a mutant. The entry is 6,884 B min+gzip; its line comes with E3.5.
+
+**Tests:** `npm run test:terrain` 13 of 13; the terrain GPU suite 5 of 5 on each host.
