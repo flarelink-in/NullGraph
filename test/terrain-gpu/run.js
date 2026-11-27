@@ -337,6 +337,16 @@ check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.st
     const refusedAtlasCast = await refusal(() => shade.casters(atlas));
     const refusedAtlasReceive = await refusal(async () => (await TerrainDraw.create(engine, lit, { recipe: RIDGE, targetFormat: 'rgba8unorm', shadows: atlas })).destroy());
     other.destroy(); atlas.destroy();
+    // receiving with a material that never calls terrainShadow, and the positions variant: the receiver bindings must stay
+    // in the pipeline's auto layout, or createBindGroup fails ("binding index 3 not present in the bind group layout")
+    const quiet = async (pass, opts) => {
+        device.pushErrorScope('validation');
+        (await TerrainDraw.create(engine, pass, { recipe: RIDGE, shadows, ...opts })).destroy();
+        const e = await device.popErrorScope();
+        return e ? e.message.split('\n')[0] : '';
+    };
+    const ignoring = await quiet(lit, { targetFormat: 'rgba8unorm', material: { wgsl: 'fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f { return n * 0.5 + 0.5; }' } });
+    const positions = await quiet(posPass, { targetFormat: 'rgba32float', debug: 'position' });
     const where = await TerrainDraw.create(engine, posPass, { recipe: RIDGE, atlasTiles: 256, targetFormat: 'rgba32float', debug: 'position' });
 
     // the surface query's answer: the ground at (x, z) and whether a ray from it toward the sun leaves the terrain;
@@ -407,6 +417,8 @@ check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.st
     check('EG6: casters() adds one batch per cascade, once, even when calls overlap; destroy() removes them, also during the compile (lifecycle)',
         overlap === 'not refused' && during.every((c, k) => c === before[k] + 1) && after.every((c, k) => c === before[k]) && refusedCut === 'TerrainDraw: it was destroyed.' && band > 200 && bandLit === band,
         `overlapping calls: ${overlap === 'not refused' ? 'both resolved' : overlap}; ${before} → ${during} → ${after}; cut short: ${refusedCut}; ${bandLit} of ${band} lit after destroy`);
+    check('EG6: options.shadows works whatever the material: one that ignores terrainShadow, and the positions variant, make no WebGPU error',
+        ignoring === '' && positions === '', `a material ignoring it: ${ignoring || 'no error'}; positions: ${positions || 'no error'}`);
     check('EG6: another ShadowSystem, and one in the atlas path (casting or receiving), are refused by name',
         /already casts into another ShadowSystem/.test(refusedOther) && /^TerrainDraw\.casters: this ShadowSystem uses the shadow atlas/.test(refusedAtlasCast) && /^TerrainDraw: options\.shadows uses the shadow atlas/.test(refusedAtlasReceive),
         [refusedOther, refusedAtlasCast, refusedAtlasReceive].join(' | '));

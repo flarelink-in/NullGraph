@@ -2097,6 +2097,17 @@ The suite is 10 of 10 on Node/Dawn AMD iGPU and GTX 1650 and on Chrome 158 AMD, 
 | `destroy()` during the compile not seen | EG6 lifecycle |
 | an atlas system received without refusal | EG6 refusals, and the WebGPU binding error the refusal prevents |
 
+**Fixed after E3.3 (found while building E3.4, 2026-11-27).** With `options.shadows`, two draws failed
+`createBindGroup` with "binding index 3 not present in the bind group layout":
+- a material that never calls `terrainShadow`;
+- the positions variant.
+
+The pipeline's layout is derived from the shader ('auto'), and a binding no code reaches is left out of it, while the
+draw's bind group always carried the receiver's entries. `fs_main` now references `terrainShadow` in a branch that never
+runs, so the bindings stay in the layout at no cost, whatever the material does.
+- EG6 checks both draws in a validation error scope: 11 of 11 on the three hosts.
+- Without the reference, EG6 fails with Dawn's own message.
+
 **Tests:** `npm run test:terrain` 13 of 13.
 
 **Next:** E3.4, the ride's budget (EG4, EG5); E3.5, EH22 and the draw entry's size line.

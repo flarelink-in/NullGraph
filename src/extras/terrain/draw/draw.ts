@@ -142,7 +142,7 @@ ${receive ? SHADOW_STRUCTS_WGSL + buildShadowBindingsWGSL(1, 3) + SHADOW_SAMPLIN
 ${material}
 
 @fragment fn fs_main(i: Out) -> @location(0) vec4f {
-    ${mode === 'position' ? 'return vec4f(i.p, 1.0);' : 'return vec4f(terrainColor(i.p, normalize(i.n), i.w), 1.0);'}
+    ${receive ? '// the receiver bindings stay in the auto layout whatever the material does (a reference is enough; it never runs)\n    if (false) { _ = terrainShadow(i.p); }\n    ' : ''}${mode === 'position' ? 'return vec4f(i.p, 1.0);' : 'return vec4f(terrainColor(i.p, normalize(i.n), i.w), 1.0);'}
 }`}
 `;
 }
