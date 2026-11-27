@@ -11,7 +11,7 @@ and built** (§6.5, Results, "Q17 built").
 | **Parents** | [`work/plan.md`](./work/plan.md) §3 (Cycle E) and §5 items 15 and 18; Axion's NG-21 (`D:/orion-realms/axion-engine/docs/null-graph-requests.md`) |
 | **Companion** | [`terrain-pieces-design.md`](./terrain-pieces-design.md): (b)'s authored half |
 | **Phase** | E0, this design. Its phases E1–E4 are in §12; E5–E7 are the companion's |
-| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. Waiting on the user: EH2's SpiderMonkey and Bun runs (Results). E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. E3.3–E3.5 next. E4 not started |
+| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. **E1 and E2 closed** (2026-11-27): EH2 equal to the goldens in nine runs over four engine families. E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. E3.3–E3.5 next. E4 not started |
 
 **What this designs.** The ground half of (b), and the contracts both halves share. The ground:
 - is a heightfield made per cell from a seed, byte-identical in every JavaScript engine;
@@ -947,8 +947,8 @@ Each refusal names what is wrong and the way out, as every module here does.
 | Step | Builds | Exit | Size |
 |---|---|---|---|
 | **E0.1, the spikes** | S10–S13 in `test/spikes/terrain/` (the analysis's §8), scripts only | Each spike's numbers in Results; Q2–Q6 decided from them by the user | **Done 2026-11-27** in one day; Q2–Q6 decided the same day |
-| **E1, the ground on the CPU** | `null-graph/terrain`: §6.1–§6.6 | Schema gate closed; EH1–EH5, EH7–EH10 and EH23, each seen failing first; EH2 in four engines; a size line | S–M |
-| **E2, the terrain's answer** | `TerrainSurface` (§7) | EH6, EH11; S13's costs kept as a budget check | S. **Built 2026-11-27** (Results, "E2") |
+| **E1, the ground on the CPU** | `null-graph/terrain`: §6.1–§6.6 | Schema gate closed; EH1–EH5, EH7–EH10 and EH23, each seen failing first; EH2 in four engines; a size line | S–M. **Closed 2026-11-27** |
+| **E2, the terrain's answer** | `TerrainSurface` (§7) | EH6, EH11; S13's costs kept as a budget check | S. **Closed 2026-11-27** (Results, "E2") |
 | **E3, drawing** | `null-graph/terrain/draw` (§6.7) | EH21–EH22; EG1–EG6 on Node/Dawn AMD and NVIDIA and Chrome AMD, no WebGPU error; EG5 within D17 | M, in five phases (below) |
 | **E4, the guide and the release** | `docs/api/terrain.md` and its checked example (EH12); the release note; the agent kit; target 1.3.1 (Q8, decided) | `test:agent-kit`; every headless suite; the GPU matrix | S |
 | **E5–E7** | The companion's pieces, each when a line pulls it | The companion's exits | S–M each |
@@ -2005,3 +2005,25 @@ EH10 now holds that the draw entry bundles without a second copy of core: core's
 seen with a mutant. The entry is 6,884 B min+gzip; its line comes with E3.5.
 
 **Tests:** `npm run test:terrain` 13 of 13; the terrain GPU suite 5 of 5 on each host.
+
+### E1 and E2 closed: EH2 in every engine (2026-11-27, the same session)
+
+The user ran SpiderMonkey and Bun ("this is result and yes u can proceed"): `npm run test:terrain:engines -- --engines
+sm,sm-interp,bun,bun-nojit`. Their bundle (`59ea553aa9b85932`) is the one Claude's five V8 runs used, so all nine runs
+tested the same code: the 26 tiles, the f64 point heights, the column bounds and the 200 surface answers.
+
+| Run | Engine | Against the goldens | Warm repetition: tiles, f64 heights, surface |
+|---|---|---|---|
+| node | Node 24.12.0, V8 13.6 | equal | 154 ms, 98 ms, 25 ms |
+| node-jitless | the same, `--jitless` | equal | 4.1 s, 0.86 s, 0.85 s |
+| chrome | Chrome 158 | equal | 155 ms, 83 ms, 49 ms |
+| chrome-jitless | the same, `--js-flags=--jitless` | equal | 4.9 s, 1.0 s, 0.87 s |
+| edge | Edge 158 | equal | 149 ms, 92 ms, 44 ms |
+| sm | the SpiderMonkey shell of Firefox 161.0 | equal | 168 ms, 87 ms, 40 ms |
+| sm-interp | the same, `--no-blinterp --no-baseline --no-ion` | equal | 11.6 s, 2.5 s, 2.3 s |
+| bun | Bun 1.4.5 (JavaScriptCore, WebKit `d6375c72`) | equal | 199 ms, 92 ms, 43 ms |
+| bun-nojit | the same, `BUN_JSC_useJIT=0` | equal | 4.2 s, 1.1 s, 0.80 s |
+
+Evidence: `test/out/terrain-engines/e2/` and `test/out/terrain-engines/2026-11-27T13-38-18/`, git-ignored. With EH1–EH11 and
+EH23 already passing and the size lines approved, **E1 and E2 are closed.** Safari (JavaScriptCore with Apple's libm)
+and Firefox itself are still not run; S10's note stands.
