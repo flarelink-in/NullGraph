@@ -9,7 +9,7 @@
 // `getIncidentLight` can read the light record directly and decide whether that light casts.
 
 import { CAMERA_STRUCT_WGSL, INSTANCE_STRUCT_WGSL, CULL_CORE_WGSL } from '../visibility/visibilityShaders';
-import { MAX_CASCADES } from './shadowMath';
+import { MAX_CASCADES } from './limits';
 
 // ---------------------------------------------------------------------------
 // §4.2 — the receiver uniform + bindings

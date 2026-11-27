@@ -10,7 +10,7 @@
 // match becomes a slot lookup, and the view choice becomes type-dependent.
 
 import { CAMERA_STRUCT_WGSL, INSTANCE_STRUCT_WGSL } from '../visibility/visibilityShaders';
-import { MAX_CASCADES } from './shadowMath';
+import { MAX_CASCADES } from './limits';
 
 // ---------------------------------------------------------------------------
 // §4.1 / §4.2 — the receiver storage tables

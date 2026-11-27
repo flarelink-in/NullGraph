@@ -11,6 +11,7 @@
 //     silently moves the near plane, the same trap Camera.ts:62-66 documents for perspective.
 
 import { mat4, vec3 } from 'gl-matrix';
+import { MAX_CASCADES } from './limits';
 
 // ---------------------------------------------------------------------------
 // Scratch — module-scope temporaries so the per-frame fit allocates nothing
@@ -70,11 +71,9 @@ export function u32ViewOf(f32: Float32Array): Uint32Array {
 // Constants
 // ---------------------------------------------------------------------------
 
-/**
- * Maximum cascades. Sizes the `ShadowData` uniform's `array<ShadowCascade, MAX_CASCADES>`
- * (design doc §4.2) — a fixed-size uniform array, so this is a hard cap, not a hint.
- */
-export const MAX_CASCADES = 4;
+// Maximum cascades: in ./limits, a module with no load-time work, so that shader text does not bring this module's
+// scratch along. Re-exported here, as before.
+export { MAX_CASCADES };
 
 /** Floats per cascade camera buffer — the exact `Camera` layout (core/Camera.ts:35). */
 export const SHADOW_VIEW_FLOATS = 108;
