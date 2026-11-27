@@ -11,7 +11,7 @@ and built** (§6.5, Results, "Q17 built").
 | **Parents** | [`work/plan.md`](./work/plan.md) §3 (Cycle E) and §5 items 15 and 18; Axion's NG-21 (`D:/orion-realms/axion-engine/docs/null-graph-requests.md`) |
 | **Companion** | [`terrain-pieces-design.md`](./terrain-pieces-design.md): (b)'s authored half |
 | **Phase** | E0, this design. Its phases E1–E4 are in §12; E5–E7 are the companion's |
-| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. **E1 and E2 closed** (2026-11-27): EH2 equal to the goldens in nine runs over four engine families. E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. **E3.3 built**: shadows cast and received (EG6: silhouette agreement, no acne, lifecycle), the rebase (EG3), EG2 at columns 2^40 and −2^62. E3.4–E3.5 next. E4 not started |
+| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. **E1 and E2 closed** (2026-11-27): EH2 equal to the goldens in nine runs over four engine families. E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. **E3.3 built**: shadows cast and received (EG6: silhouette agreement, no acne, lifecycle), the rebase (EG3), EG2 at columns 2^40 and −2^62. **E3.4 built**: the ride's budget, in its own design ([`terrain-ride-design.md`](./terrain-ride-design.md)): one worker keeps every tile ready (EG4), and a frame fits D17 on both GPUs (EG5). E3.5 next. E4 not started |
 
 **What this designs.** The ground half of (b), and the contracts both halves share. The ground:
 - is a heightfield made per cell from a seed, byte-identical in every JavaScript engine;
@@ -861,7 +861,7 @@ The analysis's estimates (§3 there), against what E0.1 measured on 2026-11-27 (
 | A tile | Heights `(N + 3)²·4` = 17.9 KB; weights `(N + 1)²·4` = 16.9 KB; ≈ 35 KB | As estimated (S11) |
 | Resident in the render worker | ~100 tiles, ≈ 3.5 MB | 161–177 tiles needed, 5.4–6 MB; 8.5 MB with the LRU's headroom (S11) |
 | A tile's generation, including its halo | ~1–2 ms in V8, at 0.2–0.4 µs a sample | Noise alone 1.1 ms (0.25 µs a sample); 3.5 ms with the line's corridors; up to 15 ms for a level-0 tile (S11) |
-| Riding at 60 km/h | ~4–8 new finest tiles a second, ≈ 1–2% of one data worker | 3.3 finest and 7.5 in all a second; 2.7% of one worker, 23–28% in the worst second (S11) |
+| Riding at 60 km/h | ~4–8 new finest tiles a second, ≈ 1–2% of one data worker | 3.3 finest and 7.5 in all a second; 2.7% of one worker, 23–28% in the worst second (S11). With the library and a 1 s lookahead: 2.5–2.6%, 22–25% in the worst second, every tile ready at least 0.79 s early (EG4, E3.4) |
 | Selection per frame | Tens of quadtree nodes on the render worker's CPU | About 100 tiles drawn; 0.5 ms with balancing in the spike's code (S12) |
 | Drawing at 1080p | Not estimated | 2.1 ms on the AMD iGPU, 0.4–0.65 ms on the GTX 1650, for 87 tiles (S12) |
 | The query | Support, about 0.1 µs from a cached tile; the cache, ≈ 560 KB | Support 0.28–0.34 µs; the cache 256 tiles of heights, 4.6 MB (S13, Q4) |
@@ -966,7 +966,7 @@ Each refusal names what is wrong and the way out, as every module here does.
 | E3.1 | `selectTiles` and `terrainRanges` (§6.4: selection, balancing, the edge rule's flags), CPU only, in `null-graph/terrain/draw` | EH21. **Built 2026-11-27** (Results) |
 | E3.2 | `TerrainDraw`: the atlas, the shared grid mesh, the instances, the vertex stage (canonical positions, the edge rule, the morph, the normal), the material hook (Q7) | EG1 and EG2 on the three hosts, no WebGPU error. **Built 2026-11-27** (Results) |
 | E3.3 | Shadows (`casters`) and the rebase | EG6, EG3. **Built 2026-11-27** (Results) |
-| E3.4 | The ride's budget | EG4, EG5 within D17 |
+| E3.4 | The ride's budget | EG4, EG5 within D17. Its design: [`terrain-ride-design.md`](./terrain-ride-design.md) (R1 and R2 decided by the user: the loop in the test; the worst second ≤ 50%). **Built 2026-11-27** (Results) |
 | E3.5 | Two unrelated recipes through the same adapter; the draw entry's size line | EH22; EH10 |
 
 **The cut line.** Nekobin's stretched line (N1.5) needs E1–E3. Axion can adopt E1–E2 first, meshing tiles itself (the
@@ -2133,3 +2133,35 @@ tested the same code: the 26 tiles, the f64 point heights, the column bounds and
 Evidence: `test/out/terrain-engines/e2/` and `test/out/terrain-engines/2026-11-27T13-38-18/`, git-ignored. With EH1–EH11 and
 EH23 already passing and the size lines approved, **E1 and E2 are closed.** Safari (JavaScriptCore with Apple's libm)
 and Firefox itself are still not run; S10's note stands.
+
+### E3.4, the ride's budget (2026-11-27, the same session)
+
+Its design is [`terrain-ride-design.md`](./terrain-ride-design.md), written before any code at the user's word ("yes
+condense now.md and proceed with E3.4"). The user decided its two questions:
+- **R1:** the streaming loop stays in the test, and E4's guide shows it.
+- **R2:** first S11's numbers. Then, shown eight rides whose worst second measured 23–33%, the user chose a worst second
+  ≤ 50%. The mean's line, ≤ 4%, stands.
+
+**EG4** (Node/Dawn, one worker thread, S11's 6 km ride at 60 km/h, a 1 s velocity lookahead, the atlas at 256):
+- no tile late in 21,600 frames on either GPU, each at least 0.79 s early;
+- the worker 2.5–2.6% busy on average, and 22–25% in its worst second;
+- 360 frames drawn without a hole.
+
+**EG5** (Chrome, 1920 × 1080, the GPU passes at p99):
+- the terrain alone: 1.86 ms on the AMD iGPU, 2.04 ms on the GTX 1650;
+- with four shadow cascades: 8.69 ms (26% of D17's 33 ms) and 2.85 ms (17% of its 16.7 ms);
+- the main thread under 1 ms at p99.
+
+**Found:**
+- **The atlas is capped at 256 tiles on an engine-made device.** Such a device keeps WebGPU's default array layers,
+  since core raises only `PROGRESSION_LIMITS`. The ride needs 236–238 tiles with the lookahead.
+- **Chrome on this laptop uses the AMD iGPU** for any `powerPreference`; `--force_high_performance_gpu` gives the GTX
+  1650.
+- **The cascades are the shadows' cost on the iGPU:** 5.6 ms of the 7.8, since each draws the whole cover.
+- **Receiving shadows broke with a material that never calls `terrainShadow`.** Fixed in its own commit, `9e12dcb`
+  (E3.3's Results).
+
+**Seen failing:** seven mutants: four of the streaming loop, one of the library (`removeTile` not freeing its slot)
+and two of EG5's measure. The ride design's Results have each one.
+
+**Next:** E3.5: EH22, two unrelated recipes through the same adapter, and the draw entry's size line for the user.
