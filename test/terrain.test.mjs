@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { build } from 'esbuild';
 import * as T from '../dist/terrain.js';
-import { C, P31, P40, P62, P63, RECIPE, SEED, STAMPS, SRC, TILES, boundValues, f64Bytes, pointValues, tileBytes } from './fixtures/terrain-fixtures.mjs';
+import { C, P31, P40, P62, P63, RECIPE, SEED, STAMPS, SRC, TILES, boundValues, f64Bytes, pointValues, surfaceValues, tileBytes } from './fixtures/terrain-fixtures.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GOLDENS = join(here, 'fixtures', 'terrain-goldens.json');
@@ -24,12 +24,12 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const tileDigest = t => sha(tileBytes(t));
 
 // ---------------------------------------------------------------------------------------------------------------
-test('EH1: 26 tiles at every level, columns to ±2^63, their f64 point heights and column bounds, equal the committed goldens', () => {
+test('EH1: 26 tiles at every level, columns to ±2^63, their f64 point heights, column bounds and surface answers, equal the committed goldens', () => {
     const got = Object.fromEntries(TILES.map(k => [k.name, tileDigest(T.makeTile(RECIPE, SEED, SRC, k))]));
-    const points = sha(f64Bytes(pointValues(T))), bounds = sha(f64Bytes(boundValues(T)));
+    const points = sha(f64Bytes(pointValues(T))), bounds = sha(f64Bytes(boundValues(T))), surface = sha(f64Bytes(surfaceValues(T)));
     if (process.env.UPDATE_GOLDENS) {
         writeFileSync(GOLDENS, JSON.stringify({ format: T.TERRAIN_FORMAT, recipe: 'test/fixtures/terrain-fixtures.mjs RECIPE, SEED, STAMPS', tiles: got,
-            points, bounds }, null, 2) + '\n');
+            points, bounds, surface }, null, 2) + '\n');
     }
     assert.ok(existsSync(GOLDENS), 'no goldens: run with UPDATE_GOLDENS=1 once, read the diff, commit');
     const want = JSON.parse(readFileSync(GOLDENS, 'utf8'));
@@ -37,6 +37,7 @@ test('EH1: 26 tiles at every level, columns to ±2^63, their f64 point heights a
     for (const k of TILES) assert.equal(got[k.name], want.tiles[k.name], `tile ${k.name}`);
     assert.equal(points, want.points, 'the f64 point heights (pointValues)');
     assert.equal(bounds, want.bounds, 'the column bounds (boundValues)');
+    assert.equal(surface, want.surface, 'the surface query\'s answers (surfaceValues)');
 });
 
 // EH3 compares with the goldens, not with a first pass in this thread: a cache that leaks between tiles is stable once
@@ -373,15 +374,21 @@ test('EH9: the entry\'s source holds no forbidden name and imports nothing of th
     assert.deepEqual(found, []);
 });
 
-test('EH10: the entry bundles alone with no GPU code; an app that imports neither terrain entry carries none of it; the size line', async () => {
+test('EH10: the entry bundles alone with no GPU code; an app importing neither entry carries none of it; one importing generation carries no surface; the size lines', async () => {
     const bundle = async contents => (await build({ stdin: { contents, resolveDir: join(here, '..'), loader: 'js' }, bundle: true, minify: true, write: false, format: 'esm', logLevel: 'silent' })).outputFiles[0];
     const alone = await bundle(`export * from './dist/terrain.js';`);
     assert.ok(!/navigator\.gpu|GPUBufferUsage|createRenderPipeline|requestAdapter/.test(alone.text), 'GPU code in null-graph/terrain');
     const app = await bundle(`import { NullGraph } from './dist/index.js'; console.log(NullGraph);`);
     assert.ok(!/makeTile|columnBounds|0x5e1f5e1f|1578065439/.test(app.text), 'terrain code in an app that does not import it');
-    const gz = gzipSync(alone.contents).length;
-    console.log(`        EH10: null-graph/terrain ${alone.contents.length} B min, ${gz} B min+gzip`);
-    // the line, approved by the user on 2026-11-27 ("yes approve 8000 B size line"): 7,496 B measured with Q17's
-    // analytic slope and sampleGradient (6,497 B at E1's start), about 7% above
-    assert.ok(gz <= 8000, `null-graph/terrain is ${gz} B min+gzip, above its 8,000 B line`);
+    // the data worker's half: generation, bounds and the point functions, without the surface query (E2)
+    const generation = await bundle(`export { TERRAIN_FORMAT, makeTile, sampleHeight, sampleGradient, columnBounds, cellMayHoldGround, checkRecipe, checkStamp } from './dist/terrain.js';`);
+    assert.ok(!/maxNewTiles|prewarm|cachedTiles/.test(generation.text), 'TerrainSurface in a bundle that imports only generation');
+    const gz = gzipSync(alone.contents).length, gzGeneration = gzipSync(generation.contents).length;
+    console.log(`        EH10: null-graph/terrain ${alone.contents.length} B min, ${gz} B min+gzip; generation alone ${generation.contents.length} B min, ${gzGeneration} B min+gzip`);
+    // generation's line, approved by the user on 2026-11-27 ("yes approve 8000 B size line"): 7,496 B measured with
+    // Q17's analytic slope and sampleGradient (6,497 B at E1's start), about 7% above
+    assert.ok(gzGeneration <= 8000, `null-graph/terrain's generation is ${gzGeneration} B min+gzip, above its 8,000 B line`);
+    // the whole entry's line, with E2's TerrainSurface: 13,210 B measured, 14,200 B (about 7.5% above), approved by the
+    // user on 2026-11-27 ("ok yes u can commit and continue")
+    assert.ok(gz <= 14200, `null-graph/terrain is ${gz} B min+gzip, above its 14,200 B line`);
 });

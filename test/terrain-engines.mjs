@@ -7,7 +7,8 @@
 //
 // One classic script, bundled from dist/terrain.js and test/fixtures/terrain-fixtures.mjs, runs unchanged in each engine,
 // `reps` times over (a JIT may tier up between repetitions). Each repetition returns, per EH1 tile, the SHA-256 of its
-// bytes (f32 heights little-endian, then weights), and the SHA-256 of the f64 point heights and of the column bounds:
+// bytes (f32 heights little-endian, then weights), and the SHA-256 of the f64 point heights, of the column bounds and of
+// the surface query's answers (E2):
 // f32 storage would hide a 1-ulp difference that the f64 values show. Every engine's answers must equal the committed
 // goldens (test/fixtures/terrain-goldens.json, EH1's), so runs made apart (Claude's, the user's) compare without being
 // merged. Hashes are taken in the engine by test/fixtures/sha256.mjs, checked first against Node's crypto.
@@ -91,7 +92,7 @@ async function selfTests() {
 // ---------------------------------------------------------------------------------------------------------------
 const ENTRY = `
 import * as T from '../dist/terrain.js';
-import { RECIPE, SEED, SRC, TILES, boundValues, f64Bytes, pointValues, tileBytes } from './fixtures/terrain-fixtures.mjs';
+import { RECIPE, SEED, SRC, TILES, boundValues, f64Bytes, pointValues, surfaceValues, tileBytes } from './fixtures/terrain-fixtures.mjs';
 import { sha256 } from './fixtures/sha256.mjs';
 function engineName() {
     const g = globalThis;                        // process before navigator: Node 21+ has a navigator too
@@ -109,7 +110,8 @@ export function run(reps) {
         const t0 = Date.now(), tiles = {};
         for (const k of TILES) tiles[k.name] = sha256(tileBytes(T.makeTile(RECIPE, SEED, SRC, k)));
         const t1 = Date.now(), points = sha256(f64Bytes(pointValues(T))), bounds = sha256(f64Bytes(boundValues(T)));
-        out.push({ tiles, points, bounds, ms: { tiles: t1 - t0, points: Date.now() - t1 } });
+        const t2 = Date.now(), surface = sha256(f64Bytes(surfaceValues(T)));
+        out.push({ tiles, points, bounds, surface, ms: { tiles: t1 - t0, points: t2 - t1, surface: Date.now() - t2 } });
     }
     return { format: T.TERRAIN_FORMAT, engine: engineName(), reps: out };
 }
@@ -224,6 +226,7 @@ function judge(result) {
         if (differ.length) problems.push(`repetition ${r + 1}: ${differ.length} of ${TILES.length} tiles differ (${differ.slice(0, 4).join(', ')}${differ.length > 4 ? ', …' : ''})`);
         if (rep.points !== GOLDENS.points) problems.push(`repetition ${r + 1}: the f64 point heights differ`);
         if (rep.bounds !== GOLDENS.bounds) problems.push(`repetition ${r + 1}: the column bounds differ`);
+        if (rep.surface !== GOLDENS.surface) problems.push(`repetition ${r + 1}: the surface query's answers differ`);
     });
     return problems;
 }
@@ -251,14 +254,14 @@ for (const name of wanted) {
         engine: result?.engine, ms: r.ms, timings: result?.reps?.map(rep => rep.ms), problems };
     if (result) writeFileSync(join(OUT, `${name}.json`), JSON.stringify(result, null, 2));
     const warm = result?.reps?.at(-1)?.ms;
-    console.log(problems.length ? `DIFFERS: ${problems.join('; ')}` : `equal  (${result.engine}; ${(r.ms / 1000).toFixed(1)} s; warm: tiles ${warm.tiles} ms, points ${warm.points} ms)`);
+    console.log(problems.length ? `DIFFERS: ${problems.join('; ')}` : `equal  (${result.engine}; ${(r.ms / 1000).toFixed(1)} s; warm: tiles ${warm.tiles} ms, points ${warm.points} ms, surface ${warm.surface} ms)`);
 }
 
 const ran = Object.values(runs).filter(r => r.status === 'equal' || r.status === 'differs');
 const bad = Object.entries(runs).filter(([, r]) => r.status === 'differs' || (r.status === 'not found' && r.asked));
 writeFileSync(join(OUT, 'results.json'), JSON.stringify({ bundleSha: b.sha, reps: REPS, goldens: 'test/fixtures/terrain-goldens.json', runs }, null, 2));
 const rows = Object.entries(runs).map(([name, r]) => `| ${name} | ${r.engine ?? ''} | ${r.status}${r.problems?.length ? ': ' + r.problems.join('; ') : ''} | ${r.ms ? (r.ms / 1000).toFixed(1) + ' s' : ''} |`);
-writeFileSync(join(OUT, 'summary.md'), [`# EH2, null-graph/terrain in each engine`, '', `Bundle sha256 \`${b.sha}\`, ${REPS} repetitions an engine, against \`test/fixtures/terrain-goldens.json\` (26 tiles, the f64 point heights, the column bounds).`, '',
+writeFileSync(join(OUT, 'summary.md'), [`# EH2, null-graph/terrain in each engine`, '', `Bundle sha256 \`${b.sha}\`, ${REPS} repetitions an engine, against \`test/fixtures/terrain-goldens.json\` (26 tiles, the f64 point heights, the column bounds, the surface answers).`, '',
     '| Run | Engine | Against the goldens | Time |', '|---|---|---|---|', ...rows, ''].join('\n'));
 if (!ran.length) { console.log('EH2: no engine ran.'); process.exit(2); }
 console.log(bad.length ? `EH2: FAILED (${bad.map(([n]) => n).join(', ')}).` : `EH2: ${ran.length} of ${wanted.length} runs equal the goldens${ran.length < wanted.length ? '; the rest were not found' : ''}.`);

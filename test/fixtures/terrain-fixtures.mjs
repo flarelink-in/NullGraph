@@ -106,3 +106,27 @@ export function boundValues(T) {
     return out;
 }
 
+/**
+ * The surface query's answers (E2) at a fixed set of queries over a corner of column A, near its stamps: each one's hit,
+ * point, normal, distance, material and recovery, as f64 values (2,000). EH1 holds their golden; EH2 compares them in
+ * every engine, since a walker's place after many ticks is made of these answers.
+ */
+export function surfaceValues(T) {
+    const L = RECIPE.cellSize, S = new T.TerrainSurface(RECIPE, SEED, SRC, { cachedTiles: 32, maxNewTiles: Infinity }), out = T.surfaceHit(), v = [];
+    let seed = 0x5a5a;
+    const U = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const point = (X, Y, Z) => { const cy = Math.floor(Y / L); return { cell: { x: 0n, y: BigInt(cy), z: 0n }, x: X, y: Y - cy * L, z: Z }; };
+    const push = h => v.push(h.hit ? 1 : 0, h.x, h.y, h.z, h.nx, h.ny, h.nz, h.distance, h.material, h.recovery ? 1 : 0);
+    const ground = (X, Z) => S.support(point(X, 500, Z), 1000, 1000, out).y;      // cell y 0: absolute
+    for (let n = 0; n < 40; n++) {
+        const X = 3 + U() * 58, Z = 203 + U() * 58, h = ground(X, Z), r = [0.3, 1, 2][n % 3];
+        push(out);                                                                // the support above
+        S.ray(point(X, h + 2 + U() * 10, Z), 0.6, -0.8, 0, 16, out); push(out);
+        let dx = U() - 0.5, dz = U() - 0.5; const l = Math.sqrt(dx * dx + 1 + dz * dz); dx /= l; dz /= l;
+        S.ray(point(X, h + 1 + U() * 5, Z), dx, -1 / l, dz, 12, out); push(out);
+        S.contact(point(X, h + (U() * 2 - 0.5) * r, Z), r, out); push(out);
+        const a = point(X, h + r + U(), Z);
+        S.sweep(a, point(X + (U() - 0.5) * 4, h + r + U() - 1, Z + (U() - 0.5) * 4), Math.min(r, 1), out); push(out);
+    }
+    return v;
+}
