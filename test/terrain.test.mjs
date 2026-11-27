@@ -379,7 +379,7 @@ test('EH10: the entry bundles alone with no GPU code; an app importing neither e
     const alone = await bundle(`export * from './dist/terrain.js';`);
     assert.ok(!/navigator\.gpu|GPUBufferUsage|createRenderPipeline|requestAdapter/.test(alone.text), 'GPU code in null-graph/terrain');
     const app = await bundle(`import { NullGraph } from './dist/index.js'; console.log(NullGraph);`);
-    assert.ok(!/makeTile|columnBounds|0x5e1f5e1f|1578065439/.test(app.text), 'terrain code in an app that does not import it');
+    assert.ok(!/makeTile|columnBounds|0x5e1f5e1f|1578065439|selectTiles|terrainRanges/.test(app.text), 'terrain code (either entry) in an app that does not import it');
     // the data worker's half: generation, bounds and the point functions, without the surface query (E2)
     const generation = await bundle(`export { TERRAIN_FORMAT, makeTile, sampleHeight, sampleGradient, columnBounds, cellMayHoldGround, checkRecipe, checkStamp } from './dist/terrain.js';`);
     assert.ok(!/maxNewTiles|prewarm|cachedTiles/.test(generation.text), 'TerrainSurface in a bundle that imports only generation');

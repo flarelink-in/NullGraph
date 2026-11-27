@@ -32,6 +32,8 @@ async function build() {
                 'physics':'src/extras/physics/index.ts',
                 // docs/terrain-design.md E1: the ground on the CPU (no WebGPU; Node and any worker)
                 'terrain':'src/extras/terrain/index.ts',
+                // E3: drawing the ground (the GPU half; its selection runs on the CPU)
+                'terrain-draw':'src/extras/terrain/draw/index.ts',
                 'film':'src/extras/film/index.ts',
             },
 

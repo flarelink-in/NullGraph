@@ -11,7 +11,7 @@ and built** (§6.5, Results, "Q17 built").
 | **Parents** | [`work/plan.md`](./work/plan.md) §3 (Cycle E) and §5 items 15 and 18; Axion's NG-21 (`D:/orion-realms/axion-engine/docs/null-graph-requests.md`) |
 | **Companion** | [`terrain-pieces-design.md`](./terrain-pieces-design.md): (b)'s authored half |
 | **Phase** | E0, this design. Its phases E1–E4 are in §12; E5–E7 are the companion's |
-| **Status** | **Open** (Q7, Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. Waiting on the user: EH2's SpiderMonkey and Bun runs (Results). E3–E4 not started |
+| **Status** | **Open** (Q7, Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. Waiting on the user: EH2's SpiderMonkey and Bun runs (Results). E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built; E3.2 (the GPU draw) waits on Q7. E4 not started |
 
 **What this designs.** The ground half of (b), and the contracts both halves share. The ground:
 - is a heightfield made per cell from a seed, byte-identical in every JavaScript engine;
@@ -878,7 +878,7 @@ The analysis's estimates (§3 there), against what E0.1 measured on 2026-11-27 (
 | EH10 | Headless | Each entry bundled alone; an app importing neither; size lines | No GPU code in the CPU bundle; nothing of either in the app; sizes within their lines | Coupling the two entries; bloat in unrelated apps |
 | EH11 | Headless | Every query past its cap; the budget (`maxNewTiles`), the provider and `prewarm`; work counters at the caps; S13's costs, warm, with ten times their margin | Refused, naming the cap or budget, before any tile is made; counters within §7.2's bounds; costs within the budget | An unbounded query (I7); generation inside a tick that should find its tiles prewarmed |
 | EH12 | Headless | The guide's example: type-checked against `dist`'s declarations, bundled, run on a mock (as R29) | Passes | Guide drift (E4) |
-| EH21 | Headless | Selected forest with delayed roots/children, cross-column neighbours and random evictions | Complete ready-column cover, pinned fallbacks, level delta ≤ 1, identical transitioned edge segments | Residency-induced cracks missed by same-level sample tests |
+| EH21 | Headless (`test/terrain-draw.test.mjs`) | `selectTiles` over 300 frames: residency 1, 0.85 and 0.6 (roots 1, 0.9 and 0.75), drawn afresh each frame (evictions); cameras low and high, by column borders and corners, and 2^40 cells up | Each ready column covered exactly once and an unready one not at all; every tile and its ancestors resident; no edge joining levels more than one apart; a flag exactly where the neighbour is one level coarser; every shared edge the same polyline, bit for bit, through the vertex stage's function (S12's model, emulated f32); with everything resident, the pure distance cover | Residency-induced cracks missed by same-level sample tests; missing flags; a split before its children are resident |
 | EH22 | Headless and GPU | Corridor landscape and unrelated stepped plateau, unchanged adapter | Same API works; unused terrain absent from unrelated bundle | A configurable API concealing game policy |
 | EH23 | Headless | The material slope (Q17): `sampleGradient` at 2,000 points, near every fixture stamp and in far columns; every own vertex of three tiles from level 0 to the finest | Its height is `sampleHeight`'s, bit for bit; its gradient matches central differences (1e-5), or at a crease or lattice line a one-sided difference (1e-4) on one side, for at most 1% of points; each tile's weights equal §6.5's schema applied in the test, independently, to the tile's heights and that slope | A wrong term of the gradient; a tile's slope that is not the point function's; weights that leave the schema |
 | EG1 | Node/Dawn AMD and NVIDIA; Chrome AMD | A camera sweeping hills at grazing angles, tiles streamed in random order, over a magenta background | Zero magenta pixels | Cracks between levels or columns; holes while streaming (I4) |
@@ -945,9 +945,19 @@ Each refusal names what is wrong and the way out, as every module here does.
 | **E0.1, the spikes** | S10–S13 in `test/spikes/terrain/` (the analysis's §8), scripts only | Each spike's numbers in Results; Q2–Q6 decided from them by the user | **Done 2026-11-27** in one day; Q2–Q6 decided the same day |
 | **E1, the ground on the CPU** | `null-graph/terrain`: §6.1–§6.6 | Schema gate closed; EH1–EH5, EH7–EH10 and EH23, each seen failing first; EH2 in four engines; a size line | S–M |
 | **E2, the terrain's answer** | `TerrainSurface` (§7) | EH6, EH11; S13's costs kept as a budget check | S. **Built 2026-11-27** (Results, "E2") |
-| **E3, drawing** | `null-graph/terrain/draw` (§6.7) | EH21–EH22; EG1–EG6 on Node/Dawn AMD and NVIDIA and Chrome AMD, no WebGPU error; EG5 within D17 | M |
+| **E3, drawing** | `null-graph/terrain/draw` (§6.7) | EH21–EH22; EG1–EG6 on Node/Dawn AMD and NVIDIA and Chrome AMD, no WebGPU error; EG5 within D17 | M, in five phases (below) |
 | **E4, the guide and the release** | `docs/api/terrain.md` and its checked example (EH12); the release note; the agent kit; target 1.3.1 (Q8, decided) | `test:agent-kit`; every headless suite; the GPU matrix | S |
 | **E5–E7** | The companion's pieces, each when a line pulls it | The companion's exits | S–M each |
+
+**E3's phases** (2026-11-27):
+
+| Phase | Builds | Exit |
+|---|---|---|
+| E3.1 | `selectTiles` and `terrainRanges` (§6.4: selection, balancing, the edge rule's flags), CPU only, in `null-graph/terrain/draw` | EH21. **Built 2026-11-27** (Results) |
+| E3.2 | `TerrainDraw`: the atlas, the shared grid mesh, the instances, the vertex stage (canonical positions, the edge rule, the morph, the normal), the material hook (Q7) | EG1 and EG2 on the three hosts, no WebGPU error |
+| E3.3 | Shadows (`casters`) and the rebase | EG6, EG3 |
+| E3.4 | The ride's budget | EG4, EG5 within D17 |
+| E3.5 | Two unrelated recipes through the same adapter; the draw entry's size line | EH22; EH10 |
 
 **The cut line.** Nekobin's stretched line (N1.5) needs E1–E3. Axion can adopt E1–E2 first, meshing tiles itself (the
 fallback in §11), and swap to E3's drawing after.
@@ -1893,3 +1903,44 @@ Validation had cost support 1.55 µs, until the point check stopped allocating a
 - EH2 in SpiderMonkey and Bun: the user's run;
 - E1's and E2's close;
 - E3 (drawing) and E4 (the guide and the release).
+
+**Committed** at the user's word ("ok yes u can commit and continue", which also approved the 14,200 B line), one phase a
+commit, each validated alone in a temporary worktree: E0's docs `01b25c1`, E0.1's spikes `d0125cc`, E1 `dee77f3`, E2
+`0865203`.
+
+### E3.1, the selection (2026-11-27, the same session)
+
+**Built:** `src/extras/terrain/draw/select.ts`, in a new entry, `null-graph/terrain/draw` (`build.js`, `package.json`):
+`selectTiles(options, view, resident, bounds)` and `terrainRanges(K, finest = 64)`.
+- **The scheme:** §6.4's, ported from S12's model (`lib/lod.js`):
+  - a node splits when its box (with the column's height bounds) lies within the next level's range and its four
+    children are resident;
+  - an unready root draws nothing;
+  - balancing collapses whatever borders a drawn tile two or more levels finer, across tiles and columns;
+  - each tile flags the edges whose neighbour is drawn one level coarser.
+- **What changed from the model:** numeric keys in place of strings; collapse by walking a subtree, not by scanning
+  every tile; a canonical output order; the camera's vertical frame exact for any cell, as the surface's.
+- **Found while testing:** a root has no coarser neighbour, but "nothing covers that neighbour" (−1) equalled its
+  level − 1. So level-0 tiles beside a split or unready column were flagged. S12's model had the same slip, harmless
+  there because its vertex function ignores flags at level 0; the library now flags only a coarser neighbour that
+  exists. The test had expected the same wrong flag at the neighbourhood's edge, and was corrected with it.
+
+**EH21** (`test/terrain-draw.test.mjs`): 300 frames, 9,799 tiles drawn (32.7 a frame), 18,533 shared edges watertight
+through the vertex stage's function (6,404 of them coarse to fine). The reference is S12's vertex model in emulated f32
+(`test/fixtures/terrain-draw-ref.mjs`); E3.2's WGSL implements the same function, and EG1 checks it on the GPU.
+
+**Seen failing:** six mutants of `dist/terrain-draw.js`, each at the check aimed at it:
+
+| Mutant | Caught at |
+|---|---|
+| no balancing | a tile bordering one two levels coarser |
+| no edge flags | a flag (and, alone, the watertight check: 1,932 of 5,406 shared edges crack without flags, 0 with them) |
+| a split without all four children resident | a tile's ancestor not resident |
+| an unready root drawn | a column drawn before its root |
+| level-0 tiles flagged beside nothing coarser | a flag |
+| a split by the tile's own range | the cover with everything resident |
+
+**Tests:** `npm run test:terrain` 13 of 13 (EH21 joins the script). EH10's "an app that imports neither entry" now looks
+for the draw entry's code too.
+
+**Next:** E3.2, the GPU draw, waits on Q7 (the material hook).
