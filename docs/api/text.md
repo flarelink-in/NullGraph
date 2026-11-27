@@ -172,9 +172,12 @@ antialiasing. That is what `minPixels` is for.
   the text recedes: a halo thins once the em is small on screen and is gone where the text loses its
   antialiasing (with `fromCanvas`'s defaults a 0.05 em halo is whole while the em is 15 px or more,
   and none is drawn under 6 px).
-- **Glyph capacity:** re-setting a label reuses its glyph range if the text fits, else takes a new
-  range at the end. Give `maxGlyphs` headroom for labels whose text grows. When no room is left,
-  `setLabel` throws and the label keeps the text it had.
+- **Glyph capacity:** a label's text goes into a range of glyph records of its own. Text that fits
+  the range stays in place. Text that does not gives the range back and takes the first free range
+  that fits. When the free space is in pieces, the ranges are packed down and the moved records
+  uploaded once (1.3.2). So `maxGlyphs` bounds the sum of each label's longest text since it last
+  moved, not everything ever written. When no room is left, `setLabel` throws and the label keeps
+  the text it had.
 - One draw batch per system (it owns one cull). For a second view, use a second system.
 - **Draw order inside a system is undefined.** The cull compacts visible glyphs with atomics, so
   overlapping labels blend in whatever order its threads finished. For labels that must read over

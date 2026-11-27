@@ -67,6 +67,11 @@ export abstract class LabelStore {
 
     /** Per label: [glyphStart, glyphCount, glyphCapacity]. */
     private readonly ranges: Int32Array;
+    /** Ranges given back below glyphCount, as [start, end) pairs in address order, neighbours merged (NG-27). */
+    private readonly free: number[] = [];
+    /** Every label's capacity, summed; and the records setRawData adopted, which are never moved or reused. */
+    private held = 0;
+    private base = 0;
     private labelDirty: [number, number] = [Infinity, -1];
     private glyphDirty: [number, number] = [Infinity, -1];
     private paramsDirty = true;
@@ -171,8 +176,9 @@ export abstract class LabelStore {
         }
         this.labelsF32 = labels; this.labelsU32 = new Uint32Array(labels.buffer, labels.byteOffset, labels.length);
         this.glyphsF32 = glyphs; this.glyphsU32 = new Uint32Array(glyphs.buffer, glyphs.byteOffset, glyphs.length);
-        this.glyphCount = glyphCount;
+        this.glyphCount = this.base = glyphCount;
         this.ranges.fill(0);
+        this.free.length = this.held = 0;
         this.labelDirty = [0, labels.length / per - 1];
         this.glyphDirty = [0, glyphCount - 1];
         this.paramsDirty = true;
@@ -294,8 +300,9 @@ export abstract class LabelStore {
 
     /**
      * Lay `o.text` out into label `index`'s glyph range, after refusing a label that follows when
-     * the system has no follow buffer. Re-setting a label reuses its range when the new text fits,
-     * and otherwise takes a fresh range at the end (the old one is cleared).
+     * the system has no follow buffer. Text that fits the range stays in place. Text that does not
+     * gives the range back and takes the first free range that fits; when the free space is in
+     * pieces, the ranges are packed down first (NG-27, docs/text-glyph-ranges-design.md).
      */
     protected placeGlyphs(index: number, o: LayoutOptions & { text: string; follow?: number }): void {
         if (o.follow !== undefined && this.followStride === 0) {
@@ -303,25 +310,23 @@ export abstract class LabelStore {
         }
 
         // Measure into scratch first (no records written on failure), then place.
-        const r = index * 3;
-        const start = this.ranges[r], cap = this.ranges[r + 2];
-        const need = this.measure(o);
-        let at = start;
+        const r = index * 3, cap = this.ranges[r + 2], need = this.measure(o);
+        let at = this.ranges[r];
         if (need > cap) {
-            at = this.glyphCount;
-            if (at + need > this.maxGlyphs) {
-                throw new Error(`${this.sys}: label ${index} needs ${need} glyphs but only ${this.maxGlyphs - at} of ` +
+            const room = this.maxGlyphs - this.base - this.held + cap;     // its own range given back, the others' kept
+            if (need > room) {
+                throw new Error(`${this.sys}: label ${index} needs ${need} glyphs but only ${room} of ` +
                     `${this.maxGlyphs} remain — raise maxGlyphs.`);
             }
             // Only now is the old range given up: a label whose new text was refused keeps its old one.
-            this.clearGlyphs(start, cap);
-            this.ranges[r] = at;
+            this.release(at, cap);
+            this.ranges[r + 1] = this.ranges[r + 2] = 0;
+            at = this.ranges[r] = this.take(need);
             this.ranges[r + 2] = need;
-            this.glyphCount = at + need;
-            this.paramsDirty = true;
+            this.held += need;
         }
         const res = layoutText(this.atlas, o.text, index, o, this.glyphsU32, this.glyphsF32, at, at + Math.max(need, cap));
-        this.clearGlyphs(at + res.glyphs, Math.max(this.ranges[r + 1], 0) - res.glyphs);
+        this.clearGlyphs(at + res.glyphs, this.ranges[r + 1] - res.glyphs);
         this.ranges[r + 1] = res.glyphs;
         this.markGlyphs(at, Math.max(res.glyphs, this.ranges[r + 2]));
     }
@@ -345,6 +350,50 @@ export abstract class LabelStore {
         for (const ch of o.text) if (ch !== ' ' && ch !== '\n') n++;
         const scratch = new ArrayBuffer(Math.max(1, n) * GLYPH_BYTES);
         return layoutText(this.atlas, o.text, 0, o, new Uint32Array(scratch), new Float32Array(scratch), 0).glyphs;
+    }
+
+    /** Give a range back: its records cleared, merged with free neighbours, or into the end. */
+    private release(s: number, cap: number): void {
+        if (cap <= 0) return;
+        this.clearGlyphs(s, cap);
+        this.held -= cap;
+        const f = this.free;
+        let e = s + cap, k = 0;
+        while (k < f.length && f[k] < s) k += 2;
+        if (k && f[k - 1] === s) { k -= 2; s = f[k]; f.splice(k, 2); }
+        if (k < f.length && f[k] === e) { e = f[k + 1]; f.splice(k, 2); }
+        if (e === this.glyphCount) { this.glyphCount = s; this.paramsDirty = true; } else f.splice(k, 0, s, e);
+    }
+
+    /** `need` records: the first free range that fits below glyphCount, else the end, packed first if it must be. */
+    private take(need: number): number {
+        const f = this.free;
+        for (let k = 0; k < f.length; k += 2) {
+            if (f[k + 1] - f[k] >= need) {
+                const at = f[k];
+                if ((f[k] += need) === f[k + 1]) f.splice(k, 2);
+                return at;
+            }
+        }
+        if (this.glyphCount + need > this.maxGlyphs) {
+            // Pack: every range slides down over the free ones, in address order; the span is uploaded once.
+            const R = this.ranges, labels: number[] = [], top = this.glyphCount;
+            for (let i = 0; i < this.maxLabels; i++) if (R[i * 3 + 2]) labels.push(i);
+            labels.sort((a, b) => R[a * 3] - R[b * 3]);
+            let to = this.base;
+            for (const i of labels) {
+                const s = R[i * 3], c = R[i * 3 + 2];
+                if (s !== to) this.glyphsU32.copyWithin(to * GLYPH_STRIDE, s * GLYPH_STRIDE, (s + c) * GLYPH_STRIDE);
+                R[i * 3] = to;
+                to += c;
+            }
+            f.length = 0;
+            this.glyphCount = to;
+            this.clearGlyphs(to, top - to);
+            this.markGlyphs(this.base, top - this.base);
+        }
+        this.paramsDirty = true;
+        return (this.glyphCount += need) - need;
     }
 
     private clearGlyphs(start: number, count: number): void {

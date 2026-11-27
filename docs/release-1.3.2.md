@@ -1,4 +1,4 @@
-# null-graph 1.3.2: generated ground for cell-streamed worlds
+# null-graph 1.3.2: generated ground for cell-streamed worlds, and glyph ranges given back
 
 **2026-11-27. Status: built; checked headless and on the device (Node/Dawn on the AMD iGPU and the GTX 1650, headless
 Chrome on the AMD iGPU); committed one phase a commit at the user's word; not tagged, not published.**
@@ -46,6 +46,21 @@ generation without the query, or selection without the draw.
 Before, a bundle that took only shader text from the shadows (the terrain's receiver) carried `shadowMath`'s
 gl-matrix scratch vectors.
 
+### Text: glyph ranges given back (Axion's NG-27)
+
+Taken into 1.3.2 at the user's word ("ok could u pick this request … the gylf-space one also for the 1.3.2"). The
+design is [`text-glyph-ranges-design.md`](./text-glyph-ranges-design.md); the user chose ranges given back over
+`reserveLabel`.
+- **Before:** a label whose text outgrew its glyph range took a fresh range at the end, and the old one was never used
+  again. Text that changes over time ran a face out: Axion's 36 board rows used 1,024 glyphs in 9 s, needing at most
+  about 900 at once.
+- **Now:** the range is given back (neighbours merged), and the label takes the first free range that fits. When the
+  free space is in pieces, the ranges are packed down and the moved records uploaded once. `maxGlyphs` bounds the sum
+  of each label's longest text. A refusal names that room, and changes nothing.
+- **Both** `TextSystem` and `WorldTextSystem` gain it, with no API change. Axion's reservation workaround can go.
+- **Sizes:** `TextSystem` + `FontAtlas` 8,766 B and `WorldTextSystem` + `FontAtlas` 9,437 B min+gzip, about 345 B
+  more each. The user raised WT11's lines to 8,950 and 9,650 B.
+
 ### Core
 
 Unchanged: the production `dist/index.js` built for 1.3.2 equals 1.3.1's, byte for byte.
@@ -63,6 +78,7 @@ Unchanged: the production `dist/index.js` built for 1.3.2 equals 1.3.1's, byte f
 - **EH2, the goldens in other engines:** equal in nine runs on three engines: V8 (Node, Chrome, Edge), SpiderMonkey
   (its shell) and JavaScriptCore (Bun), each with and without its JIT. The user ran SpiderMonkey and Bun.
 - **The agent kit:** 4 of 4.
+- **`npm run test:text`:** all pass, the world-text tests (WT1–WT11 and NG-27's TG1–TG3) among them.
 
 **On the device:**
 - **The terrain GPU suite, 12 of 12** on Node/Dawn AMD and NVIDIA and in Chrome on AMD, with no WebGPU error:
@@ -76,7 +92,10 @@ Unchanged: the production `dist/index.js` built for 1.3.2 equals 1.3.1's, byte f
     average (EG4);
   - at 1080p in Chrome, the GPU's passes at p99 are 1.86 / 2.04 ms for the terrain alone and 8.69 / 2.85 ms with four
     shadow cascades (AMD / GTX 1650), within D17 (EG5).
-- **The GPU matrix:** every GPU suite passes with no WebGPU error: 20 of 20 under Node/Dawn on the AMD iGPU and on the GTX 1650 (482 checks each), and 16 of 16 in Chrome on the AMD iGPU (465 checks).
+- **The GPU matrix,** before NG-27: every GPU suite passes with no WebGPU error, 20 of 20 under Node/Dawn on the AMD
+  iGPU and on the GTX 1650 (482 checks each), and 16 of 16 in Chrome on the AMD iGPU (465 checks).
+- **After NG-27,** the text suites again on the three hosts: world text 33 of 33 (TG4 among them), screen text 9 of 9
+  (10 of 10 in Chrome), with no WebGPU error.
 
 **Seen failing:** every test was seen failing first. Mutants of `dist` were caught in every phase; the design's Results
 list each one.

@@ -238,6 +238,9 @@ Added 2026-11-12 by the same review.
   (`labelStore.ts:250`), both as the parent's did at `eff44ba`. So §1's "the frame path allocates
   nothing" holds for typed arrays and buffers, and is not shown for those small arrays. `setLabel`
   lays text out and allocates its scratch: not for every frame.
+- **Glyph ranges are given back** (1.3.2): a label that outgrows its range returns it, and the ranges
+  are packed when the free space is in pieces, so `maxGlyphs` bounds the sum of each label's longest
+  text. [`text-glyph-ranges-design.md`](./text-glyph-ranges-design.md), Axion's NG-27.
 - **A ceiling nothing checks.** The dispatch is one-dimensional, so a device's
   `maxComputeWorkgroupsPerDimension` (65,535 by default) allows 4,194,240 glyphs. `maxGlyphs` is
   not held to it (`labelStore.ts:91-96`); the engine leaves that to the caller (`types.ts:232-236`).

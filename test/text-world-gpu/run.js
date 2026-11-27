@@ -1202,4 +1202,77 @@ const c6 = Math.cos(6 * RAD), s6 = Math.sin(6 * RAD);
     text.destroy();
 }
 
+// ---------------------------------------------------------------------------
+// TG4 (NG-27) — glyph ranges given back: labels rewritten until they have moved and the records have been packed
+// draw what a fresh system, given the same final texts, draws (docs/text-glyph-ranges-design.md)
+// ---------------------------------------------------------------------------
+{
+    const rows = 8, M = 72, pose = i => ({ position: [-6, 3.5 - i, 0], size: 0.8 });
+    let seed = 7;
+    const U = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const t1 = makeTargets(), p1 = scenePass(t1, 'TG4 rewritten');
+    const churn = new WorldTextSystem(engine, atlas, { maxLabels: rows, maxGlyphs: M });
+    churn.createDrawBatch(p1, { targetFormat: 'rgba8unorm' });
+    const firsts = () => {
+        const f = new Array(rows).fill(-1);
+        for (let q = 0; q < churn.glyphCount; q++) if (churn.glyphsU32[q * 4 + 1] !== 0xFFFFFFFF && f[churn.glyphsU32[q * 4]] < 0) f[churn.glyphsU32[q * 4]] = q;
+        return f;
+    };
+    const final = new Array(rows).fill(null);
+    let moves = 0, packs = 0, refused = 0;
+    for (let k = 0; k < 600; k++) {
+        // lengths that grow through the run, to 12 glyphs: labels keep outgrowing their ranges
+        const i = Math.floor(U() * rows), n = 1 + Math.floor(U() * Math.min(12, 2 + k / 40));
+        let s = '';
+        for (let q = 0; q < n; q++) s += U() < 0.5 ? 'A' : 'B';
+        const before = firsts();
+        try { churn.setLabel(i, { text: s, ...pose(i) }); } catch { refused++; continue; }
+        final[i] = s;
+        const after = firsts();
+        if (before[i] >= 0 && after[i] !== before[i]) moves++;
+        if (after.some((v, l) => l !== i && before[l] >= 0 && v !== before[l])) packs++;
+        if (k % 37 === 0) frame(churn, p1);                   // frames between rewrites: uploads among the packs
+    }
+    frame(churn, p1);
+    const a = await readRGBA8(t1.color);
+    await saveImage('text-world-tg4-rewritten', a, W, H);
+    churn.destroy();
+
+    const t2 = makeTargets(), p2 = scenePass(t2, 'TG4 fresh');
+    const fresh = new WorldTextSystem(engine, atlas, { maxLabels: rows, maxGlyphs: M });
+    fresh.createDrawBatch(p2, { targetFormat: 'rgba8unorm' });
+    for (let i = 0; i < rows; i++) if (final[i] !== null) fresh.setLabel(i, { text: final[i], ...pose(i) });
+    frame(fresh, p2);
+    const b = await readRGBA8(t2.color);
+    fresh.destroy();
+
+    let differ = 0, worst = 0, inked = 0;
+    for (let q = 0; q < a.length; q += 4) {
+        const d = Math.max(Math.abs(a[q] - b[q]), Math.abs(a[q + 1] - b[q + 1]), Math.abs(a[q + 2] - b[q + 2]));
+        if (d > 1) differ++;
+        worst = Math.max(worst, d);
+        if (b[q] > 128) inked++;
+    }
+    check('TG4 (NG-27): labels rewritten until they moved and the records were packed draw what a fresh system draws',
+        moves >= 10 && packs >= 3 && inked > 500 && differ === 0,
+        `600 rewrites: ${moves} moves, ${packs} packs, ${refused} refused; ${inked} inked pixels; ${differ} pixels differ (most by ${worst})`);
+
+    // A pack whose moved records lie below every other change: the hole they fill was drawn and uploaded a frame
+    // before. Every record the pack moved must reach the device
+    const draw3 = async (steps) => {
+        const tt = makeTargets(), pp = scenePass(tt, 'TG4 pack');
+        const s = new WorldTextSystem(engine, atlas, { maxLabels: 3, maxGlyphs: 11 });
+        s.createDrawBatch(pp, { targetFormat: 'rgba8unorm' });
+        for (const step of steps) { for (const [i, text] of step) s.setLabel(i, { text, ...pose(i) }); frame(s, pp); }
+        const img = await readRGBA8(tt.color);
+        s.destroy();
+        return img;
+    };
+    const packed = await draw3([[[0, 'AB'], [1, 'ABAB'], [2, 'AB']], [[0, 'ABA']], [[0, 'ABAB']]]);
+    const plain = await draw3([[[0, 'ABAB'], [1, 'ABAB'], [2, 'AB']]]);
+    let off = 0;
+    for (let q = 0; q < packed.length; q += 4) if (Math.max(Math.abs(packed[q] - plain[q]), Math.abs(packed[q + 1] - plain[q + 1]), Math.abs(packed[q + 2] - plain[q + 2])) > 1) off++;
+    check('TG4 (NG-27): after a pack below every other change, the device draws every moved label', off === 0, `${off} pixels differ from three labels set once`);
+}
+
 await finish('All world text GPU tests passed.');

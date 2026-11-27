@@ -28,11 +28,12 @@ console.log = (...a) => { if (!/^NullGraph: (Using GPU|Adopted)/.test(String(a[0
 
 // WT11's lines, in bytes min+gzip.
 // TextSystem with FontAtlas measured 8,262 B before the shared store (master at eff44ba); the design
-// allows the store 2% of that. The world system's own line is PROPOSED, from its built size of
-// 9,047 B (the design's Results), and is a budget only once the user approves it, as B3.1's were.
-// Never raise one to pass a build.
-const TEXT_SYSTEM_BEFORE = 8262, TEXT_SYSTEM_CEILING = Math.floor(TEXT_SYSTEM_BEFORE * 1.02);
-const WORLD_TEXT_CEILING = 9300;
+// allowed the store 2% of that, 8,427 B. The world system's line was 9,300 B, from its built size of
+// 9,047 B. NG-27's glyph ranges given back (1.3.2, docs/text-glyph-ranges-design.md) cost both about
+// 345 B, 8,766 and 9,437 B measured. The user approved 8,950 and 9,650 B on 2026-11-27 ("8,950 /
+// 9,650 B (Recommended)"), about 2% above them. Never raise one to pass a build.
+const TEXT_SYSTEM_BEFORE = 8262, TEXT_SYSTEM_CEILING = 8950;
+const WORLD_TEXT_CEILING = 9650;
 
 let failures = 0;
 async function check(name, fn) {
@@ -211,16 +212,56 @@ await check('WT4: the shared store — re-setting a label reuses its range when 
 
     // A replacement that does not fit is refused before the old range is given up: the label keeps its
     // text. Until B3.2 the range was cleared first, in TextSystem too, and a refused setLabel emptied
-    // the label: both systems are held to it here, since both sit on the one store.
+    // the label: both systems are held to it here, since both sit on the one store. Since NG-27 (1.3.2)
+    // the room is G-I3's: the label's own range given back, the others' kept (docs/text-glyph-ranges-design.md).
     for (const System of [T.WorldTextSystem, T.TextSystem]) {
         const full = (await rig({ maxGlyphs: 8 }, System)).text;
         full.setLabel(0, { text: 'AB' });                   // range [0, 2)
         full.setLabel(1, { text: 'ABAB' });                 // range [2, 6): 2 records are left
         const kept = full.glyphsU32.slice();
-        throws(() => full.setLabel(0, { text: 'ABA' }), new RegExp(`^${System.name}: label 0 needs 3 glyphs but only 2 of 8 remain`), `${System.name}: a replacement that does not fit`);
+        throws(() => full.setLabel(0, { text: 'ABABA' }), new RegExp(`^${System.name}: label 0 needs 5 glyphs but only 4 of 8 remain`), `${System.name}: a replacement that does not fit`);
         assert(full.glyphsU32.every((v, i) => v === kept[i]) && full.glyphCount === 6, `${System.name}: a refused replacement cleared the label's old glyphs`);
         full.setLabel(0, { text: 'B' });                    // one that fits still reuses the range
         assert(full.glyphsU32[1] === full.atlas.glyphIndex(66) && full.glyphsU32[1 * 4 + 1] === T.GLYPH_NONE && full.glyphCount === 6, `${System.name}: the kept range was not reused`);
+        // 3 glyphs: refused before NG-27 (only the 2 records at the end counted); now label 1 packs down to [0, 4)
+        full.setLabel(0, { text: 'ABA' });
+        const A = full.atlas.glyphIndex(65), B = full.atlas.glyphIndex(66), ids = k => full.glyphsU32[k * 4 + 1], who = k => full.glyphsU32[k * 4];
+        assert(full.glyphCount === 7 && [0, 1, 2, 3].every(k => who(k) === 1) && [ids(0), ids(1), ids(2), ids(3)].join() === [A, B, A, B].join() &&
+            [4, 5, 6].every(k => who(k) === 0) && [ids(4), ids(5), ids(6)].join() === [A, B, A].join(),
+            `${System.name}: after packing, label 1 at [0, 4) and label 0 at [4, 7): glyphCount ${full.glyphCount}`);
+    }
+
+    // A label that outgrows its range takes the first freed block that fits below the high-water mark, its own
+    // old range merged with a free neighbour (NG-27): the mark does not move
+    for (const System of [T.WorldTextSystem, T.TextSystem]) {
+        const s = (await rig({}, System)).text, who = k => s.glyphsU32[k * 4];
+        s.setLabel(0, { text: 'ABAB' });                    // [0, 4)
+        s.setLabel(1, { text: 'AB' });                      // [4, 6)
+        s.setLabel(2, { text: 'A' });                       // [6, 7)
+        s.setLabel(1, { text: 'ABA' });                     // 3 > 2: [4, 6) freed, no hole fits, so [7, 10)
+        assert(s.glyphCount === 10 && [7, 8, 9].every(k => who(k) === 1), `${System.name}: label 1 at [7, 10), glyphCount ${s.glyphCount}`);
+        s.setLabel(0, { text: 'ABABAB' });                  // 6 > 4: [0, 4) and [4, 6) merge into [0, 6): first fit
+        assert(s.glyphCount === 10 && [0, 1, 2, 3, 4, 5].every(k => who(k) === 0 && s.glyphsU32[k * 4 + 1] !== T.GLYPH_NONE),
+            `${System.name}: label 0 did not take the merged block [0, 6): glyphCount ${s.glyphCount}`);
+
+        // merged from the left: a range given back next to a free block before it makes one block, where only the
+        // whole fits
+        const m = (await rig({}, System)).text, mw = k => m.glyphsU32[k * 4];
+        m.setLabel(0, { text: 'ABAB' });                    // [0, 4)
+        m.setLabel(1, { text: 'AB' });                      // [4, 6)
+        m.setLabel(2, { text: 'A' });                       // [6, 7)
+        m.setLabel(0, { text: 'ABABAB' });                  // [0, 4) freed; 6 fits nowhere below: [7, 13)
+        m.setLabel(1, { text: 'ABABA' });                   // [4, 6) freed, merged with [0, 4): 5 fits at 0
+        assert(m.glyphCount === 13 && [0, 1, 2, 3, 4].every(k => mw(k) === 1), `${System.name}: label 1 not in the block merged from the left: glyphCount ${m.glyphCount}`);
+
+        // the high-water mark comes down when the top range is given back
+        const h = (await rig({}, System)).text;
+        h.setLabel(0, { text: 'ABABAB' });                  // [0, 6)
+        h.setLabel(1, { text: 'A' });                       // [6, 7), the top
+        h.setLabel(0, { text: 'ABABABA' });                 // [0, 6) freed; 7 at the end: [7, 14)
+        h.setLabel(1, { text: 'ABAB' });                    // [6, 7) freed, merged into [0, 7): 4 at 0, [4, 7) left
+        h.setLabel(0, { text: 'ABABABAB' });                // [7, 14) freed, merged with [4, 7) into the end: the mark at 4, then 8 there
+        assert(h.glyphCount === 12, `${System.name}: glyphCount ${h.glyphCount}: the top range given back did not bring the mark down to 4 before label 0 took [4, 12)`);
     }
 
     // Text of the same length goes back into the same records: a counter that changes every frame
@@ -253,6 +294,106 @@ await check('WT4: the shared store — re-setting a label reuses its range when 
             `${System.name}: 2 raw labels in a view 8 bytes into its buffer were sent from byte ${l?.offset}, ${l?.size} bytes`);
         assert(g && g.at === 0 && g.from === glyphBytes && g.offset === 16 && g.size === 3 * 16,
             `${System.name}: 3 raw glyphs in a view 16 bytes into its buffer were sent from byte ${g?.offset}, ${g?.size} bytes`);
+    }
+});
+
+// NG-27 (docs/text-glyph-ranges-design.md): glyph ranges given back. Texts of A and B only, so a text's glyphs are
+// its length.
+const rand = seed => () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+const ab = (U, n) => { let s = ''; for (let k = 0; k < n; k++) s += U() < 0.5 ? 'A' : 'B'; return s; };
+
+await check('TG1 (NG-27): 36 labels rewritten 5,000 times with 5 to 25 glyphs fit in 900 records: no refusal, glyphCount never above 900', async () => {
+    for (const System of [T.WorldTextSystem, T.TextSystem]) {
+        const s = (await rig({ maxLabels: 36, maxGlyphs: 900 }, System)).text, U = rand(27);
+        let most = 0;
+        for (let k = 0; k < 5000; k++) {
+            const i = Math.floor(U() * 36), n = 5 + Math.floor(U() * 21);
+            try { s.setLabel(i, { text: ab(U, n) }); }
+            catch (e) { throw new Error(`${System.name}: rewrite ${k} (label ${i}, ${n} glyphs) refused: ${e.message}`); }
+            most = Math.max(most, s.glyphCount);
+        }
+        assert(most <= 900, `${System.name}: glyphCount reached ${most}`);
+    }
+});
+
+await check('TG2 (NG-27): 3,000 random rewrites of 16 labels in 240 records, against a model: ranges, records, glyphCount, refusals, packs', async () => {
+    for (const System of [T.WorldTextSystem, T.TextSystem]) {
+        // lengths that grow through the run (up to 40), so labels keep outgrowing their ranges and the store packs
+        const M = 240, s = (await rig({ maxLabels: 16, maxGlyphs: M }, System)).text, U = rand(2711);
+        let packs = 0, before = new Array(16).fill(-1);
+        const A = s.atlas.glyphIndex(65), B = s.atlas.glyphIndex(66);
+        const cap = new Array(16).fill(0), text = new Array(16).fill('');
+        let refused = 0;
+        for (let k = 0; k < 3000; k++) {
+            const i = Math.floor(U() * 16), n = 1 + Math.floor(U() * Math.min(40, 2 + k / 50)), t = ab(U, n);
+            const held = cap.reduce((a, b) => a + b, 0), fits = n <= cap[i] || held - cap[i] + n <= M;
+            let threw = '';
+            try { s.setLabel(i, { text: t }); } catch (e) { threw = e.message; }
+            if (fits !== !threw) throw new Error(`${System.name}: op ${k}: label ${i}, ${n} glyphs, held ${held}, its capacity ${cap[i]}: ${fits ? `refused: ${threw}` : 'accepted'}`);
+            if (threw) {
+                refused++;
+                const room = M - (held - cap[i]);
+                assert(threw.includes(`needs ${n} glyphs but only ${room} of ${M} remain`), `${System.name}: op ${k}: the message "${threw}", room ${room}`);
+            } else { text[i] = t; if (n > cap[i]) cap[i] = n; }
+            // the records the cull visits, [0, glyphCount): each label's glyphs contiguous and in its text's order, and
+            // every other record cleared. One stranded at or above glyphCount leaves its label short of its text
+            const H = s.glyphCount, first = new Array(16).fill(-1), seen = new Array(16).fill(0);
+            assert(H <= M, `${System.name}: op ${k}: glyphCount ${H} above ${M}`);
+            for (let q = 0; q < H; q++) {
+                const g = s.glyphsU32[q * 4 + 1];
+                if (g === T.GLYPH_NONE) continue;
+                const l = s.glyphsU32[q * 4];
+                if (first[l] < 0) first[l] = q;
+                if (q !== first[l] + seen[l]) throw new Error(`${System.name}: op ${k}: label ${l}'s glyphs are not contiguous (${q})`);
+                if (g !== (text[l][seen[l]] === 'A' ? A : B)) throw new Error(`${System.name}: op ${k}: label ${l}'s glyph ${seen[l]} is wrong`);
+                seen[l]++;
+            }
+            let top = 0;
+            for (let l = 0; l < 16; l++) {
+                if (seen[l] !== text[l].length) throw new Error(`${System.name}: op ${k}: label ${l} has ${seen[l]} glyphs, its text ${text[l].length}`);
+                if (first[l] >= 0) top = Math.max(top, first[l] + cap[l]);
+            }
+            assert(H === top, `${System.name}: op ${k}: glyphCount ${H}, the top of the ranges ${top}`);
+            // a pack moves labels other than the one set
+            if (first.some((q, l) => l !== i && before[l] >= 0 && q !== before[l])) packs++;
+            before = first;
+        }
+        assert(refused > 50 && refused < 2900 && packs >= 10, `${System.name}: ${refused} refusals, ${packs} packs: the model was not exercised`);
+    }
+});
+
+await check('TG3 (NG-27): a compaction moves each record exactly, and the next upload sends the moved span once', async () => {
+    for (const System of [T.WorldTextSystem, T.TextSystem]) {
+        const { text: s, state } = await rig({ maxGlyphs: 12 }, System);
+        s.setLabel(0, { text: 'ABAB' });                    // [0, 4)
+        s.setLabel(1, { text: 'BBBA' });                    // [4, 8)
+        s.setLabel(2, { text: 'AB' });                      // [8, 10)
+        s.upload();
+        const before = s.glyphsU32.slice(), writes = state.writes.length;
+        s.setLabel(0, { text: 'AABBAA' });                  // 6: [0, 4) freed, nothing fits, 6 + 6 = 12 fits: pack down
+        const moved = (from, to, n) => { for (let w = 0; w < n * 4; w++) if (s.glyphsU32[to * 4 + w] !== before[from * 4 + w]) return false; return true; };
+        assert(moved(4, 0, 4) && moved(8, 4, 2), `${System.name}: labels 1 and 2 were not moved word for word to [0, 4) and [4, 6)`);
+        const who = k => s.glyphsU32[k * 4];
+        assert(s.glyphCount === 12 && [6, 7, 8, 9, 10, 11].every(k => who(k) === 0), `${System.name}: label 0 at [6, 12): glyphCount ${s.glyphCount}`);
+        s.upload();
+        const glyphWrites = state.writes.slice(writes).filter(w => w.b === s.glyphBuffer);
+        assert(glyphWrites.length === 1 && glyphWrites[0].o === 0 && glyphWrites[0].size === 12 * 16,
+            `${System.name}: the moved span went in ${glyphWrites.length} writes (${glyphWrites.map(w => `${w.o}+${w.size}`).join(', ')})`);
+
+        // A pack whose moved records lie below every other mark: the hole they fill was uploaded a frame before
+        const { text: u, state: us } = await rig({ maxGlyphs: 11 }, System);
+        u.setLabel(0, { text: 'AB' });                      // [0, 2)
+        u.setLabel(1, { text: 'ABAB' });                    // [2, 6)
+        u.setLabel(2, { text: 'AB' });                      // [6, 8)
+        u.upload();
+        u.setLabel(0, { text: 'ABA' });                     // [0, 2) freed; 3 at the end: [8, 11)
+        u.upload();
+        const from = us.writes.length;
+        u.setLabel(0, { text: 'ABAB' });                    // the top given back; 4 fits only packed: 1 to [0, 4), 2 to [4, 6), 0 to [6, 10)
+        u.upload();
+        const sent = us.writes.slice(from).filter(w => w.b === u.glyphBuffer);
+        const covered = q => sent.some(w => w.o <= q * 16 && q * 16 + 16 <= w.o + w.size);
+        assert([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].every(covered), `${System.name}: a pack's moved records were not all uploaded (${sent.map(w => `${w.o / 16}+${w.size / 16}`).join(', ')})`);
     }
 });
 
@@ -525,9 +666,9 @@ await check('WT11: size and tree-shaking — what the shared store cost TextSyst
         assert(!world.text.includes(mark), `a bundle of WorldTextSystem alone carries '${mark}'`);
     }
 
-    console.log(`        text: TextSystem + FontAtlas ${screen.min} B min, ${screen.gz} B min+gzip (${TEXT_SYSTEM_BEFORE} B before the shared store; line ${TEXT_SYSTEM_CEILING} B, 2% over it)`);
+    console.log(`        text: TextSystem + FontAtlas ${screen.min} B min, ${screen.gz} B min+gzip (${TEXT_SYSTEM_BEFORE} B before the shared store; line ${TEXT_SYSTEM_CEILING} B, with NG-27)`);
     console.log(`        text: WorldTextSystem + FontAtlas ${world.min} B min, ${world.gz} B min+gzip (line ${WORLD_TEXT_CEILING} B); alone ${alone.gz} B; both systems + FontAtlas ${both.gz} B min+gzip`);
-    assert(screen.gz <= TEXT_SYSTEM_CEILING, `TextSystem + FontAtlas is ${screen.gz} B min+gzip, over ${TEXT_SYSTEM_CEILING} B: the shared store may cost it 2% of ${TEXT_SYSTEM_BEFORE} B`);
+    assert(screen.gz <= TEXT_SYSTEM_CEILING, `TextSystem + FontAtlas is ${screen.gz} B min+gzip, over its line of ${TEXT_SYSTEM_CEILING} B`);
     assert(world.gz <= WORLD_TEXT_CEILING, `WorldTextSystem + FontAtlas is ${world.gz} B min+gzip, over its line of ${WORLD_TEXT_CEILING} B`);
     assert(both.gz < screen.gz + world.gz - 4000, `the two systems together (${both.gz} B) should share the store, the layout and the atlas`);
 });
