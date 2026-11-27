@@ -11,7 +11,7 @@ and built** (§6.5, Results, "Q17 built").
 | **Parents** | [`work/plan.md`](./work/plan.md) §3 (Cycle E) and §5 items 15 and 18; Axion's NG-21 (`D:/orion-realms/axion-engine/docs/null-graph-requests.md`) |
 | **Companion** | [`terrain-pieces-design.md`](./terrain-pieces-design.md): (b)'s authored half |
 | **Phase** | E0, this design. Its phases E1–E4 are in §12; E5–E7 are the companion's |
-| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. **E1 and E2 closed** (2026-11-27): EH2 equal to the goldens in nine runs over four engine families. E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. **E3.3 built**: shadows cast and received (EG6: silhouette agreement, no acne, lifecycle), the rebase (EG3), EG2 at columns 2^40 and −2^62. **E3.4 built**: the ride's budget, in its own design ([`terrain-ride-design.md`](./terrain-ride-design.md)): one worker keeps every tile ready (EG4), and a frame fits D17 on both GPUs (EG5). **E3.5 built, E3 closed** (2026-11-27): two unrelated fixtures through one adapter (EH22), the draw entry's size line (9,400 B, approved). E4 next. E4 not started |
+| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. **E1 and E2 closed** (2026-11-27): EH2 equal to the goldens in nine runs on three engines (V8, SpiderMonkey, JavaScriptCore), with and without their JITs. E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. **E3.3 built**: shadows cast and received (EG6: silhouette agreement, no acne, lifecycle), the rebase (EG3), EG2 at columns 2^40 and −2^62. **E3.4 built**: the ride's budget, in its own design ([`terrain-ride-design.md`](./terrain-ride-design.md)): one worker keeps every tile ready (EG4), and a frame fits D17 on both GPUs (EG5). **E3.5 built, E3 closed** (2026-11-27): two unrelated fixtures through one adapter (EH22), the draw entry's size line (9,400 B, approved). **E4 built** (2026-11-27): the guide `docs/api/terrain.md` with its checked example (EH12), the agent kit, the release note: **1.3.2**, the user's version since npm already holds 1.3.1 (Q8). The ground (E1–E4) is done; tagging and publishing are the user's. E4 not started |
 
 **What this designs.** The ground half of (b), and the contracts both halves share. The ground:
 - is a heightfield made per cell from a seed, byte-identical in every JavaScript engine;
@@ -956,7 +956,7 @@ Each refusal names what is wrong and the way out, as every module here does.
 | **E1, the ground on the CPU** | `null-graph/terrain`: §6.1–§6.6 | Schema gate closed; EH1–EH5, EH7–EH10 and EH23, each seen failing first; EH2 in four engines; a size line | S–M. **Closed 2026-11-27** |
 | **E2, the terrain's answer** | `TerrainSurface` (§7) | EH6, EH11; S13's costs kept as a budget check | S. **Closed 2026-11-27** (Results, "E2") |
 | **E3, drawing** | `null-graph/terrain/draw` (§6.7) | EH21–EH22; EG1–EG6 on Node/Dawn AMD and NVIDIA and Chrome AMD, no WebGPU error; EG5 within D17 | M, in five phases (below). **Closed 2026-11-27** |
-| **E4, the guide and the release** | `docs/api/terrain.md` and its checked example (EH12); the release note; the agent kit; target 1.3.1 (Q8, decided) | `test:agent-kit`; every headless suite; the GPU matrix | S |
+| **E4, the guide and the release** | `docs/api/terrain.md` and its checked example (EH12); the release note; the agent kit; target 1.3.1 (Q8, decided) | `test:agent-kit`; every headless suite; the GPU matrix | S. **Built 2026-11-27, as 1.3.2** (Results; Q8) |
 | **E5–E7** | The companion's pieces, each when a line pulls it | The companion's exits | S–M each |
 
 **E3's phases** (2026-11-27):
@@ -1041,6 +1041,9 @@ recommendations and continue".
    chosen over built-in triplanar textures and over default colours alone.
 8. **Q8, the version.** **Decided by the user, 2026-11-27: target 1.3.1**, rather than the proposed 1.4.0.
    Keep the current package version; this records the delivery target, not completed implementation or publication.
+   **Superseded the same day, in E4:** npm received 1.3.1 on 2026-11-26 (Axion's lock file resolves it from the registry)
+   without the terrain, and a version cannot be republished. Asked, the user chose 1.3.2 ("1.3.2 (Recommended)"), over
+   1.4.0 and over no bump yet.
 9. **Q9, the far field.** Not built, unless S16 shows the stretched line's views need ground past the neighbourhood.
    *Recommended.* **Open.**
 10. **Q10, the query's type.** Axion owns it; `TerrainSurface` matches it by shape and imports nothing of Axion's.
@@ -2233,3 +2236,45 @@ three hosts, and `npm run test:terrain` 16 of 16.
 **E3 is closed:** EH21–EH22, EG1–EG6 on the three hosts with no WebGPU error, EG4, and EG5 within D17.
 
 **Next:** E4: the guide (`docs/api/terrain.md`, with E3.4's streaming loop) and EH12, the release note, the agent kit.
+
+### E4, the guide and the release: 1.3.2 (2026-11-27, the same session)
+
+At the user's word ("ok yes proceed with E4").
+
+**The version.** E4's row targeted 1.3.1 (Q8). Axion's lock file showed npm had received 1.3.1 on 2026-11-26 without
+the terrain. Asked, the user chose 1.3.2 (Q8, superseded).
+
+**Built:**
+- **[`api/terrain.md`](./api/terrain.md),** the guide. Its one checked example, `groundInScene`, streams the tiles a
+  moving camera wants now and up to 1 s ahead, evicts the least recently wanted, draws the frame, and finds the ground
+  under a walker. The guide also covers:
+  - positions, cells and the floating origin;
+  - the recipe and stamps, with every bound `checkRecipe` holds;
+  - generation, the query (its caps and budgets) and drawing (every option, the material, shadows);
+  - streaming (E3.4's loop and numbers), costs, refusals and limits.
+- **EH12** (`test/terrain-guide.test.mjs`, now in `npm run test:terrain`), R29's way:
+  - the block taken from the guide, type-checked strictly against `dist`'s declarations as an app imports them, and
+    bundled;
+  - then run with real generation and queries and the draw on a mock device: 193 tiles streamed over 120 frames, at
+    least 126 drawn a frame, one pipeline compiled asynchronously, the road under a walker at 20.0000 m.
+- **Seen failing,** three ways:
+  - the guide drifting (an option the library lacks: TS2353);
+  - the API drifting (dist's declarations renaming `atlasTiles`: TS2353);
+  - the example not drawing ("a frame drew nothing").
+- **The release:**
+  - `package.json` 1.3.2;
+  - the agent kit (both `llms.txt` files, the guide, validation, `test:agent-kit`), which names 1.3.2 and routes
+    to the terrain guide;
+  - the README's module table, with both entries;
+  - [`release-1.3.2.md`](./release-1.3.2.md).
+
+  `test:agent-kit` was seen failing on the bump first, then passed 4 of 4.
+
+**Checked:**
+- **Headless:** the seventeen suites exit 0, `test:terrain` 17 of 17 among them.
+- **Core:** the production build of `dist/index.js` equals 1.3.1's committed one, byte for byte. Core is unchanged.
+- **The GPU matrix:** every GPU suite passes with no WebGPU error: 20 of 20 under Node/Dawn on the AMD iGPU and on the GTX 1650 (482 checks each), and 16 of 16 in Chrome on the AMD iGPU (465 checks).
+
+**The ground is done:** E0–E4. The pieces (E5–E7: holes, interiors, placed pieces, floating islands) wait in
+[`terrain-pieces-design.md`](./terrain-pieces-design.md) until a Nekobin line pulls one. Q9 (the far field) and Q10
+(the query's type, Axion's) stay open. Tagging `v1.3.2` and publishing are the user's.
