@@ -9,6 +9,7 @@ each run's raw output stays in its own `out/` folder (git-ignored).
 | S11 | What does the ground cost a worker, and how does it look? | `node test/spikes/terrain/s11/run.mjs` | Q3 (tile geometry), Q6 (noise) |
 | S12 | Is the drawn surface free of holes across levels, columns and streaming, and what does it cost? | `node test/spikes/terrain/s12/model.mjs`, then `node test/spikes/terrain/s12/run.mjs` | Q2 (level of detail) |
 | S13 | Does the surface query agree with brute force, and what does it cost a tick? | `node test/spikes/terrain/s13/run.mjs` | Q4 (where queries get tiles) |
+| E1 | What does format 1's slope (the finest spacing at every level) cost coarse tiles, and what would an analytic gradient cost? On the library itself, with `e1/analytic.js` as the prototype | `node test/spikes/terrain/e1/slope-cost.mjs` (after `npm run build:lib`) | Q17 (the material slope) |
 
 `lib/` is a spike-grade evaluator, not the library (E1 writes `null-graph/terrain`):
 

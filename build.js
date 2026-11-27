@@ -30,6 +30,8 @@ async function build() {
                 'agents':'src/extras/agents/index.ts',
                 'inference':'src/extras/inference/index.ts',
                 'physics':'src/extras/physics/index.ts',
+                // docs/terrain-design.md E1: the ground on the CPU (no WebGPU; Node and any worker)
+                'terrain':'src/extras/terrain/index.ts',
                 'film':'src/extras/film/index.ts',
             },
 
@@ -46,7 +48,7 @@ async function build() {
             external: ['gl-matrix', 'mediabunny', 'null-graph'],
         });
 
-        console.log(` NullGraph (Core + Geometry + Loaders + Materials + Profiler + Debug-UI + Cameras + Lights + Post + Visibility + Shadows + Environment + Picking + Text + Agents + Inference + Physics + Film): ${isProd ? 'Production' : 'Development'} build complete.`);
+        console.log(` NullGraph (Core + Geometry + Loaders + Materials + Profiler + Debug-UI + Cameras + Lights + Post + Visibility + Shadows + Environment + Picking + Text + Agents + Inference + Physics + Terrain + Film): ${isProd ? 'Production' : 'Development'} build complete.`);
     } catch (error) {
         console.error(' Build failed:', error);
         process.exit(1);
