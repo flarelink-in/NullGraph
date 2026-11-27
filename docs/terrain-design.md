@@ -11,7 +11,7 @@ and built** (§6.5, Results, "Q17 built").
 | **Parents** | [`work/plan.md`](./work/plan.md) §3 (Cycle E) and §5 items 15 and 18; Axion's NG-21 (`D:/orion-realms/axion-engine/docs/null-graph-requests.md`) |
 | **Companion** | [`terrain-pieces-design.md`](./terrain-pieces-design.md): (b)'s authored half |
 | **Phase** | E0, this design. Its phases E1–E4 are in §12; E5–E7 are the companion's |
-| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. **E1 and E2 closed** (2026-11-27): EH2 equal to the goldens in nine runs over four engine families. E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. E3.3–E3.5 next. E4 not started |
+| **Status** | **Open** (Q9–Q10). Decided: Q1, separate CPU/GPU entries; Q8, target 1.3.1; **Q2–Q6, from E0.1's spikes (2026-11-27)**; **Q17, the analytic slope (2026-11-27)**; **Q7, the material hook (2026-11-27)**. **E1 and E2 built:** `null-graph/terrain` with Q17's slope and `TerrainSurface`; 12 of 12 headless tests and EH2 in five V8 runs pass; generation's size line, 8,000 B, approved by the user (2026-11-27). The whole entry's line with the surface, 14,200 B (13,210 B measured), approved by the user the same day. **E1 and E2 closed** (2026-11-27): EH2 equal to the goldens in nine runs over four engine families. E0–E2 committed (`01b25c1`, `d0125cc`, `dee77f3`, `0865203`). **E3 started:** E3.1, the selection, built and committed (`2aee4a0`); **E3.2, `TerrainDraw`, built**: EG1 and EG2 pass on the three hosts. **E3.3 built**: shadows cast and received (EG6: silhouette agreement, no acne, lifecycle), the rebase (EG3), EG2 at columns 2^40 and −2^62. E3.4–E3.5 next. E4 not started |
 
 **What this designs.** The ground half of (b), and the contracts both halves share. The ground:
 - is a heightfield made per cell from a seed, byte-identical in every JavaScript engine;
@@ -415,7 +415,7 @@ export declare class TerrainDraw {
     setTile(tile: Tile): void;                      // copies heights and weights into an atlas layer
     removeTile(key: TileKey): void;
     view(cameraCell: { x: bigint; y: bigint; z: bigint }, cameraLocal: readonly [number, number, number]): void;  // per frame
-    casters(shadows: ShadowSystem, depthBias?: number, slopeScale?: number): void;  // a depth-only batch per cascade
+    casters(shadows: ShadowSystem, depthBias?: number, slopeScale?: number): Promise<void>;  // a depth-only batch per cascade (E3.3: async; defaults 8, 3); options.shadows receives
     readonly stats: { drawnTiles: number; residentTiles: number; morphingTiles: number };
     destroy(): void;
 }
@@ -720,7 +720,10 @@ The model and the renderer are `test/spikes/terrain/lib/lod.js` and `s12/gpu.js`
 - **Shadows.** `casters()` registers batches once per cascade pass from `getCascade(k)`, with `cameraBuffer` set to
   the cascade's camera. Registration is idempotent; `destroy()` removes owned batches/resources. Selection, edge
   masks and morph distances still use the main camera, not the light camera. Include resident off-screen casters
-  in the shadow footprint. EG6 checks silhouette agreement and lifecycle as well as ridge shadows.
+  in the shadow footprint. EG6 checks silhouette agreement and lifecycle as well as ridge shadows. **As built (E3.3):**
+  `casters()` is async (the pipeline compiles once) and idempotent while it compiles; `destroy()` during the compile adds
+  no batch. `options.shadows` receives (`fn terrainShadow(p)`). Both take Phase 1's cascades only: a system in the
+  atlas path (`atlasSize`) is refused by name.
 
 ---
 
@@ -887,10 +890,10 @@ The analysis's estimates (§3 there), against what E0.1 measured on 2026-11-27 (
 | EH23 | Headless | The material slope (Q17): `sampleGradient` at 2,000 points, near every fixture stamp and in far columns; every own vertex of three tiles from level 0 to the finest | Its height is `sampleHeight`'s, bit for bit; its gradient matches central differences (1e-5), or at a crease or lattice line a one-sided difference (1e-4) on one side, for at most 1% of points; each tile's weights equal §6.5's schema applied in the test, independently, to the tile's heights and that slope | A wrong term of the gradient; a tile's slope that is not the point function's; weights that leave the schema |
 | EG1 | Node/Dawn AMD and NVIDIA; Chrome AMD | A camera sweeping hills at grazing angles, tiles streamed in random order, over a magenta background | Zero magenta pixels | Cracks between levels or columns; holes while streaming (I4) |
 | EG2 | The same | A debug variant writes each pixel's interpolated world `x`, `y`, `z` to an `rgba32float` target. At 1,000 finest-level pixels, support at that `(x, z)` is compared with `y`. Depth is not used: at 50 m its precision is about 1.5 mm | Within 1 mm | Two surfaces (I5); a GPU diagonal differing from §6.3's |
-| EG3 | The same | Equivalent world pose represented in adjacent origin frames, fixed tile selection/morph, temporal effects disabled | Relative positions within 1 mm in the default extent; silhouettes within 1 pixel with no exposed seam; record max linear-colour error separately, no cross-GPU byte promise | Rebase jumps and large-coordinate cancellation (I8) |
+| EG3 | The same | As built (E3.3): one pose on an x, z, corner and vertical cell border, drawn from the cell on either side (2^-20 m short of the border below it: the border itself as an f32); the same tiles resident; ranges of 61.3 m doubling, so that no tile distance ties with a range; the vertical crossing over ground lifted to 1,004 m | The same tiles and edges drawn; each pixel's ground within 1 mm of the other frame's surface along its normal, plus 1/256 of the pixel's footprint (the raster's sub-pixel snapping); each pixel column's horizon within 1 pixel; no seam; the colour change recorded. Cancellation: EG2 at columns 2^40 and −2^62 within 1 mm | Rebase jumps and large-coordinate cancellation (I8) |
 | EG4 | Node/Dawn, a worker | A 6 km ride at 60 km/h, generation in one worker, a camera on the line | Every tile ready before it is selected; the worker's busy share within S11's margin | Generation that cannot keep up (C13's question) |
 | EG5 | Chrome, both GPUs, 1080p | The ride's frame times with the default ranges | Within D17 (16.7 ms GTX 1650, 33 ms AMD iGPU) | Drawing too costly |
-| EG6 | The same | Terrain casting into the cascades: a lit slope and a ridge's shadow | No acne band on the slope (a pixel check); the ridge's shadow present | Missing or self-acne casters |
+| EG6 | The same | As built (E3.3): flat ground and a 25 m ridge under a sun 31° up, four views; a system with no receiver bias and no normal offset, so the casters' own bias is the only guard; the shadow term drawn as white or black, pixels placed by a position pass | Silhouette agreement: on ground facing the sun, every pixel lit or shadowed as the surface query's ray toward the sun says, beyond 0.5 m of the shadow's edge. No acne: the sun-facing flank and the ground east at least 99% lit. Lifecycle: one batch per cascade, also for overlapping calls; removed by destroy(), also during the compile, and then no shadow; another system and the atlas path refused by name | Missing, shifted or self-acne casters; shadows not received; leaked or doubled batches |
 
 Every test is seen failing first. EH1, EH4 and EH8 against a mutated hash and an offset grid; EH5 with an octave left
 out of the bounds; EH6 with the other diagonal; EG1 with the all-children rule removed; EG2 with the GPU's diagonal
@@ -923,6 +926,9 @@ Each refusal names what is wrong and the way out, as every module here does.
 | A prewarm larger than the cache (E2) | `TerrainSurface.prewarm: a square of half-side 100 m needs 49 tiles, above cachedTiles (4); raise cachedTiles or prewarm less.` |
 | The atlas full | `TerrainDraw: the atlas holds 256 tiles; raise atlasTiles or shorten the ranges.` |
 | A material without its function | `TerrainDraw: material WGSL does not define fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f.` |
+| Casting into a second system (E3.3) | `TerrainDraw.casters: it already casts into another ShadowSystem; destroy this draw or use a second one.` |
+| A system in the atlas path (E3.3) | `TerrainDraw.casters: this ShadowSystem uses the shadow atlas (atlasSize); the terrain casts into and receives the cascades only, so give it a ShadowSystem without atlasSize.` (receiving: `TerrainDraw: options.shadows uses the shadow atlas …`) |
+| A draw used after destroy() (E3.3) | `TerrainDraw: it was destroyed.` (also a `casters()` call whose compile `destroy()` overtook) |
 
 ---
 
@@ -959,7 +965,7 @@ Each refusal names what is wrong and the way out, as every module here does.
 |---|---|---|
 | E3.1 | `selectTiles` and `terrainRanges` (§6.4: selection, balancing, the edge rule's flags), CPU only, in `null-graph/terrain/draw` | EH21. **Built 2026-11-27** (Results) |
 | E3.2 | `TerrainDraw`: the atlas, the shared grid mesh, the instances, the vertex stage (canonical positions, the edge rule, the morph, the normal), the material hook (Q7) | EG1 and EG2 on the three hosts, no WebGPU error. **Built 2026-11-27** (Results) |
-| E3.3 | Shadows (`casters`) and the rebase | EG6, EG3 |
+| E3.3 | Shadows (`casters`) and the rebase | EG6, EG3. **Built 2026-11-27** (Results) |
 | E3.4 | The ride's budget | EG4, EG5 within D17 |
 | E3.5 | Two unrelated recipes through the same adapter; the draw entry's size line | EH22; EH10 |
 
@@ -2005,6 +2011,95 @@ EH10 now holds that the draw entry bundles without a second copy of core: core's
 seen with a mutant. The entry is 6,884 B min+gzip; its line comes with E3.5.
 
 **Tests:** `npm run test:terrain` 13 of 13; the terrain GPU suite 5 of 5 on each host.
+
+### E3.3, shadows and the rebase (2026-11-27, the same session)
+
+The user ran EH2 in SpiderMonkey and Bun (E1 and E2 closed, above) and said "yes u can proceed".
+
+**Built in `draw.ts`:**
+- **`casters(shadows, depthBias = 8, slopeScale = 3)`** compiles one depth-only pipeline and puts a batch in each
+  cascade's pass with that cascade's camera. Each frame `view()` writes the main view's tiles into them, so the
+  selection, the edge flags and the morph follow the main camera (§6.7). Nothing is culled per cascade: off-screen
+  resident tiles cast too.
+  - It is async, since the pipeline compiles. A call with the same system, even while the first compiles, returns the
+    first's promise; another system is refused. `destroy()` removes the batches, and a `destroy()` during the
+    compile leaves none (the call then rejects: "it was destroyed").
+  - The cascade count comes from `getCascade` refusing past the last cascade: `getPasses()` refuses before the app's
+    first `update(camera)`.
+- **Receiving: `options.shadows`.** The colour shader declares the system's receiver bindings in the draw's group 1
+  (`receiverEntries(3)`, `buildShadowBindingsWGSL(1, 3)`) and defines `fn terrainShadow(p: vec3f) -> f32`. Without
+  the option it returns 1. The default material darkens its sunlit term by it; a game's `terrainColor` may call it, so
+  Q7's signature is unchanged.
+- **Phase 1 only.** A system in the atlas path (`atlasSize`) has views, not cascades, and binds five receiver
+  entries, not three: `create` and `casters` refuse it by name. Before the refusal, receiving one failed in
+  `createBindGroup` with a texture-dimension error. Casting into and receiving the atlas are later work, if a game
+  needs them.
+- **The caster bias.** The first default, 2 and 1.5, let acne through on 19% of lit pixels when it was the only
+  guard. 8 and 3 hold on their own (99.1% lit), as a second guard beside a system's receiver bias.
+- **The draw entry** takes the shadows' WGSL, and with it `shadowMath`'s module-level scratch vectors: gl-matrix's
+  `vec3` and `mat4` (external, as in `shadows.js`; core already imports `mat4`). As shipped it is 23,141 B min and
+  8,888 B min+gzip, 2.0 KB more than E3.2's. EH10 now measures it with gl-matrix external, as the library ships.
+
+**EG3, the rebase.** The design asks for one pose in adjacent frames with the selection fixed. The first versions
+moved the camera 1 mm across the border, and their measures (the changed pixels, then positions along the normal
+within 200 m) passed while hiding the cause. Drawing the same pose from both sides showed it:
+1. **Selection ties.** On a border, a tile's distance is a multiple of a power of two, and with the default ranges
+   (64 m doubling) it is often exactly one. 1 µm then decides the selection: 108 tiles drawn from one side, 96 from
+   the other, and the far ground up to 2 m apart. Not the rebase: an app draws one frame per pose. So EG3 draws with
+   its own ranges, 61.3 m doubling, which no tile distance equals; the CPU's selection agrees from both sides at
+   every crossing (checked first in Node).
+2. **The raster's snapping.** With the same tiles, the pictures agree to 1 colour level and the horizons exactly, but
+   each pixel's sample point slides along the ground by up to 46 mm at 1 km. Rasterizers snap vertices to 1/256 of a
+   pixel (8 sub-pixel bits, D3D12's minimum), and the slide grows with the pixel's footprint. Measured along the
+   normal (from neighbouring pixels), the ground agrees within about 4% of the slide.
+3. **The vertical crossing** looked at ground 1–2 km below, where that bound is 25 mm. Its recipe now lifts the ground
+   to about 1,004 m, 20 m below cell y 1's floor, and it compares 128,104 pixels within 100 m.
+
+So EG3 checks: the same tiles and edges from both sides; each pixel's ground within 1 mm plus footprint/256 of the
+other frame's surface; each pixel column's horizon within 1 pixel; no seam. It records the colour change.
+Large-coordinate cancellation, I8's other half, is EG2's: two views at columns 2^40 and −2^62 are within 0.087 mm
+(AMD) and 0.27 mm (NVIDIA) of the surface query.
+
+| Crossing | Tiles, both sides | Within 100 m: pixels, the ground within | Most of the bound | Colour |
+|---|---|---|---|---|
+| x | the same 96 | 67,312, 0.99 mm | 40% | at most 1 level |
+| z | the same 96 | 63,112, 0.63 mm | 26% | at most 1 level |
+| a corner | the same 64 | 71,631, 1.41 mm | 58% (2.2 mm at 169 m) | at most 1 level |
+| y, ground at 1,004 m | the same 84 | 128,104, 0.33 mm | 21% | at most 1 level |
+
+The worst of AMD's and NVIDIA's runs; Chrome's equals AMD's. No hole pixels, and every horizon equal.
+
+**EG6, shadows:** a ridge recipe (flat ground at 10 m, a 25 m rect raise with a 20 m falloff) under a sun travelling
+(−1, −0.6, 0), seen from four views (the last from the west, where the cast shadow is). The shadow term is drawn as
+white or black; a position pass places each pixel.
+- **Silhouette agreement:** at each pixel on ground facing the sun (n·sun ≥ 0.1), the surface query casts a ray toward
+  the sun from the ground at the pixel's (x, z). Pixels within 0.5 m of the shadow's edge (where the answer at
+  x ± 0.5 m differs) are skipped: a few of the cascades' texels at these distances, as estimated from the splits (not measured). 18,222 pixels, 1,969 of them in the cast
+  shadow: all agree, on every host. The CPU's rays take about 2.5 s.
+- **No acne:** 9,178 of 9,259 pixels on the sun-facing flank and the ground east are bright (99.1%).
+- **Lifecycle:** each cascade's pass has 0, then 1, then 0 batches (two overlapping calls and a third; destroy). A
+  call cut short by `destroy()` rejects and adds none. After `destroy()`, a receiver-only draw sees the 1,025
+  pixels where the shadow was lit. Another system and an atlas system (cast and received) are refused by name.
+
+The suite is 10 of 10 on Node/Dawn AMD iGPU and GTX 1650 and on Chrome 158 AMD, with no WebGPU error.
+
+**Seen failing,** nine mutants of `dist/terrain-draw.js` under Node on the AMD iGPU:
+
+| Mutant | Caught by |
+|---|---|
+| the cascades get no instances | EG6 silhouette (16,253 of 18,222) |
+| received shadows ignored | EG6 silhouette |
+| casters without depth bias | EG6 acne (28 of 9,259 lit) and silhouette. First not caught: the system's default receiver bias (0.0015 in NDC, about 1 m here) prevents acne alone, so EG6 runs without it |
+| the camera cell's vertical base 5 mm off above cell y 0 | EG2 (5.1 mm) and EG3 |
+| the casters 1 m east of the ground (a caster frame error) | EG6 silhouette (13,031 of 18,222) and acne |
+| `destroy()` leaves the caster batches | EG6 lifecycle |
+| `casters()` not idempotent | EG6 lifecycle and silhouette. First it crashed the suite (a rejected `Promise.all`); the check now catches it |
+| `destroy()` during the compile not seen | EG6 lifecycle |
+| an atlas system received without refusal | EG6 refusals, and the WebGPU binding error the refusal prevents |
+
+**Tests:** `npm run test:terrain` 13 of 13.
+
+**Next:** E3.4, the ride's budget (EG4, EG5); E3.5, EH22 and the draw entry's size line.
 
 ### E1 and E2 closed: EH2 in every engine (2026-11-27, the same session)
 

@@ -384,7 +384,8 @@ test('EH10: the entry bundles alone with no GPU code; an app importing neither e
     const generation = await bundle(`export { TERRAIN_FORMAT, makeTile, sampleHeight, sampleGradient, columnBounds, cellMayHoldGround, checkRecipe, checkStamp } from './dist/terrain.js';`);
     assert.ok(!/maxNewTiles|prewarm|cachedTiles/.test(generation.text), 'TerrainSurface in a bundle that imports only generation');
     // the draw entry (E3) bundles alone, without a second copy of core: it imports core's types and its camera WGSL only
-    const drawAlone = await bundle(`export * from './dist/terrain-draw.js';`);
+    // measured as the library ships it: gl-matrix external (null-graph depends on it; the shadows' WGSL brings its import)
+    const drawAlone = (await build({ stdin: { contents: `export * from './dist/terrain-draw.js';`, resolveDir: join(here, '..'), loader: 'js' }, bundle: true, minify: true, write: false, format: 'esm', logLevel: 'silent', external: ['gl-matrix'] })).outputFiles[0];
     assert.ok(!/NullGraphCompileError/.test(drawAlone.text), 'core bundled into null-graph/terrain/draw');
     console.log(`        EH10: null-graph/terrain/draw ${drawAlone.contents.length} B min, ${gzipSync(drawAlone.contents).length} B min+gzip (its line comes with E3.5)`);
     const gz = gzipSync(alone.contents).length, gzGeneration = gzipSync(generation.contents).length;

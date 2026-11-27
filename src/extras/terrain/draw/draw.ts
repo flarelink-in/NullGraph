@@ -9,6 +9,8 @@
 
 import type { NullGraph, RenderBatch, RenderPassNode } from '../../../core';
 import { CAMERA_WGSL } from '../../../core/cameraLayout';
+import type { ShadowSystem } from '../../shadows/ShadowSystem';
+import { SHADOW_SAMPLING_WGSL, SHADOW_STRUCTS_WGSL, buildShadowBindingsWGSL } from '../../shadows/shadowShaders';
 import type { TerrainRecipe, Tile, TileKey } from '../types';
 import { checkRecipe } from '../validate';
 import { selectTiles, terrainRanges, type DrawnTile, type TerrainView } from './select';
@@ -32,6 +34,12 @@ export interface TerrainDrawOptions {
     readonly depthFormat?: GPUTextureFormat;
     /** 'position': write each pixel's cell-relative position to an rgba32float target, for EG2's check. */
     readonly debug?: 'position';
+    /**
+     * Receive this system's cascades (E3.3): the colour shader then defines fn terrainShadow(p: vec3f) -> f32 from
+     * them (1 lit, 0 shadowed), which the default material uses and a game's terrainColor may call. Without it,
+     * terrainShadow returns 1. The system's update(camera) and passes are the app's, as for any receiver.
+     */
+    readonly shadows?: ShadowSystem;
 }
 
 export interface TerrainDrawStats { drawnTiles: number; residentTiles: number; morphingTiles: number }
@@ -40,12 +48,17 @@ const DEFAULT_MATERIAL = `
 fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f {
     let c = vec3f(0.31, 0.45, 0.20) * w.x + vec3f(0.46, 0.37, 0.26) * w.y + vec3f(0.43, 0.41, 0.39) * w.z + vec3f(0.92, 0.93, 0.95) * w.w;
     let l = max(dot(n, normalize(vec3f(0.4, 0.8, 0.3))), 0.0);
-    return c * (0.35 + 0.65 * l);
+    return c * (0.35 + 0.65 * l * terrainShadow(p));
 }`;
 const MATERIAL_SIGNATURE = /fn\s+terrainColor\s*\(\s*p\s*:\s*vec3f\s*,\s*n\s*:\s*vec3f\s*,\s*w\s*:\s*vec4f\s*\)\s*->\s*vec3f/;
 const STRIDE = 8;                     // words an instance: layer, level, i, j, edges, pad, x0, z0
 
-function shader(material: string, debug: boolean): string {
+type Mode = 'color' | 'position' | 'caster';
+
+/** A ShadowSystem in the atlas path (atlasSize) has views, not cascades: the terrain casts and receives cascades only. */
+const ATLAS_REFUSED = (who: string) => `${who} uses the shadow atlas (atlasSize); the terrain casts into and receives the cascades only, so give it a ShadowSystem without atlasSize.`;
+
+function shader(mode: Mode, material: string, receive: boolean): string {
     return `${CAMERA_WGSL}
 struct Inst { layer: u32, level: u32, i: u32, j: u32, edges: u32, pad: u32, x0: f32, z0: f32 };
 struct TerrainU { local: vec3f, baseY: f32, sK: f32, N: u32, K: u32, QK: u32, starts: array<vec4f, 3>, inv: array<vec4f, 3> };
@@ -53,8 +66,7 @@ struct TerrainU { local: vec3f, baseY: f32, sK: f32, N: u32, K: u32, QK: u32, st
 @group(0) @binding(1) var<storage, read> insts: array<Inst>;
 @group(1) @binding(0) var<uniform> T: TerrainU;
 @group(1) @binding(1) var heights: texture_2d_array<f32>;
-@group(1) @binding(2) var weights: texture_2d_array<f32>;
-
+${mode === 'caster' ? '' : '@group(1) @binding(2) var weights: texture_2d_array<f32>;\n'}
 fn startOf(k: u32) -> f32 { return T.starts[k / 4u][k % 4u]; }
 fn invOf(k: u32) -> f32 { return T.inv[k / 4u][k % 4u]; }
 fn heightAt(t: Inst, a: i32, b: i32) -> f32 { return textureLoad(heights, vec2i(a + 1, b + 1), i32(t.layer), 0).x - T.baseY; }
@@ -104,6 +116,12 @@ fn vertexAt(t: Inst, a: i32, b: i32) -> V {
     return out;
 }
 
+${mode === 'caster' ? `
+// a cascade's caster: the main view's tiles, flags and morph (T.local is the main camera's), the cascade's camera
+@vertex fn vs_main(@location(0) ab: vec2u, @builtin(instance_index) ii: u32) -> @builtin(position) vec4f {
+    let v = vertexAt(insts[ii], i32(ab.x), i32(ab.y));
+    return camera.viewProj * vec4f(v.p, 1.0);
+}` : `
 struct Out { @builtin(position) clip: vec4f, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) w: vec4f };
 
 @vertex fn vs_main(@location(0) ab: vec2u, @builtin(instance_index) ii: u32) -> Out {
@@ -119,12 +137,13 @@ struct Out { @builtin(position) clip: vec4f, @location(0) p: vec3f, @location(1)
     o.w = textureLoad(weights, vec2i(v.a, v.b), i32(t.layer), 0);
     return o;
 }
+${receive ? SHADOW_STRUCTS_WGSL + buildShadowBindingsWGSL(1, 3) + SHADOW_SAMPLING_WGSL + '\nfn terrainShadow(p: vec3f) -> f32 { return sampleShadow(p); }' : 'fn terrainShadow(p: vec3f) -> f32 { return 1.0; }'}
 
 ${material}
 
 @fragment fn fs_main(i: Out) -> @location(0) vec4f {
-    ${debug ? 'return vec4f(i.p, 1.0);' : 'return vec4f(terrainColor(i.p, normalize(i.n), i.w), 1.0);'}
-}
+    ${mode === 'position' ? 'return vec4f(i.p, 1.0);' : 'return vec4f(terrainColor(i.p, normalize(i.n), i.w), 1.0);'}
+}`}
 `;
 }
 
@@ -152,11 +171,13 @@ export class TerrainDraw {
     private readonly words: Uint32Array; private readonly floats: Float32Array;
     private readonly uniform = new ArrayBuffer(128);
     private destroyed = false;
+    private casting: { shadows: ShadowSystem; batches: { pass: RenderPassNode; batch: RenderBatch }[]; ready: Promise<void> } | null = null;
 
     private constructor(private readonly engine: NullGraph, private readonly pass: RenderPassNode, private readonly batch: RenderBatch,
         private readonly r: TerrainRecipe, private readonly capacity: number, private readonly ranges: readonly number[], private readonly starts: Float32Array,
         private readonly radius: number, private readonly heights: GPUTexture, private readonly weightsTex: GPUTexture,
-        private readonly ubo: GPUBuffer, private readonly owned: GPUBuffer[]) {
+        private readonly ubo: GPUBuffer, private readonly owned: GPUBuffer[],
+        private readonly vbo: GPUBuffer, private readonly ibo: GPUBuffer, private readonly indexCount: number) {
         for (let s = capacity - 1; s >= 0; s--) this.free.push(s);
         this.instData = new ArrayBuffer(capacity * STRIDE * 4);
         this.words = new Uint32Array(this.instData); this.floats = new Float32Array(this.instData);
@@ -177,9 +198,10 @@ export class TerrainDraw {
         if (!(Number.isInteger(radius) && radius >= 0 && radius <= 15)) throw new RangeError(`TerrainDraw: radius ${radius} is not an integer from 0 to 15.`);
         const material = options.material?.wgsl ?? DEFAULT_MATERIAL;
         if (!MATERIAL_SIGNATURE.test(material)) throw new RangeError('TerrainDraw: material WGSL does not define fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f.');
+        if (options.shadows?.isAtlas) throw new RangeError(ATLAS_REFUSED('TerrainDraw: options.shadows'));
 
         const pipeline = await engine.compileRenderPipelineAsync(pass, {
-            label: options.debug ? 'terrain (positions)' : 'terrain', shaderCode: shader(material, options.debug === 'position'), cullMode: 'back',
+            label: options.debug ? 'terrain (positions)' : 'terrain', shaderCode: shader(options.debug === 'position' ? 'position' : 'color', material, !!options.shadows), cullMode: 'back',
             vertexLayouts: [{ arrayStride: 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'uint16x2' }] }],
             ...(options.targetFormat ? { targetFormat: options.targetFormat } : {}), ...(options.depthFormat ? { depthFormat: options.depthFormat } : {}),
         });
@@ -196,11 +218,12 @@ export class TerrainDraw {
             { binding: 0, resource: { buffer: ubo } },
             { binding: 1, resource: heights.createView({ dimension: '2d-array' }) },
             { binding: 2, resource: weights.createView({ dimension: '2d-array' }) },
+            ...(options.shadows ? options.shadows.receiverEntries(3) : []),
         ], 1);
         // the morph bands in f32, as the vertex stage reads them: start_k = r_k (1 − morph), inv_k = 1 / (r_k − start_k)
         const f = Math.fround, starts = new Float32Array(12), inv = new Float32Array(12);
         for (let k = 0; k <= K; k++) { starts[k] = f(ranges[k] * (1 - morph)); inv[k] = f(1 / f(ranges[k] - starts[k])); }
-        const d = new TerrainDraw(engine, pass, batch, r, capacity, ranges, starts, radius, heights, weights, ubo, [vbo, ibo, ubo]);
+        const d = new TerrainDraw(engine, pass, batch, r, capacity, ranges, starts, radius, heights, weights, ubo, [vbo, ibo, ubo], vbo, ibo, g.indices.length);
         const dv = new DataView(d.uniform);
         dv.setFloat32(16, L / ((1 << K) * N), true); dv.setUint32(20, N, true); dv.setUint32(24, K, true); dv.setUint32(28, (1 << K) * N, true);
         for (let k = 0; k < 12; k++) { dv.setFloat32(32 + k * 4, starts[k], true); dv.setFloat32(80 + k * 4, inv[k], true); }
@@ -276,8 +299,49 @@ export class TerrainDraw {
             n++;
         }
         this.engine.updateBatchData(this.batch, f.subarray(0, n * STRIDE), n);
+        if (this.casting) for (const c of this.casting.batches) this.engine.updateBatchData(c.batch, f.subarray(0, n * STRIDE), n);
         this.stats.drawnTiles = n; this.stats.morphingTiles = morphing;
         return tiles;
+    }
+
+    /**
+     * Casts into a ShadowSystem's cascades (E3.3, §6.7): one depth-only pipeline compiled once, a batch in each
+     * cascade's pass with that cascade's camera, and every frame the main view's tiles, flags and morph, so shadows
+     * and colour agree on the ground's shape. Casters are not culled to a cascade: the whole resident cover casts,
+     * off-screen tiles included. Against acne, a depth bias (in the depth format's units) and a slope factor: the
+     * defaults hold on their own, with no receiver bias (EG6), as a second guard beside the system's own.
+     * Once per draw; destroy() removes the batches.
+     */
+    async casters(shadows: ShadowSystem, depthBias = 8, slopeScale = 3): Promise<void> {
+        this.alive();
+        if (shadows.isAtlas) throw new RangeError(ATLAS_REFUSED('TerrainDraw.casters: this ShadowSystem'));
+        if (this.casting) {
+            // idempotent, also while the first call's pipeline compiles
+            if (this.casting.shadows === shadows) return this.casting.ready;
+            throw new RangeError('TerrainDraw.casters: it already casts into another ShadowSystem; destroy this draw or use a second one.');
+        }
+        const casting = { shadows, batches: [] as { pass: RenderPassNode; batch: RenderBatch }[], ready: Promise.resolve() };
+        this.casting = casting;
+        casting.ready = (async () => {
+            const pipeline = await this.engine.compileRenderPipelineAsync(shadows.getCascade(0).pass, {
+                label: 'terrain caster', shaderCode: shader('caster', '', false), depthOnly: true, cullMode: 'none', depthBias, depthBiasSlopeScale: slopeScale,
+                vertexLayouts: [{ arrayStride: 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'uint16x2' }] }],
+            });
+            if (this.casting !== casting) throw new RangeError('TerrainDraw: it was destroyed.');   // destroy() during the compile: no batch
+            for (let k = 0; k < 4; k++) {                                            // a system has 1 to 4 cascades
+                let cascade;
+                try { cascade = shadows.getCascade(k); } catch (e) { if (k > 0 && /does not exist/.test(String((e as Error).message))) break; throw e; }
+                const batch = this.engine.createBatch(cascade.pass, { pipeline, label: `terrain caster ${k}`, strideFloats: STRIDE, maxInstances: this.capacity, cameraBuffer: cascade.camera });
+                this.engine.setBatchGeometry(batch, this.vbo, this.ibo, this.indexCount, 'uint16');
+                this.engine.setRenderPassBindGroup(batch, [
+                    { binding: 0, resource: { buffer: this.ubo } },
+                    { binding: 1, resource: this.heights.createView({ dimension: '2d-array' }) },
+                ], 1);
+                this.engine.updateBatchData(batch, this.floats.subarray(0, this.stats.drawnTiles * STRIDE), this.stats.drawnTiles);
+                casting.batches.push({ pass: cascade.pass, batch });
+            }
+        })();
+        try { await casting.ready; } catch (e) { if (this.casting === casting) this.casting = null; throw e; }
     }
 
     /** Releases the batch, the atlas, the grid and the uniforms. */
@@ -285,6 +349,8 @@ export class TerrainDraw {
         if (this.destroyed) return;
         this.destroyed = true;
         this.engine.clearBatch(this.pass, this.batch);
+        if (this.casting) for (const c of this.casting.batches) this.engine.clearBatch(c.pass, c.batch);
+        this.casting = null;
         this.heights.destroy(); this.weightsTex.destroy();
         for (const b of this.owned) b.destroy();
         this.slots.clear();

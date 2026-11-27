@@ -1,14 +1,20 @@
-// GPU tests for null-graph/terrain/draw (docs/terrain-design.md §9), E3.2:
+// GPU tests for null-graph/terrain/draw (docs/terrain-design.md §9), E3.2 and E3.3:
 //   EG1  no cracks: flights at grazing angles over hills, across column borders, tiles streamed in random order 0–20
 //        frames after they are first wanted, over a magenta clear: no magenta pixel inside the ground (a magenta pixel
 //        that does not reach the top row through magenta ones is a hole);
 //   EG2  one surface: a debug variant writes each pixel's position (relative to the camera's cell); at pixels of the
-//        unmorphed finest level, the surface query's support at the same (x, z) agrees within 1 mm.
+//        unmorphed finest level, the surface query's support at the same (x, z) agrees within 1 mm, near column 0 and
+//        at columns 2^40 and -2^62;
+//   EG3  the rebase: one pose on a cell border (x, z, a corner, y) drawn from the cells either side: the same tiles,
+//        each pixel's ground within 1 mm (plus the raster's sub-pixel snapping), the horizon within 1 pixel, no seam;
+//   EG6  shadows (E3.3): a ridge's shadow where the surface query puts it (silhouette agreement), no acne, and the
+//        casters' lifecycle (once per cascade, idempotent, removed by destroy, the atlas path refused).
 // Two hosts, one file: `npm run test:gpu -- --only terrain`, `npm run test:gpu:browser -- --only terrain`.
 
 import { NullGraph, Camera } from '../../dist/index.js';
 import * as TT from '../../dist/terrain.js';
 import { TerrainDraw, terrainRanges, selectTiles } from '../../dist/terrain-draw.js';
+import { ShadowSystem } from '../../dist/shadows.js';
 import { harnessEnv } from '../gpu/harness-env.mjs';
 import { readTextureRGBA8 } from '../gpu/readback.mjs';
 import { RECIPE, SEED, SRC } from '../fixtures/terrain-fixtures.mjs';
@@ -52,9 +58,9 @@ function place(X, Y, Z, dx, dy, dz) {
     return { cell, local };
 }
 /** Every tile the full-detail cover needs (all its leaves and their ancestors), for a camera. */
-function wanted(cell, local) {
-    const leaves = selectTiles({ cellSize: L, finestLevel: K, ranges, radius: 1 }, { cell, x: local[0], y: local[1], z: local[2] }, () => true,
-        column => TT.columnBounds(RECIPE, SRC, column));
+function wanted(cell, local, rs = ranges, recipe = RECIPE) {
+    const leaves = selectTiles({ cellSize: L, finestLevel: K, ranges: rs, radius: 1 }, { cell, x: local[0], y: local[1], z: local[2] }, () => true,
+        column => TT.columnBounds(recipe, SRC, column));
     const out = new Map();
     for (const t of leaves) for (let k = t.level; k >= 0; k--) {
         const key = { column: t.column, level: k, i: t.i >> (t.level - k), j: t.j >> (t.level - k) };
@@ -139,9 +145,21 @@ async function readFloats(tex) {
     return out;
 }
 let compared = 0, worstDy = 0, views = 0;
-for (let v = 0; v < 6; v++) {
+// six views near column 0, then two at columns 2^40 and -2^62 (I8: no large-coordinate cancellation in the cell's frame)
+const FAR = [{ x: 1n << 40n, z: -(1n << 40n) }, { x: -(1n << 62n), z: (1n << 62n) - 1n }];
+for (let v = 0; v < 8; v++) {
     const X = 300 + U() * 400, Z = 300 + U() * 400, yaw = U() * Math.PI * 2, pitch = -(25 + U() * 30) * Math.PI / 180;
-    const { cell, local } = place(X, groundAt(X, Z) + 4 + U() * 10, Z, Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), Math.sin(yaw) * Math.cos(pitch));
+    const dir = [Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), Math.sin(yaw) * Math.cos(pitch)];
+    let cell, local;
+    if (v < 6) ({ cell, local } = place(X, groundAt(X, Z) + 4 + U() * 10, Z, ...dir));
+    else {
+        const col = FAR[v - 6], h = surface.support({ cell: { x: col.x, y: 0n, z: col.z }, x: X, y: 512, z: Z }, 4096, 4096, hit).y + 4 + U() * 10;
+        const cy = Math.floor(h / L);
+        cell = { x: col.x, y: BigInt(cy), z: col.z };
+        local = [X, h - cy * L, Z];
+        camera.updateView(local, [local[0] + dir[0], local[1] + dir[1], local[2] + dir[2]]);
+        engine.updateCamera(camera);
+    }
     // every tile this view needs resident: the ones already there marked first, so that only others make room
     const want = wanted(cell, local);
     for (const [n] of want) if (resident.has(n)) resident.get(n).last = frames + v + 1000;
@@ -169,13 +187,234 @@ for (let v = 0; v < 6; v++) {
         compared++;
     }
 }
-log(`EG2: ${compared} pixels within 40 m in ${views} views; the largest difference from support ${(worstDy * 1000).toFixed(4)} mm`);
-check('EG2: the drawn finest level is the queried surface, within 1 mm', compared >= 1000 && worstDy <= 0.001, `${compared} pixels, worst ${worstDy} m`);
+log(`EG2: ${compared} pixels within 40 m in ${views} views (two at columns 2^40 and -2^62); the largest difference from support ${(worstDy * 1000).toFixed(4)} mm`);
+check('EG2: the drawn finest level is the queried surface, within 1 mm, near column 0 and at 2^40 and -2^62', compared >= 8000 && worstDy <= 0.001, `${compared} pixels, worst ${worstDy} m`);
 check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.stats.residentTiles === resident.size, JSON.stringify(posDraw.stats));
+
+// ---------------------------------------------------------------------------------------------------------------
+// EG3: the rebase. One pose on a cell border, drawn from the cell on either side with the same tiles resident: the
+// same tiles and edges drawn, the same ground, the same horizon, no seam. Below the border, the pose is 2^-20 m (about
+// 1 µm) short of it, which as an f32 is the border itself: the same pose to the uniform's precision, in a valid frame
+// (selection takes [0, L) only).
+// Its own draws, with ranges of 61.3 m doubling: on a border, a tile's distance is a multiple of a power of two, and
+// with the default ranges often exactly one, so 1 µm decides the selection (a tie, not the rebase). No tile distance
+// equals 61.3·2^n m. The vertical crossing's recipe lifts the ground to about 1,004 m near the camera, 20 m below cell
+// y 1's floor, so that it is seen from close by
+// ---------------------------------------------------------------------------------------------------------------
+{
+    for (const r of resident.values()) { draw.removeTile(r.key); posDraw.removeTile(r.key); }
+    resident.clear();
+    draw.view({ x: 0n, y: 0n, z: 0n }, [0, 0, 0]); posDraw.view({ x: 0n, y: 0n, z: 0n }, [0, 0, 0]);   // nothing resident: nothing drawn
+    const R3 = terrainRanges(K, 61.3), HIGH = { ...RECIPE, base: 1004 - groundAt(500, 500) };
+    let d3 = null, p3 = null, drawing = null;
+    const held = new Map(), made3 = new Map();
+    const tile3 = (recipe, key) => { const n = (recipe === HIGH ? 'high ' : '') + name(key); let tile = made3.get(n); if (!tile) { tile = TT.makeTile(recipe, SEED, SRC, key); made3.set(n, tile); } return tile; };
+    // a pixel's footprint at a distance (the camera's 60° by 270 pixels); the rasterizer snaps vertices to 1/256 of a
+    // pixel (8 sub-pixel bits, D3D12's minimum and common Vulkan and Metal GPUs'), which moves a far triangle by that
+    const footprint = dist => dist * 2 * Math.tan(Math.PI / 6) / H;
+    const E = 2 ** -20;
+    const borders = [
+        { recipe: RECIPE, at: [1024, 0, 300], cross: [1, 0, 0], look: [-0.8, -0.35, 0.5] },
+        { recipe: RECIPE, at: [300, 0, 1024], cross: [0, 0, 1], look: [0.5, -0.35, -0.8] },
+        { recipe: RECIPE, at: [1024, 0, 1024], cross: [1, 0, 1], look: [-0.6, -0.4, -0.7] },
+        { recipe: HIGH, at: [500, 1024, 500], cross: [0, 1, 0], look: [0.3, -0.9, 0.3], absolute: true },
+    ];
+    const failed = [];
+    let seams = 0, crossing = 0;
+    for (const b of borders) {
+        if (drawing !== b.recipe) {                                       // a recipe's own pair of draws
+            d3?.destroy(); p3?.destroy(); held.clear();
+            d3 = await TerrainDraw.create(engine, screen, { recipe: b.recipe, atlasTiles: 256, ranges: R3 });
+            p3 = await TerrainDraw.create(engine, posPass, { recipe: b.recipe, atlasTiles: 256, ranges: R3, targetFormat: 'rgba32float', debug: 'position' });
+            drawing = b.recipe;
+        }
+        const Y = b.absolute ? b.at[1] : groundAt(b.at[0], b.at[2]) + 20, l = Math.hypot(...b.look), dir = b.look.map(v => v / l);
+        const frames = [-E, 0].map(shift => {
+            const at = [b.at[0] + shift * b.cross[0], Y + shift * b.cross[1], b.at[2] + shift * b.cross[2]];
+            const cell = { x: BigInt(Math.floor(at[0] / L)), y: BigInt(Math.floor(at[1] / L)), z: BigInt(Math.floor(at[2] / L)) };
+            return { at, cell, local: [at[0] - Number(cell.x) * L, at[1] - Number(cell.y) * L, at[2] - Number(cell.z) * L] };
+        });
+        // the same tiles resident for both frames: those of the columns both neighbourhoods hold
+        const inBoth = c => frames.every(f => c.x - f.cell.x >= -1n && c.x - f.cell.x <= 1n && c.z - f.cell.z >= -1n && c.z - f.cell.z <= 1n);
+        const keep = new Map();
+        for (const f of frames) for (const [n, key] of wanted(f.cell, f.local, R3, b.recipe)) if (inBoth(key.column)) keep.set(n, key);
+        for (const [n, key] of [...held]) if (!keep.has(n)) { d3.removeTile(key); p3.removeTile(key); held.delete(n); }
+        for (const [n, key] of keep) if (!held.has(n)) { const tile = tile3(b.recipe, key); d3.setTile(tile); p3.setTile(tile); held.set(n, key); }
+        const shots = [];
+        for (const f of frames) {
+            place(f.at[0], f.at[1], f.at[2], dir[0], dir[1], dir[2]);
+            f.drawn = d3.view(f.cell, f.local).map(d => `${d.column.x},${d.column.z},${d.level},${d.i},${d.j}:${d.edges}`).sort().join(' ');
+            p3.view(f.cell, f.local);
+            engine.render([screen, posPass]);
+            shots.push({ rgba: await readTextureRGBA8(device, engine.screenTexture, W, H, 'rgba8unorm'), P: await readFloats(posTex), cell: f.cell });
+        }
+        // each pixel's ground in the upper frame's coordinates, where both draw ground and its four neighbours continue it
+        // (a silhouette pixel may see either side of an edge: the horizon check covers silhouettes). A rebase error moves
+        // the ground. The raster's snapping moves a pixel's sample point along it, by up to the pixel's footprint / 256,
+        // and a little across it. So the measure is the distance from A's point to B's surface along B's normal (from
+        // its neighbours), within 1 mm plus footprint / 256; the slide along the surface is recorded
+        const [A, B] = shots, cam = frames[1].local;
+        const at = (s, q) => [s.P[q * 4] + Number(s.cell.x - B.cell.x) * L, s.P[q * 4 + 1] + Number(s.cell.y - B.cell.y) * L, s.P[q * 4 + 2] + Number(s.cell.z - B.cell.z) * L];
+        const ground = (s, q) => s.P[q * 4 + 3] === 1;
+        let compared = 0, near = 0, worst = 0, worstAt = 0, worstShare = 0, nearWorst = 0, slide = 0, horizon = 0, differ = 0, colour = 0;
+        for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+            const q = y * W + x;
+            if (!ground(A, q) || !ground(B, q)) continue;
+            const pa = at(A, q), pb = at(B, q), dist = Math.hypot(pb[0] - cam[0], pb[1] - cam[1], pb[2] - cam[2]);
+            let continuous = true;
+            for (const n of [q - 1, q + 1, q - W, q + W]) {
+                if (!ground(B, n)) { continuous = false; break; }
+                const pn = at(B, n);
+                if (Math.hypot(pn[0] - pb[0], pn[1] - pb[1], pn[2] - pb[2]) > Math.max(1, 0.02 * dist)) { continuous = false; break; }   // a pixel's footprint grows with distance
+            }
+            if (!continuous) continue;
+            const e = at(B, q + 1), w = at(B, q - 1), s = at(B, q + W), m = at(B, q - W);
+            const u = [e[0] - w[0], e[1] - w[1], e[2] - w[2]], v = [s[0] - m[0], s[1] - m[1], s[2] - m[2]];
+            const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], nl = Math.hypot(...n);
+            if (!(nl > 0)) continue;
+            compared++;
+            const d = Math.abs(((pa[0] - pb[0]) * n[0] + (pa[1] - pb[1]) * n[1] + (pa[2] - pb[2]) * n[2]) / nl);
+            const share = d / (0.001 + footprint(dist) / 256);
+            if (share > worstShare) { worstShare = share; worst = d; worstAt = dist; }
+            if (dist < 100) { near++; nearWorst = Math.max(nearWorst, d); }
+            slide = Math.max(slide, Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]));
+        }
+        for (let x = 0; x < W; x++) {
+            const top = s => { for (let y = 0; y < H; y++) if (ground(s, y * W + x)) return y; return H; };
+            horizon = Math.max(horizon, Math.abs(top(A) - top(B)));
+        }
+        for (let q = 0; q < W * H; q++) {
+            const o = q * 4, c = Math.max(Math.abs(A.rgba[o] - B.rgba[o]), Math.abs(A.rgba[o + 1] - B.rgba[o + 1]), Math.abs(A.rgba[o + 2] - B.rgba[o + 2]));
+            if (c > 8) differ++;
+            colour = Math.max(colour, c);
+        }
+        const seam = holes(A.rgba) + holes(B.rgba), sameTiles = frames[0].drawn === frames[1].drawn, tiles = frames[1].drawn.split(' ').length;
+        log(`   EG3 crossing ${crossing} (${['x', 'z', 'a corner', 'y'][crossing]}): ${sameTiles ? 'the same' : 'NOT the same'} ${tiles} tiles and edges drawn; ${compared} pixels compared, ${near} within 100 m; the ground within ${(nearWorst * 1000).toFixed(4)} mm within 100 m, and at most ${(worstShare * 100).toFixed(0)}% of the bound (${(worst * 1000).toFixed(3)} mm at ${worstAt.toFixed(0)} m); sample points slid along it up to ${(slide * 1000).toFixed(1)} mm; horizon ${horizon} px; ${seam} hole pixels; colour: ${differ} pixels changed by more than 8, the most by ${colour} (recorded)`);
+        if (!(sameTiles && compared >= 20000 && near >= 1000 && worstShare <= 1 && horizon <= 1 && seam === 0)) failed.push(crossing);
+        seams += seam;
+        crossing++;
+    }
+    d3.destroy(); p3.destroy();
+    check('EG3: one pose on a cell border, drawn from either side: the same tiles, the ground within 1 mm plus the raster\'s 1/256-pixel snapping, the horizon within 1 pixel, no seam (the rebase)', failed.length === 0,
+        failed.length ? `crossings ${failed.join(', ')} failed (above)` : `4 crossings; ${seams} hole pixels`);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// EG6: shadows. Flat ground with a 25 m ridge under a sun 31° up from the east. The shadow term is drawn as white (lit)
+// or black, and a position pass places each pixel:
+// - silhouette agreement: on ground facing the sun, the shadow where the surface query's ray toward the sun says, away
+//   from the shadow's edge by a margin of a few of the cascade's texels;
+// - no acne: the casters' own bias is the only guard (no receiver bias, no normal offset);
+// - lifecycle: one batch per cascade, idempotent when calls overlap, another system and the atlas path refused,
+//   removed by destroy() (also during the compile), and then no shadow
+// ---------------------------------------------------------------------------------------------------------------
+{
+    const RIDGE = { ...RECIPE, base: 10, layers: [], materials: [] };
+    const ridgeStamp = { id: 40, priority: 0, anchor: { x: 0n, z: 0n }, shape: { kind: 'rect', x: 500, z: 500, half: [3, 60], axis: [1, 0] }, falloff: 20, op: 'raise', amount: 25 };
+    const ridgeSrc = () => [ridgeStamp];
+    const SHADE = { wgsl: 'fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f { return vec3f(terrainShadow(p)); }' };
+    // no receiver bias and no normal offset: the caster's own bias (TerrainDraw.casters' default) is the only guard against
+    // acne, so EG6 tests it. (The system's default receiver bias, 0.0015 in NDC, is about a metre here, and alone prevents acne.)
+    const shadows = new ShadowSystem(engine, { cascades: 2, resolution: 2048, shadowDistance: 400, constantBias: 0, normalOffsetTexels: 0 });
+    shadows.setLight([-1, -0.6, 0]);
+    const sun = (() => { const s = [1, 0.6, 0], l = Math.hypot(...s); return s.map(v => v / l); })();
+    const target = device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = device.createTexture({ size: [W, H], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const lit = engine.createPass({
+        name: 'terrain shadows', isMainScreenPass: false,
+        colorAttachments: [{ view: target.createView(), clearValue: { r: 1, g: 0, b: 1, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    });
+    const refusal = async f => { try { await f(); return 'not refused'; } catch (e) { return String(e.message); } };
+    const counts = () => [0, 1].map(k => shadows.getCascade(k).pass.batches.length);
+    const before = counts();
+    const shade = await TerrainDraw.create(engine, lit, { recipe: RIDGE, targetFormat: 'rgba8unorm', shadows, material: SHADE });
+    const overlap = await refusal(() => Promise.all([shade.casters(shadows), shade.casters(shadows)]));   // two calls while the pipeline compiles
+    await shade.casters(shadows);                                         // and one after: nothing more
+    const during = counts();
+    const other = new ShadowSystem(engine, { cascades: 1, resolution: 256 }), atlas = new ShadowSystem(engine, { atlasSize: 1024, maxTileSize: 256 });
+    const refusedOther = await refusal(() => shade.casters(other));
+    const refusedAtlasCast = await refusal(() => shade.casters(atlas));
+    const refusedAtlasReceive = await refusal(async () => (await TerrainDraw.create(engine, lit, { recipe: RIDGE, targetFormat: 'rgba8unorm', shadows: atlas })).destroy());
+    other.destroy(); atlas.destroy();
+    const where = await TerrainDraw.create(engine, posPass, { recipe: RIDGE, atlasTiles: 256, targetFormat: 'rgba32float', debug: 'position' });
+
+    // the surface query's answer: the ground at (x, z) and whether a ray from it toward the sun leaves the terrain;
+    // null where the ground faces away from the sun or grazes it (there the shadow is the slope's own, not a cast one)
+    const ridgeSurface = new TT.TerrainSurface(RIDGE, SEED, ridgeSrc, { cachedTiles: 1024, maxNewTiles: Infinity }), h = TT.surfaceHit();
+    const origin = { x: 0n, y: 0n, z: 0n };
+    const sunlit = (x, z) => {
+        ridgeSurface.support({ cell: origin, x, y: 100, z }, 0, 200, h);
+        if (!h.hit || h.nx * sun[0] + h.ny * sun[1] + h.nz * sun[2] < 0.1) return null;
+        ridgeSurface.ray({ cell: origin, x: x + sun[0] * 0.05, y: h.y + sun[1] * 0.05 + 0.01, z: z + sun[2] * 0.05 }, sun[0], sun[1], sun[2], 200, h);
+        return !h.hit;
+    };
+    const MARGIN = 0.5;                                                   // m: a few of the cascades' texels at these distances (estimated from the splits, not measured)
+    const views = [[640, 380, 70], [650, 620, 60], [560, 330, 90], [380, 420, 45]];   // the last from the west: the cast shadow
+    const shoot = async (colorDraw, v) => {
+        const [cx, cz, cy] = v, dir = [500 - cx, 20 - cy, 500 - cz], l = Math.hypot(...dir);
+        const { cell, local } = place(cx, cy, cz, dir[0] / l, dir[1] / l, dir[2] / l);
+        const want = selectTiles({ cellSize: L, finestLevel: K, ranges, radius: 1 }, { cell, x: local[0], y: local[1], z: local[2] }, () => true, column => TT.columnBounds(RIDGE, ridgeSrc, column));
+        const keys = new Map();
+        for (const t of want) for (let k = t.level; k >= 0; k--) { const key = { column: t.column, level: k, i: t.i >> (t.level - k), j: t.j >> (t.level - k) }; keys.set(name(key), key); }
+        for (const key of keys.values()) { const tile = TT.makeTile(RIDGE, SEED, ridgeSrc, key); colorDraw.setTile(tile); where.setTile(tile); }
+        colorDraw.view(cell, local); where.view(cell, local);
+        shadows.update(camera);
+        engine.render([...shadows.getPasses(), lit, posPass]);
+        const rgba = await readTextureRGBA8(device, target, W, H, 'rgba8unorm'), P = await readFloats(posTex);
+        for (const key of keys.values()) { colorDraw.removeTile(key); where.removeTile(key); }
+        return { rgba, P, cell };
+    };
+    let compared = 0, agree = 0, castShadow = 0, litPixels = 0, litBright = 0;
+    const started = performance.now();
+    for (const v of views) {
+        const { rgba, P, cell } = await shoot(shade, v);
+        await saveImage(`eg6-shadow-${v[0]}-${v[1]}`, rgba, W, H);
+        for (let q = 0; q < W * H; q++) {
+            if (P[q * 4 + 3] !== 1) continue;
+            const x = P[q * 4] + Number(cell.x) * L, z = P[q * 4 + 2] + Number(cell.z) * L, gpuLit = rgba[q * 4] > 127;
+            if (z < 470 || z > 530 || x < 430 || x > 570) continue;         // the middle of the ridge's length, and beside it
+            if ((x > 506 && x < 520) || x > 540) { litPixels++; if (rgba[q * 4] > 229) litBright++; }   // its east flank, and the ground east of it
+            const here = sunlit(x, z);
+            if (here === null || sunlit(x - MARGIN, z) !== here || sunlit(x + MARGIN, z) !== here) continue;   // the shadow's edge runs along z
+            compared++;
+            if (here === gpuLit) agree++;
+            if (!here) castShadow++;
+        }
+    }
+    const cpuMs = performance.now() - started;
+    log(`EG6: ${compared} pixels against the surface query's sun rays (${castShadow} in the ridge's cast shadow), ${agree} agree; ${litPixels} pixels on the sun-facing flank and ground east, ${litBright} bright; ${cpuMs.toFixed(0)} ms`);
+    check('EG6: the ridge\'s shadow is where the surface query puts it, beyond a 0.5 m margin of its edge (silhouette agreement)', compared > 2000 && castShadow > 200 && agree === compared, `${agree} of ${compared}, ${castShadow} in the cast shadow`);
+    check('EG6: no acne on the lit slope and ground, with no receiver bias', litPixels > 500 && litBright / litPixels >= 0.99, `${litBright} of ${litPixels}`);
+
+    // lifecycle: a casters() call cut short by destroy() adds nothing; destroy() removes the batches; then no shadow
+    const cut = await TerrainDraw.create(engine, lit, { recipe: RIDGE, targetFormat: 'rgba8unorm', shadows, material: SHADE });
+    const pending = cut.casters(shadows);
+    cut.destroy();
+    const refusedCut = await refusal(() => pending);
+    shade.destroy();
+    const after = counts();
+    const bare = await TerrainDraw.create(engine, lit, { recipe: RIDGE, targetFormat: 'rgba8unorm', shadows, material: SHADE });
+    const { rgba, P, cell } = await shoot(bare, views[3]);
+    let band = 0, bandLit = 0;
+    for (let q = 0; q < W * H; q++) {
+        if (P[q * 4 + 3] !== 1) continue;
+        const x = P[q * 4] + Number(cell.x) * L, z = P[q * 4 + 2] + Number(cell.z) * L;
+        if (z >= 470 && z <= 530 && x > 459 && x < 474) { band++; if (rgba[q * 4] > 229) bandLit++; }
+    }
+    bare.destroy(); where.destroy(); shadows.destroy();
+    log(`EG6 lifecycle: cascade batches ${before} → ${during} → ${after}; refused: ${[refusedOther, refusedAtlasCast, refusedAtlasReceive, refusedCut].map(m => `"${m}"`).join(', ')}; after destroy, ${bandLit} of ${band} pixels where the shadow was are lit`);
+    check('EG6: casters() adds one batch per cascade, once, even when calls overlap; destroy() removes them, also during the compile (lifecycle)',
+        overlap === 'not refused' && during.every((c, k) => c === before[k] + 1) && after.every((c, k) => c === before[k]) && refusedCut === 'TerrainDraw: it was destroyed.' && band > 200 && bandLit === band,
+        `overlapping calls: ${overlap === 'not refused' ? 'both resolved' : overlap}; ${before} → ${during} → ${after}; cut short: ${refusedCut}; ${bandLit} of ${band} lit after destroy`);
+    check('EG6: another ShadowSystem, and one in the atlas path (casting or receiving), are refused by name',
+        /already casts into another ShadowSystem/.test(refusedOther) && /^TerrainDraw\.casters: this ShadowSystem uses the shadow atlas/.test(refusedAtlasCast) && /^TerrainDraw: options\.shadows uses the shadow atlas/.test(refusedAtlasReceive),
+        [refusedOther, refusedAtlasCast, refusedAtlasReceive].join(' | '));
+}
 
 // refusals by name (§10)
 let threw = '';
 try { await TerrainDraw.create(engine, screen, { recipe: RECIPE, material: { wgsl: 'fn colour() -> vec3f { return vec3f(1.0); }' } }); } catch (e) { threw = e.message; }
 check('a material without terrainColor is refused by name', /material WGSL does not define fn terrainColor\(p: vec3f, n: vec3f, w: vec4f\) -> vec3f/.test(threw), threw);
 draw.destroy(); posDraw.destroy();
-await finish(`EG1, EG2: all terrain GPU checks passed.`);
+await finish(`EG1, EG2, EG3, EG6: all terrain GPU checks passed.`);
