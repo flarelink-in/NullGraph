@@ -341,3 +341,38 @@ estimate of 300 to 450 B. The user raised the line to 9,700 B, for T1 and T2 tog
   - with `autoNegotiate: false` the device has 256 layers, and the atlas is refused by name.
 - **The mutant,** the limit left out of core's build: caught by H8 and by EG8 ("256 layers (the adapter's 2048)").
 - **Size:** the draw entry is 9,501 B (the hint, 55 B), within the user's 9,700 B.
+
+### T3, the release: 1.3.3
+
+**Bumped:** 1.3.3 in `package.json`, the agent kit's entry documents and its release checklist, and `test:agent-kit`
+(seen failing on the bump, then 4 of 4). The README's draw row names the bindings. The release note is
+[`release-1.3.3.md`](./release-1.3.3.md).
+
+**The GPU matrix,** on the final tree, each adapter named, with no WebGPU error:
+
+| Host | Suites | Checks |
+|---|---|---|
+| Node/Dawn, AMD iGPU | 20 of 20 | 491 |
+| Node/Dawn, GTX 1650 | 20 of 20 | 491 |
+| Chrome, AMD iGPU | 16 of 16 | 474 |
+
+A first run with no adapter named put 14 suites on the GTX 1650 and 3 on the AMD iGPU: Node/Dawn's default changes from
+one suite's process to the next. It was not counted as the AMD host; the run above names the adapter.
+
+**Headless:** the seventeen suites exit 0 on the final tree, and alone in the temporary worktree, on the development
+build.
+
+**Each phase alone,** in a temporary worktree at the commit before it, with its files only:
+- T1: `test:terrain` 22 of 22, and the terrain GPU suite 17 of 17 on both GPUs;
+- T2: `test:terrain` and `test:core`, the terrain suite 19 of 19 and core 22 of 22 on both GPUs;
+- T3: the seventeen headless suites.
+
+**The production build:**
+- `npm run build:lib:prod`, two builds, one hash (`75e56c89…`);
+- it differs from 1.3.2's committed `dist/index.js` by `,"maxTextureArrayLayers"` alone, 24 B (35,363 to 35,387 B
+  minified, 11,217 B gzipped either way);
+- on it, core 22 of 22 and the terrain suite 19 of 19 on the AMD iGPU;
+- 16 of the 17 headless suites pass on it. Text fails WT4, which expects the minified class name (`de`) in a message
+  that is correct, as on every production build since 1.3.0.
+
+**Not done (the user's):** tag `v1.3.3`, publish, push.
