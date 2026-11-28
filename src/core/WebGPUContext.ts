@@ -24,13 +24,16 @@ export const PROGRESSION_FEATURES: readonly GPUFeatureName[] = [
  * implementations; each entry has a consumer:
  * - `maxStorageBuffersPerShaderStage`: stage brains and app stages beyond the default's 3 spare
  *   bindings (agents);
- * - `maxStorageBufferBindingSize`, `maxBufferSize`: populations and instance rows past 128 MB.
+ * - `maxStorageBufferBindingSize`, `maxBufferSize`: populations and instance rows past 128 MB;
+ * - `maxTextureArrayLayers` (1.3.3, Axion's NG-29): the terrain's atlas past 256 tiles (`TerrainDraw`'s
+ *   `atlasTiles`), where desktop GPUs report 2,048.
  * Modules size against `device.limits` and refuse above it, so the baseline keeps working.
  */
 export const PROGRESSION_LIMITS: readonly (keyof GPUSupportedLimits)[] = [
     'maxStorageBuffersPerShaderStage',
     'maxStorageBufferBindingSize',
     'maxBufferSize',
+    'maxTextureArrayLayers',
 ];
 
 /**

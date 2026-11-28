@@ -201,14 +201,15 @@ await check('H5: the request path is unchanged — high-performance adapter, pro
 await check('H8: autoNegotiate raises the curated limits to what the adapter supports, and only those', async () => {
     // What a real adapter reports (Node/Dawn and Chrome, AMD GCN-5 and NVIDIA Turing): 16 storage
     // buffers and ~2 GB bindings, where a device gets 8 and 128 MB unless it asks.
+    // 1.3.3 (Axion's NG-29): and 2,048 texture array layers, where a device gets 256, for the terrain's atlas.
     const adapterLimits = { maxStorageBuffersPerShaderStage: 16, maxStorageBufferBindingSize: 2147483644,
-        maxBufferSize: 2147483648, maxTextureDimension2D: 16384, minUniformBufferOffsetAlignment: 64 };
+        maxBufferSize: 2147483648, maxTextureArrayLayers: 2048, maxTextureDimension2D: 16384, minUniformBufferOffsetAlignment: 64 };
     const calls = installNavigatorGpu(mockDevice().device, [], adapterLimits);
     await new WebGPUContext().init(null, { width: 8, height: 8 });
     const raised = calls.requestDevice[0]?.requiredLimits ?? {};
     const sorted = o => JSON.stringify(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
     assert(sorted(raised) === sorted({ maxStorageBuffersPerShaderStage: 16, maxStorageBufferBindingSize: 2147483644,
-        maxBufferSize: 2147483648 }), `requiredLimits ${JSON.stringify(raised)}`);
+        maxBufferSize: 2147483648, maxTextureArrayLayers: 2048 }), `requiredLimits ${JSON.stringify(raised)}`);
     const off = installNavigatorGpu(mockDevice().device, [], adapterLimits);
     await new WebGPUContext().init(null, { width: 8, height: 8, autoNegotiate: false });
     const none = off.requestDevice[0]?.requiredLimits ?? {};

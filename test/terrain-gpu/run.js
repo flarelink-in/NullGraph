@@ -12,7 +12,8 @@
 //   EH22 the extraction gate (E3.5): a corridor landscape and a stepped plateau, unlike it in every size, drawn through
 //        the same adapter: no hole, and the finest level within 1 mm of the query;
 //   EG7  the material's own bindings (NG-28, 1.3.3; docs/terrain-requests-design.md): a caller's uniform drawn and
-//        rewritten between frames, an unread binding kept, the receiver beside it, group 3, draw.batch moved.
+//        rewritten between frames, an unread binding kept, the receiver beside it, group 3, draw.batch moved;
+//   EG8  the atlas past 256 layers on a device init creates (NG-29, 1.3.3), and refused on the baseline device.
 // Two hosts, one file: `npm run test:gpu -- --only terrain`, `npm run test:gpu:browser -- --only terrain`.
 
 import { NullGraph, Camera } from '../../dist/index.js';
@@ -582,9 +583,69 @@ check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.st
         failed.length === 0, failed.length ? failed.join('; ') : 'both');
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// EG8 (NG-29, 1.3.3): a device init creates has the adapter's texture array layers, so an atlas of 512 tiles holds:
+// 512 distinct tiles set, the drawn ones last, in layers 300 and up, and the frame equal, pixel for pixel, to the
+// same view from a 256-tile atlas (layers from 0). With autoNegotiate: false, the same atlas is refused by name.
+// ---------------------------------------------------------------------------------------------------------------
+{
+    const adapterLayers = (await navigator.gpu.requestAdapter()).limits.maxTextureArrayLayers, layers = device.limits.maxTextureArrayLayers;
+    const target = device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = device.createTexture({ size: [W, H], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const pass = engine.createPass({
+        name: 'terrain atlas', isMainScreenPass: false,
+        colorAttachments: [{ view: target.createView(), clearValue: { r: 1, g: 0, b: 1, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    });
+    const { cell, local } = place(500, groundAt(500, 500) + 60, 500, 0.6, -0.5, 0.62);
+    const cover = [...wanted(cell, local).values()];
+    // other tiles first, to fill the atlas's low layers: level 5 of the camera's column and its east neighbour
+    const others = [];
+    for (let c = 0; c < 2 && others.length < 512 - cover.length; c++) for (let j = 0; j < 32 && others.length < 512 - cover.length; j++) for (let i = 0; i < 32 && others.length < 512 - cover.length; i++) {
+        const key = { column: { x: cell.x + BigInt(c), z: cell.z }, level: 5, i, j };
+        if (!cover.some(k => name(k) === name(key))) others.push(key);
+    }
+    const shot = async (atlasTiles, keys) => {
+        device.pushErrorScope('validation');
+        const d = await TerrainDraw.create(engine, pass, { recipe: RECIPE, atlasTiles, targetFormat: 'rgba8unorm' });
+        for (const k of keys) d.setTile(tileOf(k));
+        const resident = d.stats.residentTiles;
+        d.view(cell, local);
+        const drawn = d.stats.drawnTiles;
+        engine.render([pass]);
+        const rgba = await readTextureRGBA8(device, target, W, H, 'rgba8unorm');
+        d.destroy();
+        const e = await device.popErrorScope();
+        return { rgba, resident, drawn, error: e ? e.message.split('\n')[0] : '' };
+    };
+    let big = null, small = null, same = 0;
+    if (layers >= 512) {
+        big = await shot(512, [...others, ...cover]);
+        small = await shot(256, cover);
+        for (let q = 0; q < W * H * 4; q++) if (big.rgba[q] === small.rgba[q]) same++;
+        await saveImage('eg8-atlas-512', big.rgba, W, H);
+    }
+    target.destroy(); depth.destroy();
+    // the baseline device: WebGPU's 256 layers, and the same atlas refused before anything is made
+    const plain = new NullGraph();
+    const r = await plain.init(null, { width: 8, height: 8, autoNegotiate: false });
+    let refusal = r.success ? 'not refused' : r.error;
+    if (r.success) {
+        const p = plain.createPass({ name: 'plain', isMainScreenPass: true });
+        try { (await TerrainDraw.create(plain, p, { recipe: RECIPE, atlasTiles: 512 })).destroy(); } catch (e) { refusal = e.message; }
+        plain.device.destroy();
+    }
+    log(`EG8: maxTextureArrayLayers ${layers} (the adapter's ${adapterLayers}); ${big ? `512 tiles resident (${big.resident}), ${big.drawn} drawn from layers ${others.length} and up; ${same} of ${W * H * 4} bytes equal to the 256-tile atlas's frame${big.error ? `; ${big.error}` : ''}${small.error ? `; ${small.error}` : ''}` : 'no 512-layer atlas on this adapter'}; autoNegotiate: false: "${refusal}"`);
+    check('EG8: a device init creates has the adapter\'s texture array layers; a 512-tile atlas draws from layers above 256 what a 256-tile atlas draws (NG-29)',
+        layers === adapterLayers && (adapterLayers < 512 || (big.error === '' && small.error === '' && big.resident === 512 && big.drawn > 50 && others.length >= 300 && same === W * H * 4)),
+        big ? `${layers} layers; ${big.resident} resident, ${big.drawn} drawn; ${same} of ${W * H * 4} bytes equal` : `${layers} layers (the adapter's ${adapterLayers})`);
+    check('EG8: with autoNegotiate: false the device keeps 256 layers, and a 512-tile atlas is refused by name',
+        refusal === 'TerrainDraw: atlasTiles 512 is above this device\'s maxTextureArrayLayers (256). init raises it to the adapter\'s unless autoNegotiate is false; an adopted device must ask for it.', refusal);
+}
+
 // refusals by name (§10)
 let threw = '';
 try { await TerrainDraw.create(engine, screen, { recipe: RECIPE, material: { wgsl: 'fn colour() -> vec3f { return vec3f(1.0); }' } }); } catch (e) { threw = e.message; }
 check('a material without terrainColor is refused by name', /material WGSL does not define fn terrainColor\(p: vec3f, n: vec3f, w: vec4f\) -> vec3f/.test(threw), threw);
 draw.destroy(); posDraw.destroy();
-await finish(`EG1, EG2, EG3, EG6, EG7, EH22: all terrain GPU checks passed.`);
+await finish(`EG1, EG2, EG3, EG6, EG7, EG8, EH22: all terrain GPU checks passed.`);

@@ -322,3 +322,22 @@ checks that they bind groups 0 and 1 only, and run 1.3.2's shader.
 **Size:** the draw entry is 9,446 B min+gzip with T1 (1.3.2: 8,833 B), above the 9,400 B line, against the design's
 estimate of 300 to 450 B. The user raised the line to 9,700 B, for T1 and T2 together (§9).
 
+### T2, NG-29: the atlas past 256 layers
+
+**Built:**
+- `PROGRESSION_LIMITS` gains `maxTextureArrayLayers` (`src/core/WebGPUContext.ts`);
+- the atlas refusal names how to get more layers: `… (256). init raises it to the adapter's unless autoNegotiate is
+  false; an adopted device must ask for it.`
+
+**Checked:**
+- **H8,** headless: seen failing on the build without the limit, then passing.
+- **C7,** on the device: the core suite 22 of 22 on the three hosts (T3's matrix). Before it, one run on the GTX 1650,
+  with the laptop on battery at 16%, ended without its summary line and with no failed check; the four runs after it
+  passed 22 of 22.
+- **EG8,** the same on the three hosts:
+  - `maxTextureArrayLayers` is 2,048, the adapter's;
+  - a 512-tile atlas holds 512 tiles, and draws 132 of them from layers 339 to 511;
+  - its frame equals a 256-tile atlas's of the same view, byte for byte (518,400 of 518,400);
+  - with `autoNegotiate: false` the device has 256 layers, and the atlas is refused by name.
+- **The mutant,** the limit left out of core's build: caught by H8 and by EG8 ("256 layers (the adapter's 2048)").
+- **Size:** the draw entry is 9,501 B (the hint, 55 B), within the user's 9,700 B.

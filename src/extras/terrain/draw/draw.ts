@@ -18,7 +18,10 @@ import { selectTiles, terrainRanges, type DrawnTile, type TerrainView } from './
 export interface TerrainDrawOptions {
     /** For N, K and L; the draw generates nothing. */
     readonly recipe: TerrainRecipe;
-    /** Atlas capacity in tiles, 64 to 1,024 and within the device's maxTextureArrayLayers (default 256: 4.6 MB of heights, 4.3 MB of weights). */
+    /**
+     * Atlas capacity in tiles, 64 to 1,024 and within the device's maxTextureArrayLayers (default 256: 4.6 MB of heights,
+     * 4.3 MB of weights). A device init creates has the adapter's layers (1.3.3); WebGPU's default is 256.
+     */
     readonly atlasTiles?: number;
     /** Metres per level, coarsest first, each the double of the next (§6.4). Default: terrainRanges(K), 64 m finest. */
     readonly ranges?: readonly number[];
@@ -235,7 +238,7 @@ export class TerrainDraw {
         const ranges = options.ranges ?? terrainRanges(K);
         const limit = device.limits.maxTextureArrayLayers;
         if (!(Number.isInteger(capacity) && capacity >= 64 && capacity <= 1024)) throw new RangeError(`TerrainDraw: atlasTiles ${capacity} is not an integer from 64 to 1024.`);
-        if (capacity > limit) throw new RangeError(`TerrainDraw: atlasTiles ${capacity} is above this device's maxTextureArrayLayers (${limit}).`);
+        if (capacity > limit) throw new RangeError(`TerrainDraw: atlasTiles ${capacity} is above this device's maxTextureArrayLayers (${limit}). init raises it to the adapter's unless autoNegotiate is false; an adopted device must ask for it.`);
         if (!(morph >= 0.1 && morph <= 0.5)) throw new RangeError(`TerrainDraw: morph ${morph} is not in [0.1, 0.5].`);
         if (!Array.isArray(ranges) || ranges.length !== K + 1 || ranges.some((x, k) => !(x > 0) || (k > 0 && x * 2 !== ranges[k - 1]))) {
             throw new RangeError(`TerrainDraw: ranges must be ${K + 1} positive numbers, coarsest first, each the double of the next.`);

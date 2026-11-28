@@ -52,7 +52,7 @@ export const stamps: Stamp[] = [{
 
 type Cell = { x: bigint; y: bigint; z: bigint };
 type V3 = [number, number, number];
-const ATLAS = 256;                     // TerrainDraw's default: an engine-made device allows 256 array layers
+const ATLAS = 256;                     // TerrainDraw's default, which any device holds (WebGPU's default is 256 array layers)
 
 export async function groundInScene(engine: NullGraph, pass: RenderPassNode, seed: number) {
     const source = () => stamps, L = recipe.cellSize, K = recipe.finestLevel, ranges = terrainRanges(K);
@@ -224,7 +224,7 @@ It is pure CPU, so a data worker can use it to decide what to make, and bundles 
 | Option | Meaning | Default |
 |---|---|---|
 | `recipe` | The ground's recipe (its `N`, `K` and `L` size everything) | required |
-| `atlasTiles` | Resident tiles, 64 to 1,024, at most the device's `maxTextureArrayLayers` | 256 |
+| `atlasTiles` | Resident tiles, 64 to 1,024, at most the device's `maxTextureArrayLayers` (see [Streaming](#streaming)) | 256 |
 | `ranges` | Distances per level, coarsest first, each double the next | `terrainRanges(K)` |
 | `morph` | The outer share of each range given to the morph between levels | 0.3 |
 | `radius` | Columns drawn around the camera's: `(2R + 1)²` | 1 |
@@ -309,8 +309,11 @@ one E3.4 measured over a 6 km ride at 60 km/h, with one data worker making the t
 | The worker busy | 2.5–2.6% on average; 22–25% in its worst second (a column crossing) |
 | Tiles wanted at once | at most 177; with the lookahead, about 238 |
 
-The cover with the lookahead fits the 256 array layers that an engine-made device has, with little to spare. An app that
-creates its own device (`init(…, { device })`) can ask for more layers and raise `atlasTiles` up to 1,024.
+The cover with the lookahead fits the default 256-tile atlas, with little to spare. A recipe with more levels or longer
+ranges can need more: Axion measured 257 tiles for a 4,096 m cell with K = 7 and the default ranges. Since 1.3.3 a
+device that `init` creates has the adapter's `maxTextureArrayLayers` (2,048 on the measured desktop GPUs), so
+`atlasTiles` can go up to 1,024 there. WebGPU's default, 256, is what a device keeps with `autoNegotiate: false`, and
+what an adopted device (`init(…, { device })`) has unless its maker asked for more.
 
 ## Costs
 
@@ -329,7 +332,7 @@ Sizes, minified and gzipped:
 |---|---|
 | Generation alone | 7.6 KB |
 | `null-graph/terrain`, whole | 13.2 KB |
-| `null-graph/terrain/draw` | 9.4 KB |
+| `null-graph/terrain/draw` | 9.5 KB |
 | Selection alone | about 2 KB |
 
 ## Refusals
@@ -342,6 +345,7 @@ Everything is checked before work starts, and refused by name. Some examples:
 | A query past its budget | `TerrainSurface.contact: it needs 4 tiles not made yet, above maxNewTiles (1); prewarm the region before the tick, or raise maxNewTiles.` |
 | A point outside its cell | `TerrainSurface.support: p.x 1024 is not in [0, 1024); normalize the point into its cell.` |
 | The atlas full | `TerrainDraw: the atlas holds 256 tiles; raise atlasTiles or shorten the ranges.` |
+| An atlas above the device's layers | `TerrainDraw: atlasTiles 512 is above this device's maxTextureArrayLayers (256). init raises it to the adapter's unless autoNegotiate is false; an adopted device must ask for it.` |
 | A material without its function | `TerrainDraw: material WGSL does not define fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f.` |
 | A material's binding at the draw's group | `TerrainDraw: material declares @group(1); its bindings must be at group 2 (material.group).` |
 | A material's declarations and entries apart | `TerrainDraw: material.entries bind 0, 2; its declarations at group 2 are 0, 1.` |

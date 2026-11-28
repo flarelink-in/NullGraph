@@ -122,10 +122,12 @@ every candidate is checked against the adapter's support list first, so it can o
 optional capability, never fail init. Set `autoNegotiate: false` to request only your explicit
 `desiredFeatures`.
 
-It also raises three **limits** to the adapter's own values (`PROGRESSION_LIMITS`):
-`maxStorageBuffersPerShaderStage`, `maxStorageBufferBindingSize` and `maxBufferSize`. Without
-that, a device gets WebGPU's defaults whatever the GPU offers: 8 storage buffers per stage and
-128 MB bindings, where current desktop GPUs report 16 and about 2 GB. The list is curated, not
+It also raises four **limits** to the adapter's own values (`PROGRESSION_LIMITS`):
+`maxStorageBuffersPerShaderStage`, `maxStorageBufferBindingSize`, `maxBufferSize` and (1.3.3)
+`maxTextureArrayLayers`. Without that, a device gets WebGPU's defaults whatever the GPU offers: 8
+storage buffers per stage, 128 MB bindings and 256 texture array layers, where current desktop
+GPUs report 16, about 2 GB and 2,048. The last is for the terrain's atlas past 256 tiles
+([terrain.md](./terrain.md)). The list is curated, not
 "every limit", because the spec warns that better limits can cost performance on some
 implementations. Read the result on `engine.device.limits`. Modules size against those limits and
 refuse above them with a named error, so code that needs more than the defaults fails loudly on a
