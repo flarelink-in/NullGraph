@@ -10,7 +10,9 @@
 //   EG6  shadows (E3.3): a ridge's shadow where the surface query puts it (silhouette agreement), no acne, and the
 //        casters' lifecycle (once per cascade, idempotent, removed by destroy, the atlas path refused);
 //   EH22 the extraction gate (E3.5): a corridor landscape and a stepped plateau, unlike it in every size, drawn through
-//        the same adapter: no hole, and the finest level within 1 mm of the query.
+//        the same adapter: no hole, and the finest level within 1 mm of the query;
+//   EG7  the material's own bindings (NG-28, 1.3.3; docs/terrain-requests-design.md): a caller's uniform drawn and
+//        rewritten between frames, an unread binding kept, the receiver beside it, group 3, draw.batch moved.
 // Two hosts, one file: `npm run test:gpu -- --only terrain`, `npm run test:gpu:browser -- --only terrain`.
 
 import { NullGraph, Camera } from '../../dist/index.js';
@@ -380,23 +382,28 @@ check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.st
         for (const key of keys.values()) { colorDraw.removeTile(key); where.removeTile(key); }
         return { rgba, P, cell };
     };
-    let compared = 0, agree = 0, castShadow = 0, litPixels = 0, litBright = 0;
-    const started = performance.now();
-    for (const v of views) {
-        const { rgba, P, cell } = await shoot(shade, v);
-        await saveImage(`eg6-shadow-${v[0]}-${v[1]}`, rgba, W, H);
-        for (let q = 0; q < W * H; q++) {
-            if (P[q * 4 + 3] !== 1) continue;
-            const x = P[q * 4] + Number(cell.x) * L, z = P[q * 4 + 2] + Number(cell.z) * L, gpuLit = rgba[q * 4] > 127;
-            if (z < 470 || z > 530 || x < 430 || x > 570) continue;         // the middle of the ridge's length, and beside it
-            if ((x > 506 && x < 520) || x > 540) { litPixels++; if (rgba[q * 4] > 229) litBright++; }   // its east flank, and the ground east of it
-            const here = sunlit(x, z);
-            if (here === null || sunlit(x - MARGIN, z) !== here || sunlit(x + MARGIN, z) !== here) continue;   // the shadow's edge runs along z
-            compared++;
-            if (here === gpuLit) agree++;
-            if (!here) castShadow++;
+    /** The measure over the four views, for a colour draw that writes terrainShadow as white (lit) or black. */
+    const measure = async (colorDraw, tag) => {
+        const m = { compared: 0, agree: 0, castShadow: 0, litPixels: 0, litBright: 0 };
+        for (const v of views) {
+            const { rgba, P, cell } = await shoot(colorDraw, v);
+            await saveImage(`${tag}-${v[0]}-${v[1]}`, rgba, W, H);
+            for (let q = 0; q < W * H; q++) {
+                if (P[q * 4 + 3] !== 1) continue;
+                const x = P[q * 4] + Number(cell.x) * L, z = P[q * 4 + 2] + Number(cell.z) * L, gpuLit = rgba[q * 4] > 127;
+                if (z < 470 || z > 530 || x < 430 || x > 570) continue;         // the middle of the ridge's length, and beside it
+                if ((x > 506 && x < 520) || x > 540) { m.litPixels++; if (rgba[q * 4] > 229) m.litBright++; }   // its east flank, and the ground east of it
+                const here = sunlit(x, z);
+                if (here === null || sunlit(x - MARGIN, z) !== here || sunlit(x + MARGIN, z) !== here) continue;   // the shadow's edge runs along z
+                m.compared++;
+                if (here === gpuLit) m.agree++;
+                if (!here) m.castShadow++;
+            }
         }
-    }
+        return m;
+    };
+    const started = performance.now();
+    const { compared, agree, castShadow, litPixels, litBright } = await measure(shade, 'eg6-shadow');
     const cpuMs = performance.now() - started;
     log(`EG6: ${compared} pixels against the surface query's sun rays (${castShadow} in the ridge's cast shadow), ${agree} agree; ${litPixels} pixels on the sun-facing flank and ground east, ${litBright} bright; ${cpuMs.toFixed(0)} ms`);
     check('EG6: the ridge\'s shadow is where the surface query puts it, beyond a 0.5 m margin of its edge (silhouette agreement)', compared > 2000 && castShadow > 200 && agree === compared, `${agree} of ${compared}, ${castShadow} in the cast shadow`);
@@ -417,7 +424,24 @@ check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.st
         const x = P[q * 4] + Number(cell.x) * L, z = P[q * 4 + 2] + Number(cell.z) * L;
         if (z >= 470 && z <= 530 && x > 459 && x < 474) { band++; if (rgba[q * 4] > 229) bandLit++; }
     }
-    bare.destroy(); where.destroy(); shadows.destroy();
+    bare.destroy();
+    // EG7c (NG-28): the receiver at group 1 beside a material's own uniform at group 2, white: EG6's measure again
+    const white = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(white, 0, new Float32Array([1, 1, 1, 1]));
+    device.pushErrorScope('validation');
+    const tinted = await TerrainDraw.create(engine, lit, { recipe: RIDGE, targetFormat: 'rgba8unorm', shadows, material: {
+        bindings: '@group(2) @binding(0) var<uniform> tint: vec4f;',
+        wgsl: 'fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f { return vec3f(terrainShadow(p)) * tint.rgb; }',
+        entries: [{ binding: 0, resource: { buffer: white } }] } });
+    await tinted.casters(shadows);
+    const t = await measure(tinted, 'eg7c-shadow');
+    const tintedError = await device.popErrorScope();
+    tinted.destroy(); white.destroy();
+    log(`EG7c: ${t.compared} pixels against the sun rays (${t.castShadow} in the cast shadow), ${t.agree} agree; ${t.litBright} of ${t.litPixels} bright`);
+    check('EG7c: a material at group 2 beside the receiver at group 1: the ridge\'s shadow where the query puts it, no acne, no WebGPU error (NG-28)',
+        !tintedError && t.compared > 2000 && t.castShadow > 200 && t.agree === t.compared && t.litPixels > 500 && t.litBright / t.litPixels >= 0.99,
+        `${tintedError ? tintedError.message.split('\n')[0] + '; ' : ''}${t.agree} of ${t.compared}, ${t.castShadow} in the cast shadow; ${t.litBright} of ${t.litPixels} bright`);
+    where.destroy(); shadows.destroy();
     log(`EG6 lifecycle: cascade batches ${before} → ${during} → ${after}; refused: ${[refusedOther, refusedAtlasCast, refusedAtlasReceive, refusedCut].map(m => `"${m}"`).join(', ')}; after destroy, ${bandLit} of ${band} pixels where the shadow was are lit`);
     check('EG6: casters() adds one batch per cascade, once, even when calls overlap; destroy() removes them, also during the compile (lifecycle)',
         overlap === 'not refused' && during.every((c, k) => c === before[k] + 1) && after.every((c, k) => c === before[k]) && refusedCut === 'TerrainDraw: it was destroyed.' && band > 200 && bandLit === band,
@@ -427,6 +451,94 @@ check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.st
     check('EG6: another ShadowSystem, and one in the atlas path (casting or receiving), are refused by name',
         /already casts into another ShadowSystem/.test(refusedOther) && /^TerrainDraw\.casters: this ShadowSystem uses the shadow atlas/.test(refusedAtlasCast) && /^TerrainDraw: options\.shadows uses the shadow atlas/.test(refusedAtlasReceive),
         [refusedOther, refusedAtlasCast, refusedAtlasReceive].join(' | '));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// EG7 (NG-28, 1.3.3; docs/terrain-requests-design.md §5): the material's own bindings. A material returning a caller's
+// uniform colour draws it, and a queue write between frames draws the new one with no call to the draw (a); one
+// declaring a uniform, a storage buffer, a texture and a sampler, reading only the uniform, binds and draws (b), so the
+// references to each kind compile; at group 3, group 2 empty (d); draw.batch moved to the front of its pass draws (e).
+// EG7c, beside the receiver, is in EG6's block.
+// ---------------------------------------------------------------------------------------------------------------
+{
+    const target = device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = device.createTexture({ size: [W, H], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const pass = engine.createPass({
+        name: 'terrain material', isMainScreenPass: false,
+        colorAttachments: [{ view: target.createView(), clearValue: { r: 1, g: 0, b: 1, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    });
+    const tint = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const spare = device.createBuffer({ size: 64, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const spareTex = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING });
+    const spareSampler = device.createSampler();
+    const paint = rgb => device.queue.writeBuffer(tint, 0, new Float32Array([...rgb, 1]));
+    // withSpare: a storage buffer, a texture and a sampler too, none of them read (each kept by its own reference)
+    const material = (group, withSpare) => ({
+        group,
+        bindings: `@group(${group}) @binding(0) var<uniform> tint: vec4f;${withSpare ? `
+@group(${group}) @binding(1) var<storage, read> spare: array<f32>;
+@group(${group}) @binding(2) var spareTex: texture_2d<f32>;
+@group(${group}) @binding(3) var spareSampler: sampler;` : ''}`,
+        wgsl: 'fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f { return tint.rgb; }',
+        entries: [{ binding: 0, resource: { buffer: tint } }, ...(withSpare ? [{ binding: 1, resource: { buffer: spare } },
+            { binding: 2, resource: spareTex.createView() }, { binding: 3, resource: spareSampler }] : [])],
+    });
+    const { cell, local } = place(500, groundAt(500, 500) + 60, 500, 0.6, -0.5, 0.62);
+    const keys = [...wanted(cell, local).values()];
+    /** A frame: its ground's pixels, and those of the colour rgb (0–1) within 1 of 255. `again`: no call to the draw. */
+    const frame = async (d, rgb, again = false) => {
+        if (!again) { for (const k of keys) d.setTile(tileOf(k)); d.view(cell, local); }
+        engine.render([pass]);
+        const px = await readTextureRGBA8(device, target, W, H, 'rgba8unorm');
+        let ground = 0, match = 0;
+        for (let q = 0; q < W * H; q++) {
+            if (px[q * 4] === 255 && px[q * 4 + 1] === 0 && px[q * 4 + 2] === 255) continue;
+            ground++;
+            if (rgb.every((c, i) => Math.abs(px[q * 4 + i] - c * 255) <= 1)) match++;
+        }
+        return { ground, match };
+    };
+    const scoped = async f => { device.pushErrorScope('validation'); const out = await f(); const e = await device.popErrorScope(); return { ...out, error: e ? e.message.split('\n')[0] : '' }; };
+    const all = r => r.error === '' && r.ground > (W * H) / 4 && r.match === r.ground;
+    const said = r => `${r.match} of ${r.ground} ground pixels${r.error ? `; ${r.error}` : ''}`;
+    const A = [0.2, 0.6, 0.4], B = [0.9, 0.1, 0.3];
+
+    const a = await scoped(async () => {
+        paint(A);
+        const d = await TerrainDraw.create(engine, pass, { recipe: RECIPE, targetFormat: 'rgba8unorm', material: material(2, false) });
+        const first = await frame(d, A);
+        paint(B);
+        const second = await frame(d, B, true);
+        d.destroy();
+        return { first, second };
+    });
+    const b = await scoped(async () => {
+        paint(A);
+        const d = await TerrainDraw.create(engine, pass, { recipe: RECIPE, targetFormat: 'rgba8unorm', material: material(2, true) });
+        const r = await frame(d, A); d.destroy(); return r;
+    });
+    const g3 = await scoped(async () => {
+        paint(B);
+        const d = await TerrainDraw.create(engine, pass, { recipe: RECIPE, targetFormat: 'rgba8unorm', material: material(3, false) });
+        const r = await frame(d, B); d.destroy(); return r;
+    });
+    const e = await scoped(async () => {
+        paint(A);
+        const empty = await TerrainDraw.create(engine, pass, { recipe: RECIPE, targetFormat: 'rgba8unorm', material: material(2, false) });
+        const d = await TerrainDraw.create(engine, pass, { recipe: RECIPE, targetFormat: 'rgba8unorm', material: material(2, false) });
+        pass.batches.splice(pass.batches.indexOf(d.batch), 1); pass.batches.unshift(d.batch);   // an engine orders its batches
+        const moved = pass.batches[0] === d.batch && pass.batches[1] === empty.batch;
+        const r = await frame(d, A); d.destroy(); empty.destroy();
+        return { ...r, moved, left: pass.batches.length };
+    });
+    tint.destroy(); spare.destroy(); spareTex.destroy(); target.destroy(); depth.destroy();
+    log(`EG7: (a) ${said({ ...a.first, error: a.error })}, then after one queue write ${said(a.second)}; (b) ${said(b)}; (d) ${said(g3)}; (e) ${said(e)}`);
+    check('EG7a: a material reading a caller\'s uniform draws its colour; a queue write between frames draws the new one with no call to the draw (NG-28)',
+        all({ ...a.first, error: a.error }) && all({ ...a.second, error: '' }) && a.second.ground === a.first.ground, `${said({ ...a.first, error: a.error })}; then ${said(a.second)}`);
+    check('EG7b: a material declaring a uniform, a storage buffer, a texture and a sampler, reading only the uniform, binds and draws', all(b), said(b));
+    check('EG7d: a material at group 3, group 2 empty, draws with no WebGPU error', all(g3), said(g3));
+    check('EG7e: draw.batch moved to the front of its pass draws, and destroy() removes it', all(e) && e.moved && e.left === 0, `${said(e)}; moved ${e.moved}; ${e.left} batches left`);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -475,4 +587,4 @@ let threw = '';
 try { await TerrainDraw.create(engine, screen, { recipe: RECIPE, material: { wgsl: 'fn colour() -> vec3f { return vec3f(1.0); }' } }); } catch (e) { threw = e.message; }
 check('a material without terrainColor is refused by name', /material WGSL does not define fn terrainColor\(p: vec3f, n: vec3f, w: vec4f\) -> vec3f/.test(threw), threw);
 draw.destroy(); posDraw.destroy();
-await finish(`EG1, EG2, EG3, EG6, EH22: all terrain GPU checks passed.`);
+await finish(`EG1, EG2, EG3, EG6, EG7, EH22: all terrain GPU checks passed.`);

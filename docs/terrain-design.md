@@ -401,6 +401,8 @@ As built in E2 (2026-11-27), with the refinements above: `recovery`, `surfaceHit
 ```ts
 // As built in E3.2 (Results, "E3.2"): also `radius` (columns around the camera's, 1), `targetFormat` (a pass that is not
 // the screen), and `debug: 'position'` (each pixel's position, for EG2). `view` returns the drawn tiles; `casters` is E3.3's.
+// 1.3.3 (Axion's NG-28, `terrain-requests-design.md`): `material` also takes `bindings`, `entries` and `group`, and the
+// colour batch is public, `readonly batch`.
 export interface TerrainDrawOptions {
     readonly recipe: TerrainRecipe;                 // for N, K and L; the draw generates nothing
     readonly atlasTiles?: number;                   // capacity, 64 to 1,024 (default 256: 4.6 MB of heights, 4.3 MB of weights)
@@ -717,6 +719,8 @@ The model and the renderer are `test/spikes/terrain/lib/lod.js` and `s12/gpu.js`
 - **The material hook:** the game's WGSL defines `fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f`. The
   default mixes four colours by the weights.
   - The look is the game's, by Axion's ownership rule. Triplanar textures wait until a look pulls them (Q7).
+  - **1.3.3:** the material's own bindings at group 2 or 3 (Axion's NG-28), and the atlas past 256 layers on a device
+    `init` creates (NG-29): [`terrain-requests-design.md`](./terrain-requests-design.md).
 - **Shadows.** `casters()` registers batches once per cascade pass from `getCascade(k)`, with `cameraBuffer` set to
   the cascade's camera. Registration is idempotent; `destroy()` removes owned batches/resources. Selection, edge
   masks and morph distances still use the main camera, not the light camera. Include resident off-screen casters

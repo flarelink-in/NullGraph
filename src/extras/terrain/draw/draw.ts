@@ -26,8 +26,8 @@ export interface TerrainDrawOptions {
     readonly morph?: number;
     /** Columns around the camera's drawn: (2R + 1)², R 0 to 15 (1, Axion's streaming radius). */
     readonly radius?: number;
-    /** WGSL defining fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f (Q7). Default: four colours by the weights, lit by a fixed sun. */
-    readonly material?: { readonly wgsl: string };
+    /** The game's look (Q7): terrainColor, and its own bindings (1.3.3). Default: four colours by the weights, lit by a fixed sun. */
+    readonly material?: TerrainMaterial;
     /** The pass's color format, when it is not the engine's screen. */
     readonly targetFormat?: GPUTextureFormat;
     /** As the pass's (default 'depth24plus'). */
@@ -40,6 +40,23 @@ export interface TerrainDrawOptions {
      * terrainShadow returns 1. The system's update(camera) and passes are the app's, as for any receiver.
      */
     readonly shadows?: ShadowSystem;
+}
+
+/**
+ * The game's look (Q7; its bindings, Axion's NG-28, in 1.3.3: docs/terrain-requests-design.md). Declarations go at
+ * `group`, in `bindings` or `wgsl`; each stays in the pipeline's layout whether terrainColor reads it or not, and
+ * `entries` gives each one's resource. They are bound once, at create, and stay the caller's: write them through the
+ * queue, and keep them alive while the draw is. The casters run no material.
+ */
+export interface TerrainMaterial {
+    /** WGSL defining fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f. It may call fn terrainShadow(p: vec3f) -> f32. */
+    readonly wgsl: string;
+    /** WGSL emitted as it is before `wgsl`: the declarations at `group`, and their structs. */
+    readonly bindings?: string;
+    /** A resource for each binding declared at `group`, no more and no fewer. */
+    readonly entries?: readonly GPUBindGroupEntry[];
+    /** The declarations' bind group, 2 to device.limits.maxBindGroups − 1 (2). Groups 0 and 1 are the draw's. */
+    readonly group?: number;
 }
 
 export interface TerrainDrawStats { drawnTiles: number; residentTiles: number; morphingTiles: number }
@@ -58,7 +75,29 @@ type Mode = 'color' | 'position' | 'caster';
 /** A ShadowSystem in the atlas path (atlasSize) has views, not cascades: the terrain casts and receives cascades only. */
 const ATLAS_REFUSED = (who: string) => `${who} uses the shadow atlas (atlasSize); the terrain casts into and receives the cascades only, so give it a ShadowSystem without atlasSize.`;
 
-function shader(mode: Mode, material: string, receive: boolean): string {
+/**
+ * NG-28: a material's own bindings, checked before anything compiles (docs/terrain-requests-design.md §4.3). Comments
+ * removed, every @group in its WGSL must be its group, and its entries must bind exactly the bindings it declares.
+ * Returns the references that keep each declaration in the auto layout (`&` for a buffer), or null for none.
+ */
+function materialBindings(m: TerrainMaterial | undefined, maxBindGroups: number): { group: number; entries: readonly GPUBindGroupEntry[]; keep: string } | null {
+    const g = m?.group ?? 2, top = maxBindGroups - 1, no = (why: string): never => { throw new RangeError(`TerrainDraw: material${why}`); };
+    if (!(Number.isInteger(g) && g >= 2 && g <= top)) no(`.group ${g} must be a whole number from 2 to ${top} (device.limits.maxBindGroups − 1): groups 0 and 1 are the draw's.`);
+    const code = `${m?.bindings ?? ''}\n${m?.wgsl ?? ''}`.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
+    // (a group that is not a literal, @group(G), is refused here too: it is not the number g)
+    for (const [, n] of code.matchAll(/@group\s*\(\s*([^)]*?)\s*\)/g)) if (+n !== g) no(` declares @group(${n}); its bindings must be at group ${g} (material.group).`);
+    const decls = [...code.matchAll(/@(group|binding)\s*\(\s*(\d+)\s*\)\s*@(?:group|binding)\s*\(\s*(\d+)\s*\)\s*var\s*(<[^>]*>)?\s*(\w+)/g)]
+        .map(d => ({ binding: +d[d[1] === 'group' ? 3 : 2], ref: (d[4] ? '&' : '') + d[5] }));
+    const entries = m?.entries ?? [];
+    if (!Array.isArray(entries)) no('.entries must be an array of GPUBindGroupEntry.');
+    const want = decls.map(d => d.binding).sort((a, b) => a - b), got = entries.map(e => e.binding).sort((a, b) => a - b);
+    if (want.length && !got.length) no(` declares bindings ${want.join(', ')} at group ${g} but gives no entries.`);
+    if (got.length && !want.length) no(` gives entries but declares no binding at group ${g}.`);
+    if (want.join() !== got.join()) no(`.entries bind ${got.join(', ')}; its declarations at group ${g} are ${want.join(', ')}.`);
+    return decls.length ? { group: g, entries, keep: `if (false) { ${decls.map(d => `_ = ${d.ref};`).join(' ')} }` } : null;
+}
+
+function shader(mode: Mode, material: string, receive: boolean, bindings = '', keep = ''): string {
     return `${CAMERA_WGSL}
 struct Inst { layer: u32, level: u32, i: u32, j: u32, edges: u32, pad: u32, x0: f32, z0: f32 };
 struct TerrainU { local: vec3f, baseY: f32, sK: f32, N: u32, K: u32, QK: u32, starts: array<vec4f, 3>, inv: array<vec4f, 3> };
@@ -139,10 +178,10 @@ struct Out { @builtin(position) clip: vec4f, @location(0) p: vec3f, @location(1)
 }
 ${receive ? SHADOW_STRUCTS_WGSL + buildShadowBindingsWGSL(1, 3) + SHADOW_SAMPLING_WGSL + '\nfn terrainShadow(p: vec3f) -> f32 { return sampleShadow(p); }' : 'fn terrainShadow(p: vec3f) -> f32 { return 1.0; }'}
 
-${material}
+${bindings ? `${bindings}\n\n` : ''}${material}
 
 @fragment fn fs_main(i: Out) -> @location(0) vec4f {
-    ${receive ? '// the receiver bindings stay in the auto layout whatever the material does (a reference is enough; it never runs)\n    if (false) { _ = terrainShadow(i.p); }\n    ' : ''}${mode === 'position' ? 'return vec4f(i.p, 1.0);' : 'return vec4f(terrainColor(i.p, normalize(i.n), i.w), 1.0);'}
+    ${receive ? '// the receiver bindings stay in the auto layout whatever the material does (a reference is enough; it never runs)\n    if (false) { _ = terrainShadow(i.p); }\n    ' : ''}${keep ? `${keep}\n    ` : ''}${mode === 'position' ? 'return vec4f(i.p, 1.0);' : 'return vec4f(terrainColor(i.p, normalize(i.n), i.w), 1.0);'}
 }`}
 `;
 }
@@ -164,6 +203,11 @@ const tileKey = (k: TileKey) => `${k.column.x},${k.column.z},${k.level},${k.i},$
 
 export class TerrainDraw {
     readonly stats: TerrainDrawStats = { drawnTiles: 0, residentTiles: 0, morphingTiles: 0 };
+    /**
+     * The colour batch (1.3.3, NG-28), in its pass's `batches`: an engine may move it within that array to order it
+     * among its own. Its pipeline, buffers and bind groups are the draw's, and destroy() removes it.
+     */
+    readonly batch: RenderBatch;
     private readonly slots = new Map<string, { slot: number; tile: Tile }>();
     private readonly free: number[] = [];
     private readonly columnRange = new Map<string, [number, number]>();
@@ -173,11 +217,12 @@ export class TerrainDraw {
     private destroyed = false;
     private casting: { shadows: ShadowSystem; batches: { pass: RenderPassNode; batch: RenderBatch }[]; ready: Promise<void> } | null = null;
 
-    private constructor(private readonly engine: NullGraph, private readonly pass: RenderPassNode, private readonly batch: RenderBatch,
+    private constructor(private readonly engine: NullGraph, private readonly pass: RenderPassNode, batch: RenderBatch,
         private readonly r: TerrainRecipe, private readonly capacity: number, private readonly ranges: readonly number[], private readonly starts: Float32Array,
         private readonly radius: number, private readonly heights: GPUTexture, private readonly weightsTex: GPUTexture,
         private readonly ubo: GPUBuffer, private readonly owned: GPUBuffer[],
         private readonly vbo: GPUBuffer, private readonly ibo: GPUBuffer, private readonly indexCount: number) {
+        this.batch = batch;
         for (let s = capacity - 1; s >= 0; s--) this.free.push(s);
         this.instData = new ArrayBuffer(capacity * STRIDE * 4);
         this.words = new Uint32Array(this.instData); this.floats = new Float32Array(this.instData);
@@ -198,10 +243,12 @@ export class TerrainDraw {
         if (!(Number.isInteger(radius) && radius >= 0 && radius <= 15)) throw new RangeError(`TerrainDraw: radius ${radius} is not an integer from 0 to 15.`);
         const material = options.material?.wgsl ?? DEFAULT_MATERIAL;
         if (!MATERIAL_SIGNATURE.test(material)) throw new RangeError('TerrainDraw: material WGSL does not define fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f.');
+        const own = materialBindings(options.material, device.limits.maxBindGroups ?? 4);
         if (options.shadows?.isAtlas) throw new RangeError(ATLAS_REFUSED('TerrainDraw: options.shadows'));
 
         const pipeline = await engine.compileRenderPipelineAsync(pass, {
-            label: options.debug ? 'terrain (positions)' : 'terrain', shaderCode: shader(options.debug === 'position' ? 'position' : 'color', material, !!options.shadows), cullMode: 'back',
+            label: options.debug ? 'terrain (positions)' : 'terrain', cullMode: 'back',
+            shaderCode: shader(options.debug === 'position' ? 'position' : 'color', material, !!options.shadows, options.material?.bindings, own?.keep),
             vertexLayouts: [{ arrayStride: 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'uint16x2' }] }],
             ...(options.targetFormat ? { targetFormat: options.targetFormat } : {}), ...(options.depthFormat ? { depthFormat: options.depthFormat } : {}),
         });
@@ -220,6 +267,11 @@ export class TerrainDraw {
             { binding: 2, resource: weights.createView({ dimension: '2d-array' }) },
             ...(options.shadows ? options.shadows.receiverEntries(3) : []),
         ], 1);
+        if (own) {
+            // an empty group below the material's, so that none is left unset; then the caller's entries, as they are
+            for (let k = 2; k < own.group; k++) engine.setRenderPassBindGroup(batch, [], k);
+            engine.setRenderPassBindGroup(batch, [...own.entries], own.group);
+        }
         // the morph bands in f32, as the vertex stage reads them: start_k = r_k (1 − morph), inv_k = 1 / (r_k − start_k)
         const f = Math.fround, starts = new Float32Array(12), inv = new Float32Array(12);
         for (let k = 0; k <= K; k++) { starts[k] = f(ranges[k] * (1 - morph)); inv[k] = f(1 / f(ranges[k] - starts[k])); }

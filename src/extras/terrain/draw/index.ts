@@ -3,5 +3,5 @@
 
 export type { DrawnTile, SelectOptions, TerrainView } from './select';
 export { EDGE_EAST, EDGE_NORTH, EDGE_SOUTH, EDGE_WEST, selectTiles, terrainRanges } from './select';
-export type { TerrainDrawOptions, TerrainDrawStats } from './draw';
+export type { TerrainDrawOptions, TerrainDrawStats, TerrainMaterial } from './draw';
 export { TerrainDraw } from './draw';

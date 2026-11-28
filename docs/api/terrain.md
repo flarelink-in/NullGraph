@@ -228,7 +228,7 @@ It is pure CPU, so a data worker can use it to decide what to make, and bundles 
 | `ranges` | Distances per level, coarsest first, each double the next | `terrainRanges(K)` |
 | `morph` | The outer share of each range given to the morph between levels | 0.3 |
 | `radius` | Columns drawn around the camera's: `(2R + 1)²` | 1 |
-| `material` | `{ wgsl }` defining `fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f` | Four colours by the weights |
+| `material` | `{ wgsl, bindings?, entries?, group? }`: `wgsl` defines `fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f`; the rest are its own bindings (below) | Four colours by the weights |
 | `targetFormat`, `depthFormat` | The pass's formats | the pass's; `depth24plus` |
 | `shadows` | A `ShadowSystem` to receive | none |
 | `debug` | `'position'`: write each pixel's cell-relative position to an `rgba32float` target | none |
@@ -238,12 +238,53 @@ It is pure CPU, so a data worker can use it to decide what to make, and bundles 
   refuses by name.
 - **`view(cell, local)`:** once a frame, with the camera's cell and position. It selects among the resident tiles,
   writes the instances, and returns the drawn tiles. `stats` gives `drawnTiles`, `residentTiles` and `morphingTiles`.
+- **`draw.batch`** (1.3.3): the colour batch, in the pass's `batches`. An engine that orders its own batches may move
+  it within that array, for example among its opaque ones. Its pipeline, buffers and bind groups are the draw's.
 - **`destroy()`:** releases the pipeline's batch, the atlas, the grid and any caster batches.
 
 **The material** is the game's WGSL:
 - `p` is the position relative to the camera's cell, `n` the normal, and `w` the four material weights (0–1).
 - It may call `fn terrainShadow(p: vec3f) -> f32`: 1 lit, 0 shadowed, and always 1 without `options.shadows`.
 - A material that ignores it still works.
+
+**The material's own bindings** (1.3.3) let it read the game's uniforms: a sun that moves through the day, fog, a
+palette.
+
+```ts
+const sky = engine.device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const draw = await TerrainDraw.create(engine, pass, { recipe, material: {
+    bindings: `struct Sky { sun: vec3f, warmth: f32, fog: vec4f };
+@group(2) @binding(0) var<uniform> sky: Sky;`,
+    wgsl: `fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f {
+    let lit = max(dot(n, sky.sun), 0.0) * terrainShadow(p);
+    let c = mix(vec3f(0.31, 0.45, 0.20), vec3f(0.43, 0.41, 0.39), w.z) * (0.3 + 0.7 * lit);
+    return mix(c, sky.fog.rgb, clamp(length(p) * sky.fog.w, 0.0, 1.0));
+}`,
+    entries: [{ binding: 0, resource: { buffer: sky } }],
+} });
+// each frame, or whenever the hour changes: the next frame draws it, with no call to the draw
+engine.device.queue.writeBuffer(sky, 0, new Float32Array([0.4, 0.8, 0.3, 1, 0.7, 0.75, 0.8, 0.0005]));
+```
+
+- **Where:** declarations go at `group`, 2 by default, in `bindings` or in `wgsl`. `bindings` is emitted as it is,
+  before `wgsl`. Groups 0 and 1 are the draw's (the receiver of `options.shadows` is group 1), so `group` is 2 to
+  `device.limits.maxBindGroups − 1`, which is 3 on a device with WebGPU's defaults. At group 3, group 2 is bound empty.
+- **Kept, read or not:** every declaration stays in the pipeline's layout even when `terrainColor` does not read it.
+  So `entries` always match.
+- **`entries`:** a resource for each binding declared at `group`, no more and no fewer. They are bound once, at
+  `create`.
+- **The caller's:** the draw never writes, copies or destroys them. Write them through the queue, and keep them alive
+  while the draw is.
+- **Not in the casters:** the shadow casters run no material.
+- **Names the draw's shader already declares,** which a material must not declare again: `Camera`, `camera`, `Inst`,
+  `insts`, `TerrainU`, `T`, `heights`, `weights`, `startOf`, `invOf`, `heightAt`, `canon`, `V`, `vertexAt`, `Out`,
+  `vs_main`, `fs_main` and `terrainShadow`. With `options.shadows`, also the shadow receiver's names, such as
+  `sampleShadow`. A repeat fails the compile, and `create` rejects with the device's message.
+- **Refused by name before anything compiles:**
+  - a `group` outside that range;
+  - a `@group(n)` at another group, in `bindings` or `wgsl`, comments aside;
+  - declarations without `entries`, `entries` without declarations, or `entries` whose binding numbers differ from
+    the declarations'.
 
 **Shadows:**
 - **Casting:** `await draw.casters(shadows)` puts the terrain in each cascade of a Phase 1 `ShadowSystem`, using the
@@ -288,7 +329,7 @@ Sizes, minified and gzipped:
 |---|---|
 | Generation alone | 7.6 KB |
 | `null-graph/terrain`, whole | 13.2 KB |
-| `null-graph/terrain/draw` | 8.8 KB |
+| `null-graph/terrain/draw` | 9.4 KB |
 | Selection alone | about 2 KB |
 
 ## Refusals
@@ -302,6 +343,8 @@ Everything is checked before work starts, and refused by name. Some examples:
 | A point outside its cell | `TerrainSurface.support: p.x 1024 is not in [0, 1024); normalize the point into its cell.` |
 | The atlas full | `TerrainDraw: the atlas holds 256 tiles; raise atlasTiles or shorten the ranges.` |
 | A material without its function | `TerrainDraw: material WGSL does not define fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f.` |
+| A material's binding at the draw's group | `TerrainDraw: material declares @group(1); its bindings must be at group 2 (material.group).` |
+| A material's declarations and entries apart | `TerrainDraw: material.entries bind 0, 2; its declarations at group 2 are 0, 1.` |
 | A shadow system in the atlas path | `TerrainDraw.casters: this ShadowSystem uses the shadow atlas (atlasSize); …` |
 
 ## Limits

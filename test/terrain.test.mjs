@@ -390,8 +390,10 @@ test('EH10: the entry bundles alone with no GPU code; an app importing neither e
     const gzDraw = gzipSync(drawAlone.contents).length;
     console.log(`        EH10: null-graph/terrain/draw ${drawAlone.contents.length} B min, ${gzDraw} B min+gzip`);
     // the draw entry's line, with E3.3's shadows and E3.5's leaner shadow import: 8,833 B measured, 9,400 B (about 6%
-    // above), approved by the user on 2026-11-27 ("9,400 B (Recommended)")
-    assert.ok(gzDraw <= 9400, `null-graph/terrain/draw is ${gzDraw} B min+gzip, above its 9,400 B line`);
+    // above), approved by the user on 2026-11-27 ("9,400 B (Recommended)"). 1.3.3's material bindings (NG-28) bring it
+    // to 9,446 B and the atlas refusal's hint (NG-29) to 9,501 B: 9,700 B (about 2% above), the user's on 2026-11-28
+    // ("9,700 B (Recommended)"; docs/terrain-requests-design.md)
+    assert.ok(gzDraw <= 9700, `null-graph/terrain/draw is ${gzDraw} B min+gzip, above its 9,700 B line`);
     const gz = gzipSync(alone.contents).length, gzGeneration = gzipSync(generation.contents).length;
     console.log(`        EH10: null-graph/terrain ${alone.contents.length} B min, ${gz} B min+gzip; generation alone ${generation.contents.length} B min, ${gzGeneration} B min+gzip`);
     // generation's line, approved by the user on 2026-11-27 ("yes approve 8000 B size line"): 7,496 B measured with
