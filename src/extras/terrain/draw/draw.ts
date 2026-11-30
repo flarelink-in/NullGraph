@@ -62,7 +62,23 @@ export interface TerrainMaterial {
     readonly group?: number;
 }
 
-export interface TerrainDrawStats { drawnTiles: number; residentTiles: number; morphingTiles: number }
+/**
+ * `drawnTiles` is the selection's count. With a camera given to view() (1.3.4), `colorTiles` is how many of them the colour
+ * batch draws and `casterTiles` how many each caster batch casts; without one, both are `drawnTiles`.
+ */
+export interface TerrainDrawStats { drawnTiles: number; residentTiles: number; morphingTiles: number; colorTiles: number; casterTiles: number[] }
+
+/** What view() may also be given (1.3.4). */
+export interface TerrainViewOptions {
+    /**
+     * The Camera the pass draws with this frame: its bufferData's viewProj (float 0), in the tiles' cell-relative frame.
+     * Given, the colour batch draws only the tiles whose boxes meet its frustum, and each caster batch only those that
+     * meet its cascade's volume as the ShadowSystem last fitted it, so call shadows.update(camera) before view(). Either
+     * cull changes no pixel. Left out, every selected tile is drawn and cast, as in 1.3.3 (Axion's NG-34;
+     * docs/terrain-streaming-requests-design.md §4).
+     */
+    readonly camera?: { readonly bufferData: ArrayLike<number> };
+}
 
 const DEFAULT_MATERIAL = `
 fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f {
@@ -205,7 +221,7 @@ function grid(N: number): { vertices: Uint16Array; indices: Uint16Array } {
 const tileKey = (k: TileKey) => `${k.column.x},${k.column.z},${k.level},${k.i},${k.j}`;
 
 export class TerrainDraw {
-    readonly stats: TerrainDrawStats = { drawnTiles: 0, residentTiles: 0, morphingTiles: 0 };
+    readonly stats: TerrainDrawStats = { drawnTiles: 0, residentTiles: 0, morphingTiles: 0, colorTiles: 0, casterTiles: [] };
     /**
      * The colour batch (1.3.3, NG-28), in its pass's `batches`: an engine may move it within that array to order it
      * among its own. Its pipeline, buffers and bind groups are the draw's, and destroy() removes it.
@@ -216,6 +232,10 @@ export class TerrainDraw {
     private readonly columnRange = new Map<string, [number, number]>();
     private readonly instData: ArrayBuffer;
     private readonly words: Uint32Array; private readonly floats: Float32Array;
+    /** NG-34: each written tile's box (x0, x1, y0, y1, z0, z1, cell-relative), and the culled instances, one view at a time. */
+    private boxes: Float64Array | null = null;
+    private kept: { words: Uint32Array; floats: Float32Array } | null = null;
+    private readonly planes = new Float64Array(24);
     private readonly uniform = new ArrayBuffer(128);
     private destroyed = false;
     private casting: { shadows: ShadowSystem; batches: { pass: RenderPassNode; batch: RenderBatch }[]; ready: Promise<void> } | null = null;
@@ -326,8 +346,11 @@ export class TerrainDraw {
         this.stats.residentTiles = this.slots.size;
     }
 
-    /** Selects, balances and flags this frame's tiles from the camera (§6.4), and writes their instances once. */
-    view(cameraCell: { readonly x: bigint; readonly y: bigint; readonly z: bigint }, cameraLocal: readonly [number, number, number]): DrawnTile[] {
+    /**
+     * Selects, balances and flags this frame's tiles from the camera (§6.4), and writes their instances. With
+     * `options.camera` (1.3.4), the colour batch gets the tiles in its frustum and each caster batch those in its cascade.
+     */
+    view(cameraCell: { readonly x: bigint; readonly y: bigint; readonly z: bigint }, cameraLocal: readonly [number, number, number], options?: TerrainViewOptions): DrawnTile[] {
         this.alive();
         const r = this.r, L = r.cellSize, K = r.finestLevel, view: TerrainView = { cell: cameraCell, x: cameraLocal[0], y: cameraLocal[1], z: cameraLocal[2] };
         const slots = this.slots;
@@ -339,12 +362,21 @@ export class TerrainDraw {
         dv.setFloat32(0, view.x, true); dv.setFloat32(4, view.y, true); dv.setFloat32(8, view.z, true);
         dv.setFloat32(12, Number(cameraCell.y) * L, true);
         this.engine.device.queue.writeBuffer(this.ubo, 0, this.uniform);
-        const w = this.words, f = this.floats;
+        const w = this.words, f = this.floats, camera = options?.camera;
+        const box = camera ? (this.boxes ??= new Float64Array(this.capacity * 6)) : null, baseY = Number(cameraCell.y) * L;
         let n = 0, morphing = 0;
         for (const t of tiles) {
-            const slot = (slots.get(`${t.column.x},${t.column.z},${t.level},${t.i},${t.j}`) as { slot: number }).slot, o = n * STRIDE;
-            w[o] = slot; w[o + 1] = t.level; w[o + 2] = t.i; w[o + 3] = t.j; w[o + 4] = t.edges; w[o + 5] = 0;
+            const entry = slots.get(`${t.column.x},${t.column.z},${t.level},${t.i},${t.j}`) as { slot: number; tile: Tile }, o = n * STRIDE;
+            w[o] = entry.slot; w[o + 1] = t.level; w[o + 2] = t.i; w[o + 3] = t.j; w[o + 4] = t.edges; w[o + 5] = 0;
             f[o + 6] = t.dx * L; f[o + 7] = t.dz * L;
+            if (box) {
+                // the heights as the vertex stage makes them (height − baseY in f32); every side padded for the f32 rounding
+                // of that and of the clip transform, about 2^-20 of the values (the vertices' x and z are exact)
+                const T = L / (1 << t.level), x0 = t.dx * L + t.i * T, z0 = t.dz * L + t.j * T, b = n * 6;
+                const lo = entry.tile.min - baseY, hi = entry.tile.max - baseY;
+                const pad = 1e-3 + (Math.abs(x0) + Math.abs(z0) + T + Math.abs(lo) + Math.abs(hi) + Math.abs(baseY)) * 2 ** -20;
+                box[b] = x0 - pad; box[b + 1] = x0 + T + pad; box[b + 2] = lo - pad; box[b + 3] = hi + pad; box[b + 4] = z0 - pad; box[b + 5] = z0 + T + pad;
+            }
             if (t.level > 0) {
                 // morphing: its farthest corner lies past its level's morph start (a level-0 tile has nothing to morph to)
                 const T = L / (1 << t.level), x0 = t.dx * L - view.x + t.i * T, z0 = t.dz * L - view.z + t.j * T;
@@ -353,10 +385,52 @@ export class TerrainDraw {
             }
             n++;
         }
-        this.engine.updateBatchData(this.batch, f.subarray(0, n * STRIDE), n);
-        if (this.casting) for (const c of this.casting.batches) this.engine.updateBatchData(c.batch, f.subarray(0, n * STRIDE), n);
+        const casters = this.casting?.batches ?? [], counts = this.stats.casterTiles;
+        counts.length = casters.length;
+        if (!camera) {
+            this.engine.updateBatchData(this.batch, f.subarray(0, n * STRIDE), n);
+            for (let k = 0; k < casters.length; k++) { this.engine.updateBatchData(casters[k].batch, f.subarray(0, n * STRIDE), n); counts[k] = n; }
+            this.stats.colorTiles = n;
+        } else {
+            // writeBuffer copies at the call, so one scratch array serves each view in turn
+            this.stats.colorTiles = this.cull(camera.bufferData, n, this.batch);
+            const fitted = this.casting?.shadows.fittedCascades ?? null;
+            for (let k = 0; k < casters.length; k++) {
+                const cascade = fitted?.[k];
+                if (cascade) counts[k] = this.cull(cascade.viewData, n, casters[k].batch);
+                else { this.engine.updateBatchData(casters[k].batch, f.subarray(0, n * STRIDE), n); counts[k] = n; }
+            }
+        }
         this.stats.drawnTiles = n; this.stats.morphingTiles = morphing;
         return tiles;
+    }
+
+    /**
+     * NG-34: writes to `batch` the first `n` instances whose boxes meet the clip volume of the column-major view-projection
+     * `m` (WebGPU's: −w ≤ x, y ≤ w and 0 ≤ z ≤ w), in their order; returns how many. A box is out when its corner farthest
+     * along a plane's normal is behind that plane, which keeps every box that meets the volume.
+     */
+    private cull(m: ArrayLike<number>, n: number, batch: RenderBatch): number {
+        // the six planes from m's rows r0..r3 (Gribb–Hartmann), coefficient k from column k: r3 ± r0, r3 ± r1, r2, r3 − r2
+        const P = this.planes;
+        for (let k = 0; k < 4; k++) {
+            const r0 = +m[k * 4], r1 = +m[k * 4 + 1], r2 = +m[k * 4 + 2], r3 = +m[k * 4 + 3];
+            P[k] = r3 + r0; P[4 + k] = r3 - r0; P[8 + k] = r3 + r1; P[12 + k] = r3 - r1; P[16 + k] = r2; P[20 + k] = r3 - r2;
+        }
+        const kept = (this.kept ??= (() => { const words = new Uint32Array(this.capacity * STRIDE); return { words, floats: new Float32Array(words.buffer) }; })());
+        const box = this.boxes as Float64Array, src = this.words;
+        let c = 0;
+        outer: for (let q = 0; q < n; q++) {
+            const b = q * 6;
+            for (let p = 0; p < 24; p += 4) {
+                const a = P[p], e = P[p + 1], g = P[p + 2];
+                if (a * (a >= 0 ? box[b + 1] : box[b]) + e * (e >= 0 ? box[b + 3] : box[b + 2]) + g * (g >= 0 ? box[b + 5] : box[b + 4]) + P[p + 3] < 0) continue outer;
+            }
+            kept.words.set(src.subarray(q * STRIDE, q * STRIDE + STRIDE), c * STRIDE);
+            c++;
+        }
+        this.engine.updateBatchData(batch, kept.floats.subarray(0, c * STRIDE), c);
+        return c;
     }
 
     /**

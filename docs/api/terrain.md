@@ -236,8 +236,20 @@ It is pure CPU, so a data worker can use it to decide what to make, and bundles 
 **Each frame and each tile:**
 - **`setTile(tile)` and `removeTile(key)`:** the caller streams. The atlas never evicts on its own; a full atlas
   refuses by name.
-- **`view(cell, local)`:** once a frame, with the camera's cell and position. It selects among the resident tiles,
-  writes the instances, and returns the drawn tiles. `stats` gives `drawnTiles`, `residentTiles` and `morphingTiles`.
+- **`view(cell, local, options?)`:** once a frame, with the camera's cell and position. It selects among the resident
+  tiles, writes the instances, and returns the drawn tiles. `stats` gives `drawnTiles` (the selection),
+  `residentTiles` and `morphingTiles`.
+- **`options.camera`** (1.3.4): the `Camera` the pass draws with this frame. Given, the colour batch draws only the
+  tiles whose boxes (their own height bounds included) meet its frustum, and each caster batch only those that meet
+  its cascade. Neither cull changes a pixel or a shadow; they save the GPU the tiles behind the camera, and the
+  casters outside each cascade. `stats.colorTiles` and `stats.casterTiles` (one count a cascade) say how many are
+  left. With casters, call `shadows.update(camera)` first: the casters are culled to the cascades it last fitted.
+  Left out, every selected tile is drawn and cast, as in 1.3.3.
+
+  ```ts
+  shadows.update(camera);
+  draw.view(cell, local, { camera });
+  ```
 - **`draw.batch`** (1.3.3): the colour batch, in the pass's `batches`. An engine that orders its own batches may move
   it within that array, for example among its opaque ones. Its pipeline, buffers and bind groups are the draw's.
 - **`destroy()`:** releases the pipeline's batch, the atlas, the grid and any caster batches.

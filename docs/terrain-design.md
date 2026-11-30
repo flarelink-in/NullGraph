@@ -535,6 +535,9 @@ for that revision; a revision change replaces dependent tiles atomically, not pa
 
 ### 6.4 Levels of detail and seams
 
+**1.3.4** (Axion's NG-35, NG-36 and NG-39): a late tile morphing in, a faster selection, and ranges scaled while the
+draw runs, in [`terrain-streaming-requests-design.md`](./terrain-streaming-requests-design.md) §5 and §6.
+
 **Decided (Q2, 2026-11-27): CDLOD with a balancing pass and an edge rule, without skirts.** S12 specified it and
 demonstrated it:
 - in a model in emulated f32, with no holes in 67,090 shared edges under random cameras and residency;
@@ -680,6 +683,9 @@ The model and the renderer are `test/spikes/terrain/lib/lod.js` and `s12/gpu.js`
     scatter, C12's colliders) can stand on ground.
 
 ### 6.7 Drawing
+
+**1.3.4** (Axion's NG-34): with the camera given to `view()`, the colour batch is culled to its frustum and each caster
+batch to its cascade, changing no pixel; [`terrain-streaming-requests-design.md`](./terrain-streaming-requests-design.md) §4.
 
 - **One pipeline per variant:** the colour pass, and a depth-only caster with `depthBias`. Each is compiled once with
   1.3.1's `compileRenderPipelineAsync`, and every batch shares it.
@@ -1049,7 +1055,8 @@ recommendations and continue".
    without the terrain, and a version cannot be republished. Asked, the user chose 1.3.2 ("1.3.2 (Recommended)"), over
    1.4.0 and over no bump yet.
 9. **Q9, the far field.** Not built, unless S16 shows the stretched line's views need ground past the neighbourhood.
-   *Recommended.* **Open.**
+   *Recommended.* **Open.** Axion asked for it on 2026-11-30 (NG-37, levels above a column's root); it waits for a
+   design of its own after a spike ([`terrain-streaming-requests-design.md`](./terrain-streaming-requests-design.md) §7).
 10. **Q10, the query's type.** Axion owns it; `TerrainSurface` matches it by shape and imports nothing of Axion's.
     *Recommended.* **Open.**
 

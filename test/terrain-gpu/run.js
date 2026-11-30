@@ -14,6 +14,8 @@
 //   EG7  the material's own bindings (NG-28, 1.3.3; docs/terrain-requests-design.md): a caller's uniform drawn and
 //        rewritten between frames, an unread binding kept, the receiver beside it, group 3, draw.batch moved;
 //   EG8  the atlas past 256 layers on a device init creates (NG-29, 1.3.3), and refused on the baseline device.
+//   EG9  the culls change no pixel (NG-34, 1.3.4; docs/terrain-streaming-requests-design.md): the colour batch culled to
+//        the camera and each cascade to its volume, the frames equal to those with every tile, byte for byte.
 // Two hosts, one file: `npm run test:gpu -- --only terrain`, `npm run test:gpu:browser -- --only terrain`.
 
 import { NullGraph, Camera } from '../../dist/index.js';
@@ -455,6 +457,65 @@ check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.st
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// EG9 (NG-34, 1.3.4; docs/terrain-streaming-requests-design.md §4): the culls change no pixel. The hills, casting and
+// receiving a low sun's shadows, from eight poses. Each frame is drawn twice: with view(cell, local), every selected tile
+// in the colour batch and in each cascade; then with shadows.update(camera) first and view(cell, local, { camera }),
+// the colour batch culled to the camera and each cascade to its volume. The two frames must be equal byte for byte
+// (C-I5), and the culls must have left tiles out (or the check is vacuous).
+// ---------------------------------------------------------------------------------------------------------------
+{
+    const shadows = new ShadowSystem(engine, { cascades: 2, resolution: 2048, shadowDistance: 400, constantBias: 0, normalOffsetTexels: 0 });
+    shadows.setLight([-1, -0.6, 0.3]);
+    const target = device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = device.createTexture({ size: [W, H], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const pass = engine.createPass({
+        name: 'terrain culls', isMainScreenPass: false,
+        colorAttachments: [{ view: target.createView(), clearValue: { r: 1, g: 0, b: 1, a: 1 }, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    });
+    // the shadow term, the slope and a weight in three channels, so that a tile left out or a shadow lost shows
+    const material = { wgsl: 'fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f { return vec3f(terrainShadow(p), n.y, w.x); }' };
+    const d = await TerrainDraw.create(engine, pass, { recipe: RECIPE, atlasTiles: 512, targetFormat: 'rgba8unorm', shadows, material });
+    await d.casters(shadows);
+    const mine = new Map();
+    const poses = [
+        // [x, height above the ground, z, yaw°, pitch°]
+        [1024, 12, 1024, 30, -6], [300, 40, 700, 200, -15], [700, 6, 200, 100, -3], [512, 300, 512, 0, -60],
+        [900, 25, 900, 260, -10], [150, 80, 150, 45, -25], [600, 3, 950, 300, 2], [1000, 150, 300, 160, -35],
+    ];
+    let differing = 0, worstPose = -1, drawn = 0, color = 0, cast = [0, 0];
+    const read = async () => readTextureRGBA8(device, target, W, H, 'rgba8unorm');
+    for (const [p, [X, above, Z, yawDeg, pitchDeg]] of poses.entries()) {
+        const yaw = yawDeg * Math.PI / 180, pitch = pitchDeg * Math.PI / 180;
+        const { cell, local } = place(X, groundAt(X, Z) + above, Z, Math.cos(yaw) * Math.cos(pitch), Math.sin(pitch), Math.sin(yaw) * Math.cos(pitch));
+        const want = wanted(cell, local);
+        for (const [n, key] of [...mine]) if (!want.has(n)) { d.removeTile(key); mine.delete(n); }
+        for (const [n, key] of want) if (!mine.has(n)) { d.setTile(tileOf(key)); mine.set(n, key); }
+        d.view(cell, local);
+        shadows.update(camera);
+        engine.render([...shadows.getPasses(), pass]);
+        const plain = await read();
+        shadows.update(camera);
+        d.view(cell, local, { camera });
+        engine.render([...shadows.getPasses(), pass]);
+        const culled = await read();
+        let diff = 0;
+        for (let q = 0; q < plain.length; q++) if (plain[q] !== culled[q]) diff++;
+        if (diff > 0 && worstPose < 0) { worstPose = p; await saveImage(`eg9-plain-${p}`, plain, W, H); await saveImage(`eg9-culled-${p}`, culled, W, H); }
+        if (p === 0 || p === 3) await saveImage(`eg9-pose-${p}`, culled, W, H);
+        differing += diff;
+        drawn += d.stats.drawnTiles; color += d.stats.colorTiles; cast[0] += d.stats.casterTiles[0]; cast[1] += d.stats.casterTiles[1];
+    }
+    const n = poses.length;
+    log(`EG9: ${n} poses, ${(drawn / n).toFixed(1)} tiles selected a frame; drawn in colour ${(color / n).toFixed(1)}, cast ${(cast[0] / n).toFixed(1)} and ${(cast[1] / n).toFixed(1)} (cascades 0, 1)`);
+    check('EG9: the culls change no pixel: each frame with them equals the frame without, byte for byte (NG-34)', differing === 0,
+        `${differing} bytes differ${worstPose >= 0 ? `, first at pose ${worstPose}` : ''}`);
+    check('EG9: the culls left tiles out, in colour and in each cascade (the check above is not vacuous)', color < drawn * 0.8 && cast[0] < drawn * 0.8 && cast[1] < drawn,
+        `of ${drawn} selected over the poses: ${color} in colour, ${cast[0]} and ${cast[1]} cast`);
+    d.destroy(); shadows.destroy(); target.destroy(); depth.destroy();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // EG7 (NG-28, 1.3.3; docs/terrain-requests-design.md §5): the material's own bindings. A material returning a caller's
 // uniform colour draws it, and a queue write between frames draws the new one with no call to the draw (a); one
 // declaring a uniform, a storage buffer, a texture and a sampler, reading only the uniform, binds and draws (b), so the
@@ -648,4 +709,4 @@ let threw = '';
 try { await TerrainDraw.create(engine, screen, { recipe: RECIPE, material: { wgsl: 'fn colour() -> vec3f { return vec3f(1.0); }' } }); } catch (e) { threw = e.message; }
 check('a material without terrainColor is refused by name', /material WGSL does not define fn terrainColor\(p: vec3f, n: vec3f, w: vec4f\) -> vec3f/.test(threw), threw);
 draw.destroy(); posDraw.destroy();
-await finish(`EG1, EG2, EG3, EG6, EG7, EG8, EH22: all terrain GPU checks passed.`);
+await finish(`EG1, EG2, EG3, EG6, EG7, EG8, EG9, EH22: all terrain GPU checks passed.`);

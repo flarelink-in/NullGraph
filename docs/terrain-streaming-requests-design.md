@@ -106,35 +106,47 @@ helps while flying too, and the request's reuse while still.
 
 - **Symbols:** `S` the selection (the drawn tiles), `B(t)` a tile's box: its x and z extent, cell-relative, and its
   own `[min, max]` heights relative to the camera's cell base. `V(M)` the clip volume of a view-projection `M`.
-- **C-I1, the colour batch:** given the frame's camera, it draws `{t ∈ S : B(t) ∩ V(camera.viewProj) ≠ ∅}`. Without
-  a camera, all of `S`, as 1.3.3.
-- **C-I2, a cascade's casters:** given a `ShadowSystem` that has run `update(camera)` this frame, cascade k draws
+- **C-I0, opt-in:** both culls run only when `view()` is given the frame's camera. Without it, the colour batch and
+  every caster batch get all of `S`, and the instance bytes are 1.3.3's. *Refined before building:* the design had the
+  casters culled whenever the system had fitted cascades. But a caller that calls `view()` before
+  `shadows.update(camera)`, as EG6 does, would then cull its casters to last frame's cascades: a caster just entering
+  a cascade would be missing for a frame. The camera is the caller's word that it follows the order below.
+- **C-I1, the colour batch:** given the frame's camera, it draws `{t ∈ S : B(t) ∩ V(camera.viewProj) ≠ ∅}`.
+- **C-I2, a cascade's casters:** given the camera, and a `ShadowSystem` that has fitted its cascades, cascade k draws
   `{t ∈ S : B(t) ∩ V(cascade k's viewProj) ≠ ∅}`. That volume is already extruded toward the light by
-  `casterExtrusion` (§5.4 there), the same volume the system's own casters are culled to. Before the first update,
-  all of `S`.
+  `casterExtrusion` (§5.4 there), the same volume the system's own casters are culled to. A system not yet updated
+  has no cascades: all of `S`.
 - **C-I3, the shape is the selection's:** flags and the morph come from `S` whole. Culling removes instances, never
   changes one, so a culled neighbour cannot open a crack in a drawn tile.
 - **C-I4, conservative:** `B(t)` holds every vertex the tile can draw at any morph: a morphed vertex is a convex mix of
   the tile's own samples, and the edge rule moves odd vertices onto even ones. So no drawn pixel's tile is culled.
-- **The order:** `shadows.update(camera)`, then `draw.view(…)`, in the frame. The guide says so; out of order, the
-  casters are culled to last frame's cascades.
+- **C-I5, exact:** a tile outside a view's clip volume puts nothing in that view: no fragment on the screen, no depth
+  in the cascade (the rasterizer clips at every plane, the cascade's near plane included). So culling changes no
+  pixel and no shadow-map texel. EG9 checks it byte for byte.
+- **The order, with the camera:** `shadows.update(camera)`, then `draw.view(…, { camera })`, in the frame. The guide
+  says so.
 
 ### 4.2 How
 
-- `view(cell, local, options?: { camera?: Camera })`. The camera is the one the pass draws with this frame. A test of
-  a box against a `viewProj`'s six planes (Gribb–Hartmann, from `bufferData[0..15]`), one per tile, on the CPU.
+- `view(cell, local, options?: { camera?: { bufferData } })`: the `Camera` the pass draws with this frame, read for
+  its viewProj (float 0, in the tiles' cell-relative frame). A test of a box against a viewProj's six planes
+  (Gribb–Hartmann; WebGPU's clip depth is 0 to w), one per tile and view, on the CPU.
+- A tile's box is exact in x and z, which are exact f32 dyadics (§6.7 there). Its heights are padded by a millimetre
+  and a few f32 ulps of the values, as the vertex stage computes `height − baseY` in f32.
 - The cascades' matrices from `ShadowSystem.fittedCascades`, public since Phase 1: `update` makes them, each
   `viewData` holding its viewProj at float 0. *As designed this was a new accessor, `cascadeViewProj(k)`; found
   already there while building S1, so the shadows entry gains nothing for NG-34.*
 - A scratch instance array per caster batch (capacity × 32 B, at most four), filled by the cull, each written with
   `updateBatchData`.
-- `stats` gains `culledTiles` (colour) and `casterTiles` (one count a cascade).
+- `stats` gains `colorTiles` (the colour batch's instances) and `casterTiles` (one count a caster batch).
+  `drawnTiles` stays the selection's count, as 1.3.3's.
 
 ### 4.3 Tests
 
-- **Headless (terrain draw, the EH12 mock):** a selection of boxes against a frustum: the colour instances are the
-  boxes that meet it, in the selection's order and with their flags. Each cascade's instances likewise against a
-  fixture `ShadowSystem` with known matrices. No camera: 1.3.3's instance bytes.
+- **Headless (a new file, `test/terrain-streaming.test.mjs`, on TM's mock):** each tile with a vertex inside the frustum
+  is kept (a sampled check, independent of the box test); the kept are in the selection's order, with their words
+  unchanged; a tile beside the view but tall enough to enter it is kept (C-I4); the casters likewise against a
+  stand-in system's fitted cascades; no camera, or no cascades: every tile, as 1.3.3.
 - **GPU:** EG6's ridge seen from four headings: the frame with culling equals the frame without, byte for byte
   (C-I4 on the device), with fewer colour tiles; the cast shadow's pixels unchanged with fewer caster tiles.
 - **Mutants:** the far plane's test inverted; the height bounds left out (a tall tile above the frustum's base culled:
@@ -295,6 +307,10 @@ user's.
 4. **Q-S4, the draw entry's size line.** **Recommended:** measured at each phase, the line raised once, at S5, to what
    it measures plus 200 B, with your word then. *Instead:* hold 9,700 B, which S2 already passes.
 
+   **Asked again at S2 (2026-11-30):** S2 measured 10,122 B, so raising only at S5 would leave S2 to S4 committed with
+   EH10 failing. The user chose "Provisional 11,500 B now (Recommended)": 11,500 B from S2's commit, and at S5 the
+   last line, its measure plus 200 B, with the user's word then.
+
 ## Results
 
 ### S1, NG-33: the fade at shadowDistance (2026-11-30)
@@ -364,3 +380,64 @@ comments inside the WGSL it was 9,641 B.
 - `docs/api/shadows.md`: the option, its row, and the example.
 - `docs/api/shadows-shader-reference.md`: `ShadowData`, `sampleShadow`, `ShadowParams` (now the source's, with
   `blendTexels`), and a row in the symptoms table.
+
+### S2, NG-34: casters per cascade, colour to the view (2026-11-30)
+
+**Built,** in `src/extras/terrain/draw/draw.ts`:
+- `view(cell, local, options?)`, with `TerrainViewOptions` exported. Its `camera` is the `Camera` the pass draws with
+  (read for `bufferData`'s viewProj).
+- **With the camera:** each tile's box is computed as the instances are written: x and z from its key, the heights from
+  the tile's own `min` and `max` less `baseY`. Every side is padded by a millimetre and 2^-20 of the values, for the f32
+  rounding of `height − baseY` and of the clip transform.
+  - Then one cull per view: the colour batch against the camera, and each caster batch against its cascade's viewProj
+    from `fittedCascades`. Each cull uses the six Gribb–Hartmann planes and WebGPU's 0-to-w depth.
+  - The kept records are copied, in order and unchanged, into one scratch array, which `updateBatchData` copies at the
+    call.
+- **Opt-in (C-I0):** without the camera, 1.3.3's writes. With it but no fitted cascades, every tile casts.
+- `stats.colorTiles` and `stats.casterTiles`.
+- No new shadows API: `fittedCascades` was already public (§4.2).
+
+**Headless,** `test/terrain-streaming.test.mjs`, now in `test:terrain`, on real tiles of the fixtures' recipe. TS1 to TS4
+were seen failing on S1's draw (4 of 4), then pass (4 of 4).
+
+| Test | What |
+|---|---|
+| TS1 | Four poses: every tile with a vertex of its 9 × 9 grid in the frustum is kept; every tile wholly behind the camera is dropped; the kept are the selection's records in order, word for word; the selection unchanged by the option |
+| TS2 | Nine roots under a camera 100 m up, looking 10° above the horizon through a 10° field: none kept. The column ahead with one sample 3 km up: kept, alone |
+| TS3 | A stand-in system: before it fits, both casters get every tile; fitted, a 256 m cascade keeps the tiles meeting it and none well outside, a cascade over everything keeps all, and the colour batch keeps its own set |
+| TS4 | Without the camera: the colour batch and both casters get the same records, 1.3.3's layout; the three counts equal |
+
+**On the device,** EG9 in the terrain GPU suite: the hills, casting and receiving a low sun's shadows, from eight poses
+(grazing, high, looking up), each frame drawn with every tile and then with the culls.
+
+| Check | Each host |
+|---|---|
+| The frames equal, byte for byte | 0 bytes differ over the eight poses |
+| The culls left tiles out | Of 102.8 tiles selected a frame: 38.9 drawn in colour, 32.9 and 80.1 cast (cascades 0 and 1) |
+
+- The terrain suite is 21 of 21 on the three hosts: Node/Dawn on the AMD iGPU and on the GTX 1650, and Chrome on the
+  AMD iGPU.
+
+**Mutants** of `dist/terrain-draw.js`:
+
+| Mutant | Caught by |
+|---|---|
+| The height bounds left out (the box flat at 0) | TS2; EG9 (273,352 bytes differ) |
+| The far plane inverted | TS1, TS2, TS3; EG9 |
+| The casters given the colour cull | TS3 |
+| A record copied short (its offsets lost) | TS1, TS2, TS3; EG9 |
+| x and z swapped in the box | TS1, TS2, TS3; EG9 |
+| The near plane as OpenGL's (z ≥ −w) | **Not caught, and not a defect:** it keeps more, never less. A perspective frustum's side planes meet at the eye, so its near plane decides only boxes within 0.5 m of it. A cascade would keep tiles up to one depth range past its extrusion |
+
+**The CPU's cost,** `view()` on a mock device after warm-up (2,000 calls):
+- radius 1: 72 tiles, 24 in colour, 0.188 ms plain and 0.208 ms with the colour cull;
+- radius 3: 112 tiles, 40 in colour, 0.64 and 0.42 ms, which is noise.
+- EG9's first measure, eight cold calls, read 0.7 against 1.7 ms: JIT warm-up. It is not in the suite.
+
+**Size:** the draw entry is 10,122 B min+gzip (+563 B). That is past the 9,700 B line, so the user set a provisional
+11,500 B (§10, Q-S4).
+
+**Docs:**
+- `docs/api/terrain.md`: `options.camera`, the order `shadows.update(camera)` then `view`, and the stats.
+- `terrain-design.md`: pointers from §6.4 and §6.7, and Q9's note.
+- The guide's checked example (EH12) is unchanged, since the culls are opt-in.
