@@ -240,6 +240,9 @@ export class TerrainDraw {
     private last: { x: bigint; y: bigint; z: bigint; lx: number; ly: number; lz: number; margin: number; version: number; tiles: DrawnTile[]; n: number } | null = null;
     /** Whether the last view() wrote every instance to every batch (no camera): then a kept selection writes none. */
     private wroteAll = false;
+    /** NG-39: the ranges as scaled (setRangeScale), and their morph starts in f32 as the vertex stage reads them. */
+    private scaled: readonly number[];
+    private readonly starts = new Float32Array(12);
     private readonly instData: ArrayBuffer;
     private readonly words: Uint32Array; private readonly floats: Float32Array;
     /** NG-34: each written tile's box (x0, x1, y0, y1, z0, z1, cell-relative), and the culled instances, one view at a time. */
@@ -251,11 +254,12 @@ export class TerrainDraw {
     private casting: { shadows: ShadowSystem; batches: { pass: RenderPassNode; batch: RenderBatch }[]; ready: Promise<void> } | null = null;
 
     private constructor(private readonly engine: NullGraph, private readonly pass: RenderPassNode, batch: RenderBatch,
-        private readonly r: TerrainRecipe, private readonly capacity: number, private readonly ranges: readonly number[], private readonly starts: Float32Array,
+        private readonly r: TerrainRecipe, private readonly capacity: number, private readonly baseRanges: readonly number[], private readonly morph: number,
         private readonly radius: number, private readonly heights: GPUTexture, private readonly weightsTex: GPUTexture,
         private readonly ubo: GPUBuffer, private readonly owned: GPUBuffer[],
         private readonly vbo: GPUBuffer, private readonly ibo: GPUBuffer, private readonly indexCount: number) {
         this.batch = batch;
+        this.scaled = Object.freeze([...baseRanges]);
         for (let s = capacity - 1; s >= 0; s--) this.free.push(s);
         this.instData = new ArrayBuffer(capacity * STRIDE * 4);
         this.words = new Uint32Array(this.instData); this.floats = new Float32Array(this.instData);
@@ -305,15 +309,42 @@ export class TerrainDraw {
             for (let k = 2; k < own.group; k++) engine.setRenderPassBindGroup(batch, [], k);
             engine.setRenderPassBindGroup(batch, [...own.entries], own.group);
         }
-        // the morph bands in f32, as the vertex stage reads them: start_k = r_k (1 − morph), inv_k = 1 / (r_k − start_k)
-        const f = Math.fround, starts = new Float32Array(12), inv = new Float32Array(12);
-        for (let k = 0; k <= K; k++) { starts[k] = f(ranges[k] * (1 - morph)); inv[k] = f(1 / f(ranges[k] - starts[k])); }
-        const d = new TerrainDraw(engine, pass, batch, r, capacity, ranges, starts, radius, heights, weights, ubo, [vbo, ibo, ubo], vbo, ibo, g.indices.length);
+        const d = new TerrainDraw(engine, pass, batch, r, capacity, ranges, morph, radius, heights, weights, ubo, [vbo, ibo, ubo], vbo, ibo, g.indices.length);
         const dv = new DataView(d.uniform);
         dv.setFloat32(16, L / ((1 << K) * N), true); dv.setUint32(20, N, true); dv.setUint32(24, K, true); dv.setUint32(28, (1 << K) * N, true);
-        for (let k = 0; k < 12; k++) { dv.setFloat32(32 + k * 4, starts[k], true); dv.setFloat32(80 + k * 4, inv[k], true); }
+        d.bands();
         engine.updateBatchData(batch, d.floats.subarray(0, 0), 0);
         return d;
+    }
+
+    /**
+     * The ranges the draw selects with, coarsest first: create's, times the scale (1.3.4). Frozen; a streamer that calls
+     * selectTiles itself gives it these, so that the two agree.
+     */
+    get ranges(): readonly number[] { return this.scaled; }
+
+    /**
+     * Scales the ranges and their morph bands (1.3.4, Axion's NG-39; docs/terrain-streaming-requests-design.md §6.3): from
+     * 1/8 to 8 times the ranges create was given. The next view() selects with them and writes the bands to the GPU.
+     * Every morphing vertex then moves at once, by about Δs / (s · morph) of its half-sample offset, so change it a little
+     * a frame (1 to 2%). Finer ranges need finer tiles resident: draw.ranges gives a streamer the ranges to ask for.
+     */
+    setRangeScale(scale: number): void {
+        this.alive();
+        if (!(scale >= 0.125 && scale <= 8)) throw new RangeError(`TerrainDraw.setRangeScale: ${scale} is not from 1/8 to 8.`);
+        this.scaled = Object.freeze(this.baseRanges.map(range => range * scale));
+        this.bands();
+        this.version++;
+    }
+
+    /** The morph bands in f32, as the vertex stage reads them, into the uniform: start_k = r_k (1 − morph), inv_k = 1 / (r_k − start_k). */
+    private bands(): void {
+        const f = Math.fround, ranges = this.scaled, dv = new DataView(this.uniform);
+        for (let k = 0; k < 12; k++) {
+            const start = k < ranges.length ? f(ranges[k] * (1 - this.morph)) : 0, inv = k < ranges.length ? f(1 / f(ranges[k] - start)) : 0;
+            this.starts[k] = start;
+            dv.setFloat32(32 + k * 4, start, true); dv.setFloat32(80 + k * 4, inv, true);
+        }
     }
 
     /** Copies a finest-or-coarser tile's heights and weights into an atlas layer; the same key again replaces it in place. */
@@ -391,7 +422,7 @@ export class TerrainDraw {
             let colX: bigint | null = null, colZ: bigint | null = null, col: ResidentColumn | undefined;
             const columnOf = (c: Column) => { if (c.x !== colX || c.z !== colZ) { colX = c.x; colZ = c.z; col = this.byColumn.get(c.x)?.get(c.z); } return col; };
             const report: SelectReport = { margin: Infinity };
-            tiles = selectTiles({ cellSize: L, finestLevel: K, ranges: this.ranges, radius: this.radius }, view,
+            tiles = selectTiles({ cellSize: L, finestLevel: K, ranges: this.scaled, radius: this.radius }, view,
                 (column, level, i, j) => columnOf(column)?.tiles.has(tileCode(level, i, j)) ?? false,
                 column => columnOf(column)?.range ?? [0, 0], report);
             // the instances, and each tile's box for the culls, written once a selection

@@ -413,3 +413,57 @@ test('TS7: a tile come or gone, a move past the margin or another cell ends a ke
     assert.equal(draw.stats.reused, false, 'another cell kept the selection');
     draw.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// S4, NG-39 (docs/terrain-streaming-requests-design.md §6.3): the ranges scaled while the draw runs
+//   TS8  setRangeScale(s) selects and writes the bands as a draw created with the ranges times s does, byte for byte;
+//        draw.ranges gives them, frozen; it ends a kept selection; and it refuses a scale outside 1/8 to 8
+// ---------------------------------------------------------------------------------------------------------------
+test('TS8: setRangeScale selects and writes its bands as a draw created with the scaled ranges, ends a kept selection, and refuses outside 1/8 to 8 (NG-39)', async () => {
+    const { engine, pass } = await setup();
+    // the uniform each draw last wrote, from the mock queue
+    const uniforms = new Map(), queue = engine.device.queue, write = queue.writeBuffer.bind(queue);
+    queue.writeBuffer = (buffer, offset, data, ...rest) => {
+        if (buffer.label === 'terrain uniforms') uniforms.set(buffer, Array.from(new Uint8Array(data.slice(0))));
+        return write(buffer, offset, data, ...rest);
+    };
+    const uniformOf = d => uniforms.get(d.ubo);
+    const times = s => ranges.map(r => r * s);
+    const draw = await TerrainDraw.create(engine, pass, { recipe: RECIPE, atlasTiles: 1024 });
+    const twins = new Map();
+    for (const s of [1, 1.5, 0.7, 2.25]) twins.set(s, await TerrainDraw.create(engine, pass, { recipe: RECIPE, atlasTiles: 1024, ranges: times(s) }));
+    const poses = [[517.3, 90.7, 509.1], [120.4, 210.2, 880.9], [1000.5, 40.3, 30.2]];
+    for (const p of poses) stream({ x: 0n, y: 0n, z: 0n }, p, draw, ...twins.values());
+    // the refusals, by name, and nothing changed by them
+    for (const bad of [0, -1, NaN, Infinity, 0.1, 9, 8.000001]) {
+        assert.throws(() => draw.setRangeScale(bad), e => e instanceof RangeError && e.message === `TerrainDraw.setRangeScale: ${bad} is not from 1/8 to 8.`, `${bad} was not refused`);
+    }
+    assert.deepEqual(draw.ranges, ranges);
+    let compared = 0;
+    for (const s of [1.5, 0.7, 2.25, 1]) {
+        draw.setRangeScale(s);
+        assert.deepEqual(draw.ranges, times(s));
+        assert.ok(Object.isFrozen(draw.ranges), 'draw.ranges can be changed from outside');
+        const twin = twins.get(s);
+        for (const p of poses) {
+            const a = draw.view({ x: 0n, y: 0n, z: 0n }, p), b = twin.view({ x: 0n, y: 0n, z: 0n }, p);
+            assert.ok(sameTiles(a, b), `scale ${s}: ${a.length} tiles against the twin's ${b.length}`);
+            assert.deepEqual(uniformOf(draw), uniformOf(twin), `scale ${s}: the uniform (its bands) is not the twin's`);
+            assert.equal(draw.stats.morphingTiles, twin.stats.morphingTiles);
+            compared++;
+        }
+    }
+    // the scales select differently (or the comparison above is vacuous)
+    const counts = [...twins.entries()].map(([s, d]) => [s, d.view({ x: 0n, y: 0n, z: 0n }, poses[0]).length]);
+    assert.ok(new Set(counts.map(c => c[1])).size >= 3, `the scales select alike: ${JSON.stringify(counts)}`);
+    // a kept selection ends at a new scale
+    draw.view({ x: 0n, y: 0n, z: 0n }, poses[0]);
+    draw.view({ x: 0n, y: 0n, z: 0n }, poses[0]);
+    assert.equal(draw.stats.reused, true);
+    draw.setRangeScale(1.02);
+    draw.view({ x: 0n, y: 0n, z: 0n }, poses[0]);
+    assert.equal(draw.stats.reused, false, 'a new scale kept the old selection');
+    console.log(`        TS8: ${compared} views at four scales equal to their twins'; tiles at scales 1, 1.5, 0.7, 2.25: ${counts.map(c => c[1]).join(', ')}`);
+    draw.destroy();
+    for (const d of twins.values()) d.destroy();
+});

@@ -260,6 +260,11 @@ reuse it the same way the draw does.
   shadows.update(camera);
   draw.view(cell, local, { camera });
   ```
+- **`setRangeScale(s)`** (1.3.4): the ranges and their morph bands times `s`, from 1/8 to 8 of those `create` was given,
+  from the next `view()`. Finer when the camera is slow (a subtler morph), coarser at speed or when the frame is
+  short. Every morphing vertex moves at once, by about `Δs / (s · morph)` of its half-sample offset, so change it a
+  little a frame (1 to 2%). `draw.ranges` gives the ranges as scaled, frozen: a streamer that calls `selectTiles` itself
+  uses them, so that it asks for the tiles the draw will select.
 - **`draw.batch`** (1.3.3): the colour batch, in the pass's `batches`. An engine that orders its own batches may move
   it within that array, for example among its opaque ones. Its pipeline, buffers and bind groups are the draw's.
 - **`destroy()`:** releases the pipeline's batch, the atlas, the grid and any caster batches.

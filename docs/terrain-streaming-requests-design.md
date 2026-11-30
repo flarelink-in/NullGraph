@@ -524,3 +524,33 @@ min+gzip, 4,333 B min.
 
 **Docs:** `docs/api/terrain.md`: the faster selection and its `SelectReport`, and the kept selection with
 `stats.reused`.
+
+### S4, NG-39: the ranges scaled while the draw runs (2026-11-30)
+
+**Built,** in `draw.ts`:
+- `setRangeScale(s)`, from 1/8 to 8 of the ranges `create` was given, refused by name outside. It makes the scaled
+  ranges, writes their bands into the uniform, and bumps the version, so a kept selection ends (NG-36).
+- `draw.ranges`, the ranges as scaled, frozen.
+- **One method, `bands()`,** now makes the morph bands for `create` and `setRangeScale` alike. Each start is
+  `f32(r_k (1 − morph))` and each inverse `f32(1 / f32(r_k − start_k))`, written to the uniform and kept for
+  `morphingTiles`. Scaling by s in f64 keeps every range the double of the next, exactly (×2 is exact), so
+  `selectTiles` takes them as they are.
+- `view()` writes the whole uniform every frame already, so the GPU has the bands at the next frame.
+
+**Headless,** TS8, seen failing on S3's code (`draw.setRangeScale is not a function`), then passing:
+- seven refusals by message: 0, −1, NaN, Infinity, 0.1, 9 and 8.000001. None of them changes `draw.ranges`;
+- four twin draws created with the ranges times 1, 1.5, 0.7 and 2.25. At each scale, from three poses, the scaled draw
+  selects the twin's tiles and writes the twin's uniform byte for byte, with the same `morphingTiles`. That is 12
+  views, the scales selecting 72, 162, 60 and 180 tiles;
+- a kept selection ends at a new scale.
+
+**Mutants** of `dist/terrain-draw.js`, each caught by TS8: the bands not written again; a kept selection not ended;
+the selection on `create`'s ranges; the bands from `create`'s ranges; the upper bound let through.
+
+**On the device:** no new check. The bands reach the vertex stage only through the uniform, which TS8 holds byte for
+byte to a draw created with those ranges. The terrain suite, unchanged, is 21 of 21 on the three hosts (Node/Dawn on the AMD iGPU and
+on the GTX 1650, and Chrome on the AMD iGPU) with S4's `bands()`. The seventeen headless suites exit 0.
+
+**Size:** the draw entry is 10,665 B min+gzip (+129 B).
+
+**Docs:** `docs/api/terrain.md`: `setRangeScale` and `draw.ranges`, with the advice to change it a little a frame.
