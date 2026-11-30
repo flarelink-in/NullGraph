@@ -393,10 +393,10 @@ test('EH10: the entry bundles alone with no GPU code; an app importing neither e
     // above), approved by the user on 2026-11-27 ("9,400 B (Recommended)"). 1.3.3's material bindings (NG-28) bring it
     // to 9,446 B and the atlas refusal's hint (NG-29) to 9,501 B: 9,700 B (about 2% above), the user's on 2026-11-28
     // ("9,700 B (Recommended)"; docs/terrain-requests-design.md). 1.3.4's shadow fade (NG-33) brings it to 9,559 B and
-    // the culls (NG-34) to 10,122 B: 11,500 B provisionally through 1.3.4's phases, the user's on 2026-11-30
-    // ("Provisional 11,500 B now (Recommended)"); S5 sets the last line, its measure plus 200 B, with the user's word
-    // (docs/terrain-streaming-requests-design.md, Q-S4)
-    assert.ok(gzDraw <= 11500, `null-graph/terrain/draw is ${gzDraw} B min+gzip, above its provisional 11,500 B line`);
+    // the culls (NG-34) to 10,122 B, the faster and kept selection (NG-36) to 10,536 B, the range scale (NG-39) to
+    // 10,665 B and the arrival morph (NG-35) to 12,042 B: 12,250 B, its measure plus about 200 B, the user's on
+    // 2026-11-30 ("12,250 B (Recommended)"; docs/terrain-streaming-requests-design.md, Q-S4)
+    assert.ok(gzDraw <= 12250, `null-graph/terrain/draw is ${gzDraw} B min+gzip, above its 12,250 B line`);
     const gz = gzipSync(alone.contents).length, gzGeneration = gzipSync(generation.contents).length;
     console.log(`        EH10: null-graph/terrain ${alone.contents.length} B min, ${gz} B min+gzip; generation alone ${generation.contents.length} B min, ${gzGeneration} B min+gzip`);
     // generation's line, approved by the user on 2026-11-27 ("yes approve 8000 B size line"): 7,496 B measured with

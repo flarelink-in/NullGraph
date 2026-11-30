@@ -14,6 +14,8 @@
 //   EG7  the material's own bindings (NG-28, 1.3.3; docs/terrain-requests-design.md): a caller's uniform drawn and
 //        rewritten between frames, an unread binding kept, the receiver beside it, group 3, draw.batch moved;
 //   EG8  the atlas past 256 layers on a device init creates (NG-29, 1.3.3), and refused on the baseline device.
+//   EG10 an arrival morphs in (NG-35, 1.3.4): the surface stays where it was, no crack through the fade, the levels one at
+//        a time, and at the end the positions of a draw without the fade;
 //   EG9  the culls change no pixel (NG-34, 1.3.4; docs/terrain-streaming-requests-design.md): the colour batch culled to
 //        the camera and each cascade to its volume, the frames equal to those with every tile, byte for byte.
 // Two hosts, one file: `npm run test:gpu -- --only terrain`, `npm run test:gpu:browser -- --only terrain`.
@@ -516,6 +518,118 @@ check('EG2: draw.stats after a view', posDraw.stats.drawnTiles > 0 && posDraw.st
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// EG10 (NG-35, 1.3.4; docs/terrain-streaming-requests-design.md §5): an arrival morphs in. A still camera over the
+// hills; n, the level-3 node under it, drawn whole while its four children are withheld; then they come. With
+// arrivalMorph 0.3 s the surface at the arrival is the one before it (A-I2), no frame of the fade has a crack (A-I1),
+// one level's fade hands to the next without a jump, and once every fade has ended the positions are those of a draw
+// without the fade, bit for bit. Without the fade the same arrival jumps (or the check is vacuous).
+// ---------------------------------------------------------------------------------------------------------------
+{
+    const target = (format) => device.createTexture({ size: [W, H], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const passOf = (tex, clear) => engine.createPass({
+        name: 'terrain fade', isMainScreenPass: false,
+        colorAttachments: [{ view: tex.createView(), clearValue: clear, loadOp: 'clear', storeOp: 'store' }],
+        depthStencilAttachment: { view: target('depth24plus').createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    });
+    const colTex = target('rgba8unorm'), fadeTex = target('rgba32float'), plainTex = target('rgba32float');
+    const colPass = passOf(colTex, { r: 1, g: 0, b: 1, a: 1 }), fadePass = passOf(fadeTex, { r: 0, g: 0, b: 0, a: 0 }), plainPass = passOf(plainTex, { r: 0, g: 0, b: 0, a: 0 });
+    device.pushErrorScope('validation');
+    const col = await TerrainDraw.create(engine, colPass, { recipe: RECIPE, atlasTiles: 512, targetFormat: 'rgba8unorm', arrivalMorph: 0.3 });
+    const fadePos = await TerrainDraw.create(engine, fadePass, { recipe: RECIPE, atlasTiles: 512, targetFormat: 'rgba32float', debug: 'position', arrivalMorph: 0.3 });
+    const plainPos = await TerrainDraw.create(engine, plainPass, { recipe: RECIPE, atlasTiles: 512, targetFormat: 'rgba32float', debug: 'position' });
+    const draws = [col, fadePos, plainPos];
+    const X = 517.3, Z = 509.1, { cell, local } = place(X, groundAt(X, Z) + 22, Z, 0.55, -0.62, 0.56);
+    const want = wanted(cell, local);
+    const T3 = L / 8, ni = Math.floor(local[0] / T3), nj = Math.floor(local[2] / T3);
+    const kids = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([a, b]) => ({ column: { x: cell.x, z: cell.z }, level: 4, i: 2 * ni + a, j: 2 * nj + b }));
+    const withheld = new Set(kids.map(name));
+    for (const [n, key] of want) if (!withheld.has(n)) for (const d of draws) d.setTile(tileOf(key));
+    const frame = async (t) => {
+        for (const d of draws) d.view(cell, local, { time: t });
+        engine.render([colPass, fadePass, plainPass]);
+        return { rgba: await readTextureRGBA8(device, colTex, W, H, 'rgba8unorm'), fade: await readFloats(fadeTex), plain: await readFloats(plainTex) };
+    };
+    /**
+     * Over the pixels of n's footprint drawn in both, nearer the camera than `within` metres: the largest height
+     * difference, and how many differ by more than 1 mm.
+     */
+    const compare = (P, Q, within = Infinity) => {
+        let n = 0, worst = 0, over = 0;
+        for (let q = 0; q < W * H; q++) {
+            if (P[q * 4 + 3] !== 1 || Q[q * 4 + 3] !== 1) continue;
+            const x = P[q * 4], z = P[q * 4 + 2];
+            if (x < ni * T3 || x > (ni + 1) * T3 || z < nj * T3 || z > (nj + 1) * T3) continue;
+            if (Math.hypot(x - local[0], P[q * 4 + 1] - local[1], z - local[2]) > within) continue;
+            const dy = Math.abs(P[q * 4 + 1] - Q[q * 4 + 1]);
+            n++; worst = Math.max(worst, dy); if (dy > 0.001) over++;
+        }
+        return { n, worst, over };
+    };
+    const before = await frame(0);
+    for (const k of kids) for (const d of draws) d.setTile(tileOf(k));
+    const times = [1.0, 1.05, 1.1, 1.15, 1.2, 1.25, 1.299, 1.3, 1.35, 1.45, 1.55, 1.599, 1.6, 1.75, 2.5];
+    const frames = new Map(), regionsAt = new Map();
+    let holeFrames = 0, holePixels = 0;
+    for (const t of times) {
+        const f = await frame(t);
+        frames.set(t, f); regionsAt.set(t, col.stats.fading);
+        const h = holes(f.rgba);
+        if (h) { holeFrames++; holePixels += h; await saveImage(`eg10-hole-${t}`, f.rgba, W, H); }
+        if (t === 1.15) await saveImage('eg10-fading', f.rgba, W, H);
+    }
+    const gpuError = await device.popErrorScope();
+    const arrival = compare(frames.get(1.0).fade, before.fade), snapped = compare(frames.get(1.0).plain, before.plain);
+    // A-I2 at a handover: the next level fades in from this level's samples, unmorphed, so the surface holds where this
+    // level is not itself in its morph band (level 4's starts at 0.7 × 128 m); beyond, the jump is that level's own morph,
+    // as at any split by distance in 1.3.3
+    const start4 = ranges[4] * 0.7 - 2;
+    const handover = compare(frames.get(1.3).fade, frames.get(1.299).fade, start4), beyond = compare(frames.get(1.3).fade, frames.get(1.299).fade);
+    const second = compare(frames.get(1.6).fade, frames.get(1.599).fade);
+    const end = frames.get(2.5);
+    let endDiff = 0, endDrawn = 0;
+    for (let q = 0; q < W * H * 4; q++) { if (end.fade[q] !== end.plain[q]) endDiff++; }
+    for (let q = 0; q < W * H; q++) if (end.fade[q * 4 + 3] === 1) endDrawn++;
+    log(`EG10: n (${ni}, ${nj}) at level 3; regions over the fade ${times.map(t => regionsAt.get(t)).join(', ')}; at the arrival ${arrival.n} pixels of n compared, ` +
+        `${arrival.over} more than 1 mm from before (largest ${(arrival.worst * 1000).toFixed(3)} mm), without the fade ${snapped.over} (largest ${(snapped.worst * 1000).toFixed(1)} mm); ` +
+        `handovers ${handover.over} of ${handover.n} within ${start4} m and ${second.over} over 1 mm (largest ${(handover.worst * 1000).toFixed(3)}, ${(second.worst * 1000).toFixed(3)} mm), ` +
+        `and beyond ${start4} m ${beyond.over - handover.over} (largest ${(beyond.worst * 1000).toFixed(1)} mm, level 4's own morph); at the end ${endDiff} floats of ${W * H * 4} differ, ${endDrawn} pixels drawn`);
+    check('EG10: at an arrival the surface stays where it was, and without the fade it jumps (NG-35, A-I2)',
+        !gpuError && arrival.n > 2000 && arrival.over <= arrival.n * 0.01 && snapped.over > 200 && snapped.worst > 0.05,
+        `${gpuError ? gpuError.message.split('\n')[0] + '; ' : ''}${arrival.over} of ${arrival.n} pixels moved over 1 mm with the fade, ${snapped.over} without (largest ${(snapped.worst * 1000).toFixed(1)} mm)`);
+    check('EG10: no crack in any frame of the fade (A-I1)', holeFrames === 0 && regionsAt.get(1.0) > 0, `${holeFrames} of ${times.length} frames with holes, ${holePixels} pixels; regions at the arrival ${regionsAt.get(1.0)}`);
+    check('EG10: a level\'s fade hands to the next without a jump where that level is not itself morphing (A-I2), and the levels come one at a time',
+        handover.n > 2000 && handover.over <= handover.n * 0.01 && second.over <= second.n * 0.01 && regionsAt.get(1.3) > 0,
+        `${handover.over} of ${handover.n} pixels within ${start4} m and ${second.over} of ${second.n} at the second over 1 mm; regions after the first fade ${regionsAt.get(1.3)}`);
+    check('EG10: once every fade has ended, the positions are those of a draw without the fade, bit for bit', endDiff === 0 && endDrawn > 10000 && regionsAt.get(2.5) === 0,
+        `${endDiff} floats differ; ${regionsAt.get(2.5)} regions left`);
+    for (const d of draws) d.destroy();
+    // the casters run the same vertex stage, with the regions bound beside it (A-I5): an arrival with shadows cast and
+    // received, through the fade, with no WebGPU error and no crack
+    device.pushErrorScope('validation');
+    const shadows = new ShadowSystem(engine, { cascades: 2, resolution: 1024, shadowDistance: 300, constantBias: 0, normalOffsetTexels: 0 });
+    shadows.setLight([-1, -0.6, 0.3]);
+    const shaded = await TerrainDraw.create(engine, colPass, { recipe: RECIPE, atlasTiles: 512, targetFormat: 'rgba8unorm', arrivalMorph: 0.3, shadows,
+        material: { wgsl: 'fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f { return vec3f(0.2 + 0.8 * terrainShadow(p)); }' } });
+    await shaded.casters(shadows);
+    for (const [n, key] of want) if (!withheld.has(n)) shaded.setTile(tileOf(key));
+    const castFrame = async (t) => {
+        shadows.update(camera);
+        shaded.view(cell, local, { time: t, camera });
+        engine.render([...shadows.getPasses(), colPass]);
+        return readTextureRGBA8(device, colTex, W, H, 'rgba8unorm');
+    };
+    await castFrame(5);
+    for (const k of kids) shaded.setTile(tileOf(k));
+    let castHoles = 0, castRegions = 0;
+    for (const t of [6, 6.1, 6.2, 6.35, 6.5, 7]) { const rgba = await castFrame(t); castHoles += holes(rgba); castRegions = Math.max(castRegions, shaded.stats.fading); }
+    const castError = await device.popErrorScope();
+    shaded.destroy(); shadows.destroy();
+    check('EG10: with shadows cast and received, the casters bind the regions and fade alike: no WebGPU error, no crack (A-I5)',
+        !castError && castHoles === 0 && castRegions > 0, `${castError ? castError.message.split('\n')[0] : 'no WebGPU error'}; ${castHoles} hole pixels; up to ${castRegions} regions`);
+    for (const tex of [colTex, fadeTex, plainTex]) tex.destroy();
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // EG7 (NG-28, 1.3.3; docs/terrain-requests-design.md §5): the material's own bindings. A material returning a caller's
 // uniform colour draws it, and a queue write between frames draws the new one with no call to the draw (a); one
 // declaring a uniform, a storage buffer, a texture and a sampler, reading only the uniform, binds and draws (b), so the
@@ -709,4 +823,4 @@ let threw = '';
 try { await TerrainDraw.create(engine, screen, { recipe: RECIPE, material: { wgsl: 'fn colour() -> vec3f { return vec3f(1.0); }' } }); } catch (e) { threw = e.message; }
 check('a material without terrainColor is refused by name', /material WGSL does not define fn terrainColor\(p: vec3f, n: vec3f, w: vec4f\) -> vec3f/.test(threw), threw);
 draw.destroy(); posDraw.destroy();
-await finish(`EG1, EG2, EG3, EG6, EG7, EG8, EG9, EH22: all terrain GPU checks passed.`);
+await finish(`EG1, EG2, EG3, EG6, EG7, EG8, EG9, EG10, EH22: all terrain GPU checks passed.`);

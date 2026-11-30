@@ -197,6 +197,25 @@ function of position and level too, the same from both sides.
   `stats.unfadedSplits`.
 - `TerrainDrawOptions.arrivalMorph?: number`, seconds, 0 to 2 (0).
 
+**As built (S5), four refinements:**
+- **The hooks.** `SelectReport` carries them: `waiting(column, level, i, j)` and `whole(column, level, i, j)`.
+  - `waiting` names a node drawn whole although within its split range. That covers a child not resident, a node
+    `whole` held, and a node balancing collapsed.
+  - The last makes a split that a change in balance releases fade in too, where 1.3.3 snapped it.
+  - The nodes are named from the final leaves, after balancing: a node named earlier can vanish under an ancestor's
+    collapse (TS9 found it).
+- **`whole` also holds the children of a node that was waiting at the last selection.** So the frame a waiting node
+  splits, its children stay whole with no second pass, and A-I3 holds from the first frame.
+- **A tile lists at most 8 regions.** A tile's closed box meets at most four nodes of the level above: its parent and,
+  at a corner, two edge neighbours and a diagonal one. Two levels above it is the same. So `MAX_LISTED` is 8 words a
+  tile.
+- **A-I2 measured (EG10):**
+  - at an arrival, 5 of 22,205 pixels of the node moved by more than a millimetre (at most 2.3 mm);
+  - at a handover from one level's fade to the next, nothing moved by more than a millimetre within 87.6 m. Beyond, up
+    to 72 mm moved: that is where the fading level's parent (level 4) is in its own morph band, and the next level
+    fades in from its unmorphed samples;
+  - the same holds at any split by distance in 1.3.3, by the same construction. It is not measured separately here.
+
 ### 5.4 Tests
 
 - **Headless:** `selectTiles`' `held` callback on a fixture where one child arrives; the held-then-split rule; a split
@@ -310,6 +329,8 @@ user's.
    **Asked again at S2 (2026-11-30):** S2 measured 10,122 B, so raising only at S5 would leave S2 to S4 committed with
    EH10 failing. The user chose "Provisional 11,500 B now (Recommended)": 11,500 B from S2's commit, and at S5 the
    last line, its measure plus 200 B, with the user's word then.
+
+   **Set at S5 (2026-11-30):** S5 measured 12,042 B. The user chose "12,250 B (Recommended)".
 
 ## Results
 
@@ -554,3 +575,70 @@ on the GTX 1650, and Chrome on the AMD iGPU) with S4's `bands()`. The seventeen 
 **Size:** the draw entry is 10,665 B min+gzip (+129 B).
 
 **Docs:** `docs/api/terrain.md`: `setRangeScale` and `draw.ranges`, with the advice to change it a little a frame.
+
+### S5, NG-35: an arrival morphs in (2026-11-30)
+
+**Built:**
+- **`selectTiles`:** `SelectReport.waiting` and `.whole` (§5.3, as built). `waiting` is named from the final leaves. With
+  `whole` absent the selection is 1.3.3's, and `resident` is asked as before.
+- **The draw,** with `arrivalMorph` (0 to 2 s, refused by name outside):
+  - **On the GPU:** two storage buffers at group 1, `regions` (binding 7: a box, a fading level and a floor, 256 at
+    most) and `lists` (binding 8: up to 8 region indices a tile). Each instance's sixth word, 0 in 1.3.3, holds its
+    list's offset and length.
+  - **The vertex stage** takes the morph's floor from the regions its tile lists that hold C at the level the vertex is
+    computed at, boxes closed. That is a function of C and that level alone, so it is the same from both tiles of a
+    shared vertex.
+  - **After a fresh selection:**
+    - a region whose node is no longer split, or whose column has left the neighbourhood, ends;
+    - a node waiting at the last selection and split now begins one;
+    - then the boxes relative to the camera's cell, and the lists.
+  - **Every frame:** each floor is `1 − smoothstep(0, A, t − t₀)`. A region whose time is up ends and bumps the
+    version, so the next selection lets its children split.
+  - **The casters** bind the same buffers and run the same vertex stage.
+  - `view(…, { time })`, `stats.fading`, `stats.unfaded`.
+  - **With `arrivalMorph` 0, nothing is added.** No buffer is made, the list word is 0, and the shaders are S4's: TM1's
+    1.3.2 pins hold.
+
+**Headless,** `test/terrain-streaming.test.mjs`. TS9 to TS12 were seen failing on S4's code (4 of 4), then pass.
+
+| Test | What |
+|---|---|
+| TS9 | 600 random selections. `waiting` names exactly the leaves in range: 10,617 named, each such a leaf. The 3,055 nodes held whole were never split. Without `whole`, 1.3.3's selection. 509 moves inside the margin selected the same. It first failed on 58 named against 50 leaves in range: a node named and then removed by an ancestor's collapse. It is now named from the final leaves |
+| TS10 | A node n under the camera, its four children withheld, then come: n splits and fades while its children stay whole (a draw without the fade draws its grandchildren). Three regions at the arrival: n's and two the balance had held back. Each of the 20 tiles that list a region lists exactly those §5.3 defines. The floors are 1, then 0.5 halfway, then smoothstep's value at 0.23 s, with the selection kept. At their end n's child under the camera splits and fades in turn. At the last end, the selection is a fade-off draw's |
+| TS11 | A walk of 30 splits by distance makes no region. `arrivalMorph` 0: list words 0. Three refusals. The colour and caster shaders read the regions only with `arrivalMorph` |
+| TS12 | A child gone mid-fade: n is drawn whole and its region ends. Another cell far away: no region left |
+
+**On the device,** EG10 in the terrain GPU suite. The same arrival over the hills, with a colour draw over magenta, a
+positions draw with the fade and one without, at 15 times through the fade; then a draw that casts and receives
+shadows through another arrival.
+
+| Check | AMD iGPU, Node/Dawn | GTX 1650 | Chrome, AMD iGPU |
+|---|---|---|---|
+| At the arrival, pixels of n moved over 1 mm | 5 of 22,205 (at most 2.26 mm); without the fade 21,815 (275 mm) | 5 (2.31 mm); 21,813 (275 mm) | 5 (2.26 mm); 21,815 (275 mm) |
+| Frames with a crack, of 15 | 0 | 0 | 0 |
+| At the handover to the next level, within 87.6 m: pixels over 1 mm | 0 of 21,563 (at most 0.98 mm) | 0 (0.98 mm) | 0 (0.98 mm) |
+| The same beyond 87.6 m, where level 4 morphs itself | 572 (at most 71.8 mm) | 572 (71.8 mm) | 572 (71.8 mm) |
+| At the second handover, pixels over 1 mm | 0 | 0 | 0 |
+| At the end, floats differing from the fade-off draw | 0 of 518,400 | 0 | 0 |
+| With shadows cast and received | No WebGPU error, no crack, up to 5 regions | the same | the same |
+
+- The regions over the 15 times: 5, 5, 5, 5, 5, 5, 5, 3, 3, 3, 3, 3, 0, 0, 0.
+- The terrain suite is 26 of 26 on the three hosts.
+
+**Mutants** of `dist/terrain-draw.js`, each caught:
+
+| Mutant | Caught by |
+|---|---|
+| The floor ignored by the vertex stage | TS11; EG10 at the arrival (21,651 pixels) and at the handover |
+| The lists without the level above (flagged edges) | TS10; **EG10's crack test** (6 frames with holes), and with shadows |
+| The lists with open boxes | TS10; **EG10's crack test** (3 frames), and with shadows |
+| No level held whole | TS10; EG10 at the arrival and the handover |
+| The floor not eased | TS10; EG10 at the handover |
+| A region kept after its node merged | TS12, written when this mutant first went uncaught |
+| The casters without the fade | TS11; EG10 with shadows (a WebGPU error) |
+
+**The size line,** asked at S5 as Q-S4 had it: the draw entry is 12,042 B min+gzip (+1,377 B). The user chose
+"12,250 B (Recommended)", the measure plus about 200 B, in place of the provisional 11,500 B.
+
+**Docs:** `docs/api/terrain.md`: the option's row, the arrival morph with `time`, `fading`, `unfaded` and A-I2's
+bound, and `SelectReport`'s hooks. §5.3 here: the refinements as built.

@@ -29,6 +29,12 @@ export interface TerrainDrawOptions {
     readonly morph?: number;
     /** Columns around the camera's drawn: (2R + 1)², R 0 to 15 (1, Axion's streaming radius). */
     readonly radius?: number;
+    /**
+     * Seconds over which a split made by a tile's arrival morphs in from its parent's surface, 0 to 2 (1.3.4, Axion's NG-35;
+     * docs/terrain-streaming-requests-design.md §5). 0, the default, keeps 1.3.3's shaders, and such a split snaps. While a
+     * split's children fade they are not split further, so a camera that slows refines a level at a time.
+     */
+    readonly arrivalMorph?: number;
     /** The game's look (Q7): terrainColor, and its own bindings (1.3.3). Default: four colours by the weights, lit by a fixed sun. */
     readonly material?: TerrainMaterial;
     /** The pass's color format, when it is not the engine's screen. */
@@ -67,7 +73,11 @@ export interface TerrainMaterial {
  * batch draws and `casterTiles` how many each caster batch casts; without one, both are `drawnTiles`. `reused` (1.3.4)
  * is true when the last view() kept the selection before it, as it would have selected the same.
  */
-export interface TerrainDrawStats { drawnTiles: number; residentTiles: number; morphingTiles: number; colorTiles: number; casterTiles: number[]; reused: boolean }
+export interface TerrainDrawStats {
+    drawnTiles: number; residentTiles: number; morphingTiles: number; colorTiles: number; casterTiles: number[]; reused: boolean;
+    /** With arrivalMorph (1.3.4): the splits fading in now, and those that found no room (256 fade at once) and snapped. */
+    fading: number; unfaded: number;
+}
 
 /** What view() may also be given (1.3.4). */
 export interface TerrainViewOptions {
@@ -79,6 +89,8 @@ export interface TerrainViewOptions {
      * docs/terrain-streaming-requests-design.md §4).
      */
     readonly camera?: { readonly bufferData: ArrayLike<number> };
+    /** Seconds, for the arrival morph (1.3.4): this frame's time. Default performance.now() / 1000; a film or a held instant gives its own. */
+    readonly time?: number;
 }
 
 const DEFAULT_MATERIAL = `
@@ -117,7 +129,20 @@ function materialBindings(m: TerrainMaterial | undefined, maxBindGroups: number)
     return decls.length ? { group: g, entries, keep: `if (false) { ${decls.map(d => `_ = ${d.ref};`).join(' ')} }` } : null;
 }
 
-function shader(mode: Mode, material: string, receive: boolean, bindings = '', keep = ''): string {
+/** NG-35: the regions fading in (box x0, z0, x1, z1; fading level, floor) and each tile's list of them, at group 1. */
+const FADE_BINDINGS = `@group(1) @binding(7) var<storage, read> regions: array<vec4f>;
+@group(1) @binding(8) var<storage, read> lists: array<u32>;
+`;
+/**
+ * NG-35: the morph's floor from the regions this tile lists that hold C, at the level the vertex is computed at, their
+ * boxes closed: a function of C and that level alone, so a vertex two tiles share gets the same floor from either.
+ */
+const FADE_MORPH = `var m = clamp((d - startOf(lev)) * invOf(lev), 0.0, 1.0);
+for (var q = 0u; q < (t.pad & 255u); q++) { let r = lists[(t.pad >> 8u) + q] * 2u; let b = regions[r]; let f = regions[r + 1u];
+if (u32(f.x) == lev && all(C.xz >= b.xy) && all(C.xz <= b.zw)) { m = max(m, f.y); } }
+`;
+
+function shader(mode: Mode, material: string, receive: boolean, bindings = '', keep = '', fade = false): string {
     return `${CAMERA_WGSL}
 struct Inst { layer: u32, level: u32, i: u32, j: u32, edges: u32, pad: u32, x0: f32, z0: f32 };
 struct TerrainU { local: vec3f, baseY: f32, sK: f32, N: u32, K: u32, QK: u32, starts: array<vec4f, 3>, inv: array<vec4f, 3> };
@@ -125,7 +150,7 @@ struct TerrainU { local: vec3f, baseY: f32, sK: f32, N: u32, K: u32, QK: u32, st
 @group(0) @binding(1) var<storage, read> insts: array<Inst>;
 @group(1) @binding(0) var<uniform> T: TerrainU;
 @group(1) @binding(1) var heights: texture_2d_array<f32>;
-${mode === 'caster' ? '' : '@group(1) @binding(2) var weights: texture_2d_array<f32>;\n'}
+${fade ? FADE_BINDINGS : ''}${mode === 'caster' ? '' : '@group(1) @binding(2) var weights: texture_2d_array<f32>;\n'}
 fn startOf(k: u32) -> f32 { return T.starts[k / 4u][k % 4u]; }
 fn invOf(k: u32) -> f32 { return T.inv[k / 4u][k % 4u]; }
 fn heightAt(t: Inst, a: i32, b: i32) -> f32 { return textureLoad(heights, vec2i(a + 1, b + 1), i32(t.layer), 0).x - T.baseY; }
@@ -170,8 +195,7 @@ fn vertexAt(t: Inst, a: i32, b: i32) -> V {
     else if (!ox && oz) { A = canon(t, aa, bb - stride); B = canon(t, aa, bb + stride); }
     else { A = canon(t, aa + stride, bb - stride); B = canon(t, aa - stride, bb + stride); }
     let d = length(C - T.local);
-    let m = clamp((d - startOf(lev)) * invOf(lev), 0.0, 1.0);
-    out.p = C + ((A + B) * 0.5 - C) * m;
+${fade ? FADE_MORPH : '    let m = clamp((d - startOf(lev)) * invOf(lev), 0.0, 1.0);\n'}    out.p = C + ((A + B) * 0.5 - C) * m;
     return out;
 }
 
@@ -219,12 +243,54 @@ function grid(N: number): { vertices: Uint16Array; indices: Uint16Array } {
     return { vertices, indices };
 }
 
+/** NG-35: at most this many regions fade at once (an arrival past it snaps), and a tile lists at most 8 (§5.3). */
+const MAX_REGIONS = 256, MAX_LISTED = 8;
+
+/** Codes by column (x, then z: a Map compares bigints by value), the last column looked up remembered. */
+class ColumnCodes {
+    private readonly map = new Map<bigint, Map<bigint, Set<number>>>();
+    private lx: bigint | null = null; private lz: bigint | null = null; private last: Set<number> | undefined;
+    private find(x: bigint, z: bigint): Set<number> | undefined {
+        if (x !== this.lx || z !== this.lz) { this.lx = x; this.lz = z; this.last = this.map.get(x)?.get(z); }
+        return this.last;
+    }
+    has(c: Column, code: number): boolean { return this.find(c.x, c.z)?.has(code) ?? false; }
+    hasColumn(c: Column): boolean { return this.find(c.x, c.z) !== undefined; }
+    add(c: Column, code: number): void {
+        let set = this.find(c.x, c.z);
+        if (!set) {
+            let byZ = this.map.get(c.x);
+            if (!byZ) this.map.set(c.x, byZ = new Map());
+            byZ.set(c.z, set = new Set());
+            this.last = set;
+        }
+        set.add(code);
+    }
+    forEach(f: (x: bigint, z: bigint, code: number) => void): void { for (const [x, byZ] of this.map) for (const [z, set] of byZ) for (const code of set) f(x, z, code); }
+}
+
+/** NG-35: a split fading in: its node (the children fade, at its level + 1) and the time it began. */
+interface Region { readonly x: bigint; readonly z: bigint; readonly level: number; readonly i: number; readonly j: number; readonly t0: number }
+interface Fade {
+    readonly seconds: number; readonly regionsBuffer: GPUBuffer; readonly listsBuffer: GPUBuffer;
+    /** In their buffer order, fixed between selections. */
+    regions: Region[];
+    /** The regions' nodes, and the nodes drawn whole in range at the last selection (SelectReport.waiting). */
+    nodes: ColumnCodes; waiting: ColumnCodes;
+    /** Each region: its box (cell-relative), its fading level and its floor; and each tile's list, MAX_LISTED words a tile. */
+    readonly data: Float32Array; readonly lists: Uint32Array;
+    unfaded: number;
+}
+const nodesOf = (regions: readonly Region[]) => { const c = new ColumnCodes(); for (const g of regions) c.add(g, tileCode(g.level, g.i, g.j)); return c; };
+
 /** A column's resident tiles by tileCode, and the bounds of their heights (NG-36: no string built a lookup). */
 interface ResidentColumn { readonly tiles: Map<number, { slot: number; tile: Tile }>; readonly range: [number, number] }
 const tileCode = (level: number, i: number, j: number) => (level * 256 + i) * 256 + j;
 
 export class TerrainDraw {
-    readonly stats: TerrainDrawStats = { drawnTiles: 0, residentTiles: 0, morphingTiles: 0, colorTiles: 0, casterTiles: [], reused: false };
+    readonly stats: TerrainDrawStats = { drawnTiles: 0, residentTiles: 0, morphingTiles: 0, colorTiles: 0, casterTiles: [], reused: false, fading: 0, unfaded: 0 };
+    /** NG-35, with arrivalMorph: the regions fading in. */
+    private fade: Fade | null = null;
     /**
      * The colour batch (1.3.3, NG-28), in its pass's `batches`: an engine may move it within that array to order it
      * among its own. Its pipeline, buffers and bind groups are the draw's, and destroy() removes it.
@@ -278,6 +344,8 @@ export class TerrainDraw {
             throw new RangeError(`TerrainDraw: ranges must be ${K + 1} positive numbers, coarsest first, each the double of the next.`);
         }
         if (!(Number.isInteger(radius) && radius >= 0 && radius <= 15)) throw new RangeError(`TerrainDraw: radius ${radius} is not an integer from 0 to 15.`);
+        const arrival = options.arrivalMorph ?? 0;
+        if (!(arrival >= 0 && arrival <= 2)) throw new RangeError(`TerrainDraw: arrivalMorph ${arrival} is not from 0 to 2 seconds.`);
         const material = options.material?.wgsl ?? DEFAULT_MATERIAL;
         if (!MATERIAL_SIGNATURE.test(material)) throw new RangeError('TerrainDraw: material WGSL does not define fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f.');
         const own = materialBindings(options.material, device.limits.maxBindGroups ?? 4);
@@ -285,7 +353,7 @@ export class TerrainDraw {
 
         const pipeline = await engine.compileRenderPipelineAsync(pass, {
             label: options.debug ? 'terrain (positions)' : 'terrain', cullMode: 'back',
-            shaderCode: shader(options.debug === 'position' ? 'position' : 'color', material, !!options.shadows, options.material?.bindings, own?.keep),
+            shaderCode: shader(options.debug === 'position' ? 'position' : 'color', material, !!options.shadows, options.material?.bindings, own?.keep, arrival > 0),
             vertexLayouts: [{ arrayStride: 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'uint16x2' }] }],
             ...(options.targetFormat ? { targetFormat: options.targetFormat } : {}), ...(options.depthFormat ? { depthFormat: options.depthFormat } : {}),
         });
@@ -298,18 +366,29 @@ export class TerrainDraw {
         const heights = device.createTexture({ label: 'terrain heights', size: [N + 3, N + 3, capacity], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
         const weights = device.createTexture({ label: 'terrain weights', size: [N + 1, N + 1, capacity], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
         const ubo = device.createBuffer({ label: 'terrain uniforms', size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        const owned = [vbo, ibo, ubo];
+        let fade: Fade | null = null;
+        if (arrival > 0) {
+            const regionsBuffer = device.createBuffer({ label: 'terrain regions', size: MAX_REGIONS * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+            const listsBuffer = device.createBuffer({ label: 'terrain region lists', size: capacity * MAX_LISTED * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+            owned.push(regionsBuffer, listsBuffer);
+            fade = { seconds: arrival, regionsBuffer, listsBuffer, regions: [], nodes: new ColumnCodes(), waiting: new ColumnCodes(),
+                data: new Float32Array(MAX_REGIONS * 8), lists: new Uint32Array(capacity * MAX_LISTED), unfaded: 0 };
+        }
         engine.setRenderPassBindGroup(batch, [
             { binding: 0, resource: { buffer: ubo } },
             { binding: 1, resource: heights.createView({ dimension: '2d-array' }) },
             { binding: 2, resource: weights.createView({ dimension: '2d-array' }) },
             ...(options.shadows ? options.shadows.receiverEntries(3) : []),
+            ...(fade ? [{ binding: 7, resource: { buffer: fade.regionsBuffer } }, { binding: 8, resource: { buffer: fade.listsBuffer } }] : []),
         ], 1);
         if (own) {
             // an empty group below the material's, so that none is left unset; then the caller's entries, as they are
             for (let k = 2; k < own.group; k++) engine.setRenderPassBindGroup(batch, [], k);
             engine.setRenderPassBindGroup(batch, [...own.entries], own.group);
         }
-        const d = new TerrainDraw(engine, pass, batch, r, capacity, ranges, morph, radius, heights, weights, ubo, [vbo, ibo, ubo], vbo, ibo, g.indices.length);
+        const d = new TerrainDraw(engine, pass, batch, r, capacity, ranges, morph, radius, heights, weights, ubo, owned, vbo, ibo, g.indices.length);
+        d.fade = fade;
         const dv = new DataView(d.uniform);
         dv.setFloat32(16, L / ((1 << K) * N), true); dv.setUint32(20, N, true); dv.setUint32(24, K, true); dv.setUint32(28, (1 << K) * N, true);
         d.bands();
@@ -411,7 +490,13 @@ export class TerrainDraw {
     view(cameraCell: { readonly x: bigint; readonly y: bigint; readonly z: bigint }, cameraLocal: readonly [number, number, number], options?: TerrainViewOptions): DrawnTile[] {
         this.alive();
         const r = this.r, L = r.cellSize, K = r.finestLevel, view: TerrainView = { cell: cameraCell, x: cameraLocal[0], y: cameraLocal[1], z: cameraLocal[2] };
-        const last = this.last, camera = options?.camera;
+        const last = this.last, camera = options?.camera, fade = this.fade, now = options?.time ?? performance.now() / 1000;
+        // NG-35: a region whose time is up ends; its children may split now, so the selection is made again
+        if (fade && fade.regions.some(g => now - g.t0 >= fade.seconds)) {
+            fade.regions = fade.regions.filter(g => now - g.t0 < fade.seconds);
+            fade.nodes = nodesOf(fade.regions);
+            this.version++;
+        }
         // distance to a box changes no faster than the camera moves, so within the margin no decision can change (exact)
         const kept = last !== null && last.version === this.version && last.x === cameraCell.x && last.y === cameraCell.y && last.z === cameraCell.z
             && Math.hypot(view.x - last.lx, view.y - last.ly, view.z - last.lz) < last.margin - L * 2 ** -40;
@@ -421,26 +506,56 @@ export class TerrainDraw {
             // the column last looked up: selectTiles asks column by column, and the tiles come out by column
             let colX: bigint | null = null, colZ: bigint | null = null, col: ResidentColumn | undefined;
             const columnOf = (c: Column) => { if (c.x !== colX || c.z !== colZ) { colX = c.x; colZ = c.z; col = this.byColumn.get(c.x)?.get(c.z); } return col; };
-            const report: SelectReport = { margin: Infinity };
+            // NG-35: the nodes drawn whole in range are noted; a child of a fading node, or of a node noted at the last
+            // selection (which may split now), is drawn whole, so that a level comes at a time
+            const waited = new ColumnCodes();
+            const report: SelectReport = fade ? {
+                margin: Infinity,
+                waiting: (c, level, i, j) => waited.add(c, tileCode(level, i, j)),
+                whole: (c, level, i, j) => level > 0 && (fade.nodes.has(c, tileCode(level - 1, i >> 1, j >> 1)) || fade.waiting.has(c, tileCode(level - 1, i >> 1, j >> 1))),
+            } : { margin: Infinity };
             tiles = selectTiles({ cellSize: L, finestLevel: K, ranges: this.scaled, radius: this.radius }, view,
                 (column, level, i, j) => columnOf(column)?.tiles.has(tileCode(level, i, j)) ?? false,
                 column => columnOf(column)?.range ?? [0, 0], report);
+            if (fade) this.arrivals(fade, tiles, waited, cameraCell, now);
+            let listed = 0;
             // the instances, and each tile's box for the culls, written once a selection
             const w = this.words, f = this.floats, box = (this.boxes ??= new Float64Array(this.capacity * 6)), baseY = Number(cameraCell.y) * L;
             for (const t of tiles) {
                 const entry = (columnOf(t.column) as ResidentColumn).tiles.get(tileCode(t.level, t.i, t.j)) as { slot: number; tile: Tile }, o = n * STRIDE;
-                w[o] = entry.slot; w[o + 1] = t.level; w[o + 2] = t.i; w[o + 3] = t.j; w[o + 4] = t.edges; w[o + 5] = 0;
+                const T = L / (1 << t.level), x0 = t.dx * L + t.i * T, z0 = t.dz * L + t.j * T, b = n * 6;
+                // NG-35: the regions at this tile's level or the one above (its flagged edges) whose closed boxes meet its own
+                let regionList = 0;
+                if (fade && fade.regions.length) {
+                    const first = listed, data = fade.data;
+                    for (let q = 0; q < fade.regions.length && listed - first < MAX_LISTED; q++) {
+                        const at = q * 8, level = data[at + 4];
+                        if ((level === t.level || level === t.level - 1) && data[at] <= x0 + T && x0 <= data[at + 2] && data[at + 1] <= z0 + T && z0 <= data[at + 3]) fade.lists[listed++] = q;
+                    }
+                    regionList = (first << 8) | (listed - first);
+                }
+                w[o] = entry.slot; w[o + 1] = t.level; w[o + 2] = t.i; w[o + 3] = t.j; w[o + 4] = t.edges; w[o + 5] = regionList;
                 f[o + 6] = t.dx * L; f[o + 7] = t.dz * L;
                 // the heights as the vertex stage makes them (height − baseY in f32); every side padded for the f32 rounding
                 // of that and of the clip transform, about 2^-20 of the values (the vertices' x and z are exact)
-                const T = L / (1 << t.level), x0 = t.dx * L + t.i * T, z0 = t.dz * L + t.j * T, b = n * 6;
                 const lo = entry.tile.min - baseY, hi = entry.tile.max - baseY;
                 const pad = 1e-3 + (Math.abs(x0) + Math.abs(z0) + T + Math.abs(lo) + Math.abs(hi) + Math.abs(baseY)) * 2 ** -20;
                 box[b] = x0 - pad; box[b + 1] = x0 + T + pad; box[b + 2] = lo - pad; box[b + 3] = hi + pad; box[b + 4] = z0 - pad; box[b + 5] = z0 + T + pad;
                 n++;
             }
+            if (fade && listed) this.engine.device.queue.writeBuffer(fade.listsBuffer, 0, fade.lists.buffer, 0, listed * 4);
             this.last = { x: cameraCell.x, y: cameraCell.y, z: cameraCell.z, lx: view.x, ly: view.y, lz: view.z, margin: report.margin, version: this.version, tiles, n };
             this.wroteAll = false;
+        }
+        if (fade) {
+            // each region's floor this frame: 1 at its start, easing to 0 over arrivalMorph seconds
+            const count = fade.regions.length;
+            for (let q = 0; q < count; q++) {
+                const x = Math.min(1, Math.max(0, (now - fade.regions[q].t0) / fade.seconds));
+                fade.data[q * 8 + 5] = 1 - x * x * (3 - 2 * x);
+            }
+            if (count) this.engine.device.queue.writeBuffer(fade.regionsBuffer, 0, fade.data.buffer, 0, count * 32);
+            this.stats.fading = count; this.stats.unfaded = fade.unfaded;
         }
         // the camera's cell base in y: exact as an f32 while |cell.y|·L stays below 2^24 m; beyond, the ground is far out of reach
         const dv = new DataView(this.uniform);
@@ -478,6 +593,36 @@ export class TerrainDraw {
         }
         this.stats.drawnTiles = n; this.stats.morphingTiles = morphing; this.stats.reused = kept;
         return tiles;
+    }
+
+    /**
+     * NG-35, after a selection: a region whose node is no longer split ends; a node drawn whole in range at the last
+     * selection and split now begins one, at `now`; then each region's box relative to the camera's cell and its fading
+     * level, for the lists and the vertex stage.
+     */
+    private arrivals(fade: Fade, tiles: readonly DrawnTile[], waited: ColumnCodes, cell: { readonly x: bigint; readonly z: bigint }, now: number): void {
+        const leaves = new ColumnCodes();
+        for (const t of tiles) leaves.add(t.column, tileCode(t.level, t.i, t.j));
+        // split: in a column of the selection, and no leaf at the node or above it
+        const split = (c: Column, level: number, i: number, j: number): boolean => {
+            if (!leaves.hasColumn(c)) return false;
+            for (let q = level; q >= 0; q--) if (leaves.has(c, tileCode(q, i >> (level - q), j >> (level - q)))) return false;
+            return true;
+        };
+        const regions = fade.regions.filter(g => split(g, g.level, g.i, g.j)), nodes = nodesOf(regions);
+        fade.waiting.forEach((x, z, code) => {
+            const level = code >> 16, i = (code >> 8) & 255, j = code & 255, c = { x, z };
+            if (!split(c, level, i, j) || nodes.has(c, code)) return;
+            if (regions.length >= MAX_REGIONS) { fade.unfaded++; return; }
+            regions.push({ x, z, level, i, j, t0: now });
+            nodes.add(c, code);
+        });
+        fade.regions = regions; fade.nodes = nodes; fade.waiting = waited;
+        const L = this.r.cellSize, data = fade.data;
+        regions.forEach((g, q) => {
+            const T = L / (1 << g.level), x0 = Number(g.x - cell.x) * L + g.i * T, z0 = Number(g.z - cell.z) * L + g.j * T;
+            data[q * 8] = x0; data[q * 8 + 1] = z0; data[q * 8 + 2] = x0 + T; data[q * 8 + 3] = z0 + T; data[q * 8 + 4] = g.level + 1;
+        });
     }
 
     /**
@@ -528,7 +673,7 @@ export class TerrainDraw {
         this.casting = casting;
         casting.ready = (async () => {
             const pipeline = await this.engine.compileRenderPipelineAsync(shadows.getCascade(0).pass, {
-                label: 'terrain caster', shaderCode: shader('caster', '', false), depthOnly: true, cullMode: 'none', depthBias, depthBiasSlopeScale: slopeScale,
+                label: 'terrain caster', shaderCode: shader('caster', '', false, '', '', !!this.fade), depthOnly: true, cullMode: 'none', depthBias, depthBiasSlopeScale: slopeScale,
                 vertexLayouts: [{ arrayStride: 4, attributes: [{ shaderLocation: 0, offset: 0, format: 'uint16x2' }] }],
             });
             if (this.casting !== casting) throw new RangeError('TerrainDraw: it was destroyed.');   // destroy() during the compile: no batch
@@ -540,6 +685,7 @@ export class TerrainDraw {
                 this.engine.setRenderPassBindGroup(batch, [
                     { binding: 0, resource: { buffer: this.ubo } },
                     { binding: 1, resource: this.heights.createView({ dimension: '2d-array' }) },
+                    ...(this.fade ? [{ binding: 7, resource: { buffer: this.fade.regionsBuffer } }, { binding: 8, resource: { buffer: this.fade.listsBuffer } }] : []),
                 ], 1);
                 this.engine.updateBatchData(batch, this.floats.subarray(0, this.stats.drawnTiles * STRIDE), this.stats.drawnTiles);
                 casting.batches.push({ pass: cascade.pass, batch });

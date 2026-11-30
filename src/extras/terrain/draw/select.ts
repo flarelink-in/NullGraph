@@ -40,13 +40,23 @@ export interface DrawnTile {
 }
 
 /**
- * What selectTiles reports when asked (1.3.4, Axion's NG-36). `margin`, metres: the least distance between a node's box and
- * the range its split was decided against, over every decision the camera's position could change (a node in range
- * whose children are not all resident stays unsplit wherever the camera is). Distance to a box changes no faster than
- * the camera moves, so a camera that moves less than `margin`, in the same cell, with the same tiles resident, selects
- * the same tiles. Infinity when no decision depends on the position.
+ * What selectTiles reports, and may be asked, when given (1.3.4). `margin`, metres (Axion's NG-36): the least distance
+ * between a node's box and the range its split was decided against, over every decision the camera's position could
+ * change (a node in range drawn whole, for a child not resident or for `whole`, stays so wherever the camera is).
+ * Distance to a box changes no faster than the camera moves, so a camera that moves less than `margin`, in the same
+ * cell, with the same tiles resident and the same answers from `whole`, selects the same tiles. Infinity when no
+ * decision depends on the position.
  */
-export interface SelectReport { margin: number }
+export interface SelectReport {
+    margin: number;
+    /**
+     * Axion's NG-35: told of each node within its split range that is drawn whole, because a child is not resident or
+     * because `whole` said so. TerrainDraw's arrival morph starts where such a node splits at a later selection.
+     */
+    readonly waiting?: (column: Column, level: number, i: number, j: number) => void;
+    /** Axion's NG-35: true draws a node whole although it is within range (its children's residency then goes unasked). */
+    readonly whole?: (column: Column, level: number, i: number, j: number) => boolean;
+}
 
 /** Ranges for levels 0 to K: the finest level's `finest` metres (64 by default), doubling level by level up. */
 export function terrainRanges(finestLevel: number, finest = 64): number[] {
@@ -98,6 +108,8 @@ export function selectTiles(options: SelectOptions, view: TerrainView,
     const leaves = new Map<number, DrawnTile>(), split = new Set<number>();
     const below: number[] = [];                                       // split nodes under a root: dx, dz, k, i, j each
     let margin = Infinity;
+    // the nodes drawn whole in range, named once balancing is done (a collapse may take one away)
+    const waiting = report?.waiting, whole = report?.whole, held = new Set<number>();
     const leaf = (dx: number, dz: number, k: number, i: number, j: number) =>
         leaves.set(key(dx, dz, k, i, j), { column: columns[(dz + R) * side + dx + R] as Column, dx, dz, level: k, i, j, edges: 0 });
 
@@ -109,7 +121,7 @@ export function selectTiles(options: SelectOptions, view: TerrainView,
             const ex = x0 > 0 ? x0 : x0 + T < 0 ? -(x0 + T) : 0, ez = z0 > 0 ? z0 : z0 + T < 0 ? -(z0 + T) : 0;
             const d = Math.sqrt(ex * ex + dy * dy + ez * ez), r = ranges[k + 1];
             if (d < r) {
-                if (resident(column, k + 1, 2 * i, 2 * j) && resident(column, k + 1, 2 * i + 1, 2 * j)
+                if (!(whole && whole(column, k, i, j)) && resident(column, k + 1, 2 * i, 2 * j) && resident(column, k + 1, 2 * i + 1, 2 * j)
                     && resident(column, k + 1, 2 * i, 2 * j + 1) && resident(column, k + 1, 2 * i + 1, 2 * j + 1)) {
                     if (r - d < margin) margin = r - d;
                     split.add(key(dx, dz, k, i, j));
@@ -118,6 +130,7 @@ export function selectTiles(options: SelectOptions, view: TerrainView,
                     visit(k + 1, 2 * i, 2 * j + 1); visit(k + 1, 2 * i + 1, 2 * j + 1);
                     return;
                 }
+                if (waiting) held.add(key(dx, dz, k, i, j));
             } else if (d - r < margin) margin = d - r;
         }
         leaf(dx, dz, k, i, j);
@@ -165,6 +178,8 @@ export function selectTiles(options: SelectOptions, view: TerrainView,
             if (leafAcross(dx, dz, k - 1, i >> 1, j >> 1, i & 1) || leafAcross(dx, dz, k - 1, i >> 1, j >> 1, 2 + (j & 1))) {
                 removeSubtree(dx, dz, k, i, j);
                 leaf(dx, dz, k, i, j);
+                // in range and its children resident, but drawn whole for the balance: waiting too (NG-35)
+                if (waiting) held.add(key(dx, dz, k, i, j));
                 changed = true;
             }
         }
@@ -179,6 +194,7 @@ export function selectTiles(options: SelectOptions, view: TerrainView,
     for (let q = 0; q < keys.length; q++) {
         const v = leaves.get(keys[q]) as DrawnTile;
         out[q] = v;
+        if (waiting && held.has(keys[q])) waiting(v.column, v.level, v.i, v.j);
         if (v.level === 0) continue;                                      // a root has no coarser neighbour
         for (let e = 0; e < 4; e++) {
             if (across(v.dx, v.dz, v.level, v.i, v.j, e) && leaves.has(key(ndx, ndz, v.level - 1, ni >> 1, nj >> 1))) v.edges |= 1 << e;

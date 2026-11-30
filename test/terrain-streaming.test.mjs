@@ -467,3 +467,220 @@ test('TS8: setRangeScale selects and writes its bands as a draw created with the
     draw.destroy();
     for (const d of twins.values()) d.destroy();
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// S5, NG-35 (docs/terrain-streaming-requests-design.md §5): a split made by an arrival morphs in
+//   TS9   selectTiles' hooks: `waiting` names exactly the leaves within their split range; with `whole` absent the
+//         selection is 1.3.3's; a node `whole` holds is never split; the margin still holds
+//   TS10  the draw: a node waiting for a child, the child come: the node splits and fades while its children stay
+//         whole (A-I3); each tile lists exactly the regions at its level or the one above whose closed boxes meet its
+//         own; the floor eases from 1 to 0 over arrivalMorph; the region's end lets the children split, and they fade in
+//         turn; at the end the draw selects what a draw without the fade does
+//   TS11  no region from a split by distance alone; nothing new with arrivalMorph 0; the refusals; the shaders
+// ---------------------------------------------------------------------------------------------------------------
+/** A node's distance from the camera, as selectTiles measures it (its box with the column's height bounds). */
+function nodeDistance(L, view, t, hb) {
+    const yBase = Number(view.cell.y) * L, ylo = hb[0] - yBase - view.y, yhi = hb[1] - yBase - view.y;
+    const dy = ylo > 0 ? ylo : yhi < 0 ? -yhi : 0;
+    const T = L / (1 << t.level), x0 = t.dx * L - view.x + t.i * T, z0 = t.dz * L - view.z + t.j * T;
+    const ex = x0 > 0 ? x0 : x0 + T < 0 ? -(x0 + T) : 0, ez = z0 > 0 ? z0 : z0 + T < 0 ? -(z0 + T) : 0;
+    return Math.sqrt(ex * ex + dy * dy + ez * ez);
+}
+
+test('TS9: selectTiles\' waiting names exactly the leaves within their split range, whole holds a node unsplit, and neither changes 1.3.3\'s selection when whole is absent (NG-35)', () => {
+    let seed = 0x7a17;
+    const U = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const pick = a => a[Math.floor(U() * a.length)];
+    const hash = (...v) => { let h = 2166136261; for (const x of v) { const s = String(x); for (let q = 0; q < s.length; q++) h = Math.imul(h ^ s.charCodeAt(q), 16777619); } return (h >>> 0) / 4294967296; };
+    let reported = 0, heldWhole = 0, moves = 0;
+    for (let run = 0; run < 600; run++) {
+        const L = pick([64, 256, 1024]), K = 1 + Math.floor(U() * 6), R = Math.floor(U() * 3);
+        const ranges = terrainRanges(K, pick([8, 16, 32, 64]) * (0.5 + U()));
+        const cell = { x: BigInt(Math.floor((U() - 0.5) * 1e5)), y: 0n, z: BigInt(Math.floor((U() - 0.5) * 1e5)) };
+        const view = { cell, x: U() * L, y: U() * L * 0.2, z: U() * L };
+        const pKid = U() < 0.3 ? 1 : 0.5 + U() * 0.5, pWhole = U() < 0.5 ? 0 : U() * 0.3, salt = U();
+        const resident = (c, k, i, j) => k === 0 || hash(salt, c.x, c.z, k, i, j) < pKid;
+        const bounds = c => { const h = (hash(salt + 1, c.x, c.z) - 0.2) * L * 0.1; return [h, h + hash(salt + 2, c.x, c.z) * L * 0.1]; };
+        const whole = (c, k, i, j) => hash(salt + 3, c.x, c.z, k, i, j) < pWhole;
+        const opts = { cellSize: L, finestLevel: K, ranges, radius: R };
+        const named = new Set(), held = new Set();
+        const report = { margin: NaN, waiting: (c, k, i, j) => named.add(`${c.x},${c.z},${k},${i},${j}`) };
+        if (pWhole > 0) report.whole = (c, k, i, j) => { const w = whole(c, k, i, j); if (w) held.add(`${c.x},${c.z},${k},${i},${j}`); return w; };
+        const tiles = selectTiles(opts, view, resident, bounds, report);
+        if (pWhole === 0) assert.ok(sameTiles(tiles, ref.selectTiles(opts, view, resident, bounds)), `run ${run}: the hooks changed the selection`);
+        // exactly the leaves in range: a leaf in range that is not named would have split; a named node is such a leaf
+        const inRange = new Set(tiles.filter(t => t.level < K && nodeDistance(L, view, t, bounds(t.column)) < ranges[t.level + 1]).map(t => `${t.column.x},${t.column.z},${t.level},${t.i},${t.j}`));
+        assert.deepEqual([...named].sort(), [...inRange].sort(), `run ${run}: waiting named ${named.size} nodes, ${inRange.size} leaves are in range`);
+        // a node whole held is not split: it is a leaf, or under one
+        const leaves = new Set(tiles.map(t => `${t.column.x},${t.column.z},${t.level},${t.i},${t.j}`));
+        for (const h of held) {
+            const [x, z, k, i, j] = h.split(','), level = +k;
+            let covered = false;
+            for (let q = level; q >= 0 && !covered; q--) covered = leaves.has(`${x},${z},${q},${+i >> (level - q)},${+j >> (level - q)}`);
+            assert.ok(covered, `run ${run}: node ${h}, held whole, was split`);
+        }
+        reported += named.size; heldWhole += held.size;
+        // the margin holds with the hooks given
+        if (report.margin > 0 && report.margin < Infinity) {
+            const d = report.margin * 0.9, th = U() * Math.PI * 2;
+            const m = { cell, x: view.x + d * Math.cos(th), y: view.y, z: view.z + d * Math.sin(th) };
+            if (m.x >= 0 && m.x < L && m.z >= 0 && m.z < L) {
+                moves++;
+                assert.ok(sameTiles(selectTiles(opts, m, resident, bounds, pWhole > 0 ? { margin: 0, whole } : undefined), tiles), `run ${run}: a move inside the margin changed the selection`);
+            }
+        }
+    }
+    console.log(`        TS9: 600 selections; ${reported} nodes named waiting, each a leaf in range; ${heldWhole} held whole, none split; ${moves} moves inside the margin`);
+    assert.ok(reported > 1000 && heldWhole > 200 && moves > 100);
+});
+
+/** A draw with the queue's writes to its regions and lists watched, and what it last wrote to its colour batch. */
+async function fadeSetup(arrivalMorph) {
+    const { engine, pass, cascadePasses, written } = await setup();
+    const writes = new Map(), queue = engine.device.queue, write = queue.writeBuffer.bind(queue);
+    queue.writeBuffer = (buffer, offset, data, dataOffset = 0, size) => {
+        if (buffer.label === 'terrain regions' || buffer.label === 'terrain region lists') {
+            const bytes = new Uint8Array(data instanceof ArrayBuffer ? data : data.buffer, dataOffset, size ?? undefined);
+            writes.set(buffer.label, bytes.slice());
+        }
+        return write(buffer, offset, data, dataOffset, size);
+    };
+    const draw = await TerrainDraw.create(engine, pass, { recipe: RECIPE, atlasTiles: 1024, arrivalMorph });
+    return { engine, pass, cascadePasses, written, writes, draw };
+}
+const listsOf = (draw, written, writes) => {
+    const words = written.get(draw.batch), lists = writes.get('terrain region lists') ? new Uint32Array(writes.get('terrain region lists').buffer) : new Uint32Array(0);
+    return Array.from({ length: words.length / STRIDE }, (_, q) => {
+        const word = words[q * STRIDE + 5], first = word >>> 8, count = word & 255;
+        return Array.from(lists.subarray(first, first + count));
+    });
+};
+
+test('TS10: a node waiting for a child splits when it comes and fades in, its children held whole; each tile lists the regions that touch it; the fade passes down a level at a time (NG-35)', async () => {
+    const { draw, written, writes } = await fadeSetup(0.3);
+    const { draw: plain } = await fadeSetup(0);
+    const cell = { x: 0n, y: 0n, z: 0n }, local = [517.3, 60.7, 509.1];
+    const keys = stream(cell, local, draw, plain);
+    // n: the level-3 node holding the camera; its four children withheld, its grandchildren resident
+    const T3 = L / 8, ni = Math.floor(local[0] / T3), nj = Math.floor(local[2] / T3);
+    const kids = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([a, b]) => ({ column: { x: 0n, z: 0n }, level: 4, i: 2 * ni + a, j: 2 * nj + b }));
+    for (const k of kids) { assert.ok(keys.has(keyName(k)), 'the cover lacks a child of n'); draw.removeTile(k); plain.removeTile(k); }
+    const at = t => draw.view(cell, local, { time: t });
+    const has = (tiles, level, i, j) => tiles.some(t => t.column.x === 0n && t.column.z === 0n && t.level === level && t.i === i && t.j === j);
+    let tiles = at(10);
+    assert.ok(has(tiles, 3, ni, nj) && draw.stats.fading === 0, 'n is not drawn whole while a child is missing');
+    for (const k of kids) { draw.setTile(tileOf(k)); plain.setTile(tileOf(k)); }
+    tiles = at(10.1);
+    // the regions as the draw wrote them: each a box (cell-relative), its fading level and its floor
+    const regionsNow = () => {
+        const data = new Float32Array(writes.get('terrain regions').buffer);
+        return Array.from({ length: draw.stats.fading }, (_, q) => ({ box: Array.from(data.subarray(q * 8, q * 8 + 4)), level: data[q * 8 + 4], floor: data[q * 8 + 5] }));
+    };
+    let regions = regionsNow();
+    const x0 = ni * T3, z0 = nj * T3, mine = regions.findIndex(g => g.level === 4 && g.box.join() === [x0, z0, x0 + T3, z0 + T3].join());
+    assert.ok(mine >= 0, `the arrival made no region for n: ${JSON.stringify(regions)}`);
+    // any other region is a split the balance held back while n was whole, released now; it fades too
+    for (const k of kids) assert.ok(has(tiles, 4, k.i, k.j), `child (${k.i}, ${k.j}) is not drawn whole while n fades`);
+    const plainTiles = plain.view(cell, local);
+    assert.ok(plainTiles.some(t => t.level === 5 && t.i >> 2 === ni && t.j >> 2 === nj), "without the fade n's grandchildren are not drawn: the deferral is not tested");
+    // the lists: each tile lists exactly the regions at its level or the one above whose closed boxes meet its own
+    const lists = listsOf(draw, written, writes);
+    let listing = 0;
+    tiles.forEach((t, q) => {
+        const T = L / (1 << t.level), tx = t.dx * L + t.i * T, tz = t.dz * L + t.j * T;
+        const want = regions.flatMap((g, r) => (g.level === t.level || g.level === t.level - 1) && g.box[0] <= tx + T && tx <= g.box[2] && g.box[1] <= tz + T && tz <= g.box[3] ? [r] : []);
+        assert.deepEqual(lists[q], want, `tile ${q} (level ${t.level}, ${t.i}, ${t.j}) lists ${JSON.stringify(lists[q])}, not ${JSON.stringify(want)}`);
+        listing += want.length > 0 ? 1 : 0;
+    });
+    assert.ok(regions.every(g => g.floor === 1), 'a floor does not start at 1');
+    // halfway: kept, every floor at a half (smoothstep's middle); then at 0.23 s
+    at(10.25);
+    assert.ok(draw.stats.reused && regionsNow().every(g => Math.abs(g.floor - 0.5) < 1e-6), `halfway: kept ${draw.stats.reused}, floors ${regionsNow().map(g => g.floor)}`);
+    at(10.33);
+    const eased = 1 - ((0.23 / 0.3) ** 2) * (3 - 2 * (0.23 / 0.3));
+    assert.ok(regionsNow().every(g => Math.abs(g.floor - eased) < 1e-6), `the floors at 0.23 s: ${regionsNow().map(g => g.floor)} against ${eased}`);
+    const first = regions.length;
+    // their end: n's children split, each an arrival in turn
+    tiles = at(10.4);
+    assert.ok(!draw.stats.reused, "the regions' end kept the selection");
+    const split = kids.filter(k => !has(tiles, 4, k.i, k.j)).length;
+    regions = regionsNow();
+    const kidsFading = kids.filter(k => regions.some(g => g.level === 5 && g.box[0] === k.i * T3 / 2 && g.box[1] === k.j * T3 / 2)).length;
+    assert.ok(split > 0 && kidsFading === split, `${split} children split, ${kidsFading} of them fading`);
+    // and at the last end, the selection is the one without the fade
+    tiles = at(11);
+    assert.equal(draw.stats.fading, 0);
+    assert.ok(sameTiles(tiles, plain.view(cell, local)), 'after the fades, the selection is not the one without them');
+    console.log(`        TS10: ${first} regions at the arrival (n's and the balance's), ${listing} tiles listing one; after them, ${split} children split and faded in their turn`);
+    draw.destroy(); plain.destroy();
+});
+
+test('TS11: a split by distance makes no region; arrivalMorph 0 adds nothing; refusals; the shaders (NG-35)', async () => {
+    const { engine, pass, written, writes, draw } = await fadeSetup(0.3);
+    const cell = { x: 0n, y: 0n, z: 0n };
+    // every tile of a walk's covers resident, then the walk: each split is by distance
+    const walk = Array.from({ length: 30 }, (_, k) => [100 + k * 12.7, 45 + k * 0.5, 300 + k * 9.1]);
+    for (const p of walk) stream(cell, p, draw);
+    let splits = 0, before = null;
+    for (const [k, p] of walk.entries()) {
+        const tiles = draw.view(cell, p, { time: k / 60 });
+        if (before) splits += tiles.filter(t => !before.has(keyName({ column: t.column, level: t.level, i: t.i, j: t.j }))).length;
+        before = new Set(tiles.map(t => keyName({ column: t.column, level: t.level, i: t.i, j: t.j })));
+        assert.equal(draw.stats.fading, 0, `step ${k}: a split by distance made a region`);
+    }
+    assert.ok(splits > 20, `${splits} new tiles over the walk: the walk does not split`);
+    // arrivalMorph 0: no buffers, every list word 0, the shaders without the fade
+    const off = await TerrainDraw.create(engine, pass, { recipe: RECIPE, atlasTiles: 1024 });
+    for (const p of walk.slice(0, 3)) stream(cell, p, off);
+    off.view(cell, walk[0]);
+    const words = written.get(off.batch);
+    for (let q = 0; q < words.length / STRIDE; q++) assert.equal(words[q * STRIDE + 5], 0);
+    assert.equal(off.stats.fading, 0);
+    // the refusals
+    for (const bad of [-0.1, 2.5, NaN]) {
+        await assert.rejects(TerrainDraw.create(engine, pass, { recipe: RECIPE, arrivalMorph: bad }), e => e instanceof RangeError && e.message === `TerrainDraw: arrivalMorph ${bad} is not from 0 to 2 seconds.`);
+    }
+    // the shaders: the colour and caster pipelines read the regions with arrivalMorph, and never without
+    const codes = [];
+    const compile = engine.compileRenderPipelineAsync.bind(engine);
+    engine.compileRenderPipelineAsync = (p, cfg) => { codes.push([cfg.label, cfg.shaderCode]); return compile(p, cfg); };
+    const { cascadePasses } = await setup();
+    const shadows = standIn(cascadePasses, engine, null);
+    const on = await TerrainDraw.create(engine, pass, { recipe: RECIPE, arrivalMorph: 0.2 });
+    await on.casters(shadows);
+    const plainDraw = await TerrainDraw.create(engine, pass, { recipe: RECIPE });
+    await plainDraw.casters(standIn(cascadePasses, engine, null));
+    const [colourOn, casterOn, colourOff, casterOff] = codes.map(c => c[1]);
+    for (const c of [colourOn, casterOn]) assert.ok(/@group\(1\) @binding\(7\) var<storage, read> regions/.test(c) && /m = max\(m, f\.y\)/.test(c), 'a pipeline with arrivalMorph does not read the regions');
+    for (const c of [colourOff, casterOff]) assert.ok(!/regions/.test(c), 'a pipeline without arrivalMorph reads regions');
+    assert.ok(writes.size === 0 || draw.stats.fading === 0);
+    draw.destroy(); off.destroy(); on.destroy(); plainDraw.destroy();
+});
+
+test('TS12: a region ends when its node merges mid-fade, or when the camera leaves its column\'s neighbourhood (NG-35)', async () => {
+    const { draw, writes } = await fadeSetup(0.3);
+    const cell = { x: 0n, y: 0n, z: 0n }, local = [517.3, 60.7, 509.1];
+    stream(cell, local, draw);
+    const T3 = L / 8, ni = Math.floor(local[0] / T3), nj = Math.floor(local[2] / T3);
+    const kids = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([a, b]) => ({ column: { x: 0n, z: 0n }, level: 4, i: 2 * ni + a, j: 2 * nj + b }));
+    for (const k of kids) draw.removeTile(k);
+    draw.view(cell, local, { time: 10 });
+    for (const k of kids) draw.setTile(tileOf(k));
+    draw.view(cell, local, { time: 10.1 });
+    const boxes = () => {
+        const data = new Float32Array(writes.get('terrain regions').buffer);
+        return Array.from({ length: draw.stats.fading }, (_, q) => Array.from(data.subarray(q * 8, q * 8 + 5)).join());
+    };
+    const nBox = [ni * T3, nj * T3, (ni + 1) * T3, (nj + 1) * T3, 4].join();
+    const before = draw.stats.fading;
+    assert.ok(boxes().includes(nBox), 'no region for n');
+    // a child goes mid-fade: n is drawn whole again, and its region ends; the others go on
+    draw.removeTile(kids[0]);
+    const tiles = draw.view(cell, local, { time: 10.15 });
+    assert.ok(tiles.some(t => t.level === 3 && t.i === ni && t.j === nj), 'n is not drawn whole after its child went');
+    assert.ok(!boxes().includes(nBox) && draw.stats.fading < before, `n's region outlived its split: ${draw.stats.fading} of ${before} left`);
+    // far away, in another cell: no region's column is in the neighbourhood
+    draw.view({ x: 9n, y: 0n, z: 9n }, local, { time: 10.2 });
+    assert.equal(draw.stats.fading, 0, 'regions outlived their columns\' neighbourhood');
+    draw.destroy();
+});

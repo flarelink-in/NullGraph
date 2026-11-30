@@ -223,7 +223,9 @@ Since 1.3.4 it selects the same tiles and flags as before in a third to a half o
 `SelectReport`, it sets `report.margin`: the distance, in metres, the camera may move in the same cell, with the same
 tiles resident, and select the same. It is the least gap between a node's box and the range its split was decided
 against, and Infinity when no decision depends on the position. A streamer that asks for its cover every frame can
-reuse it the same way the draw does.
+reuse it the same way the draw does. The report may also carry two hooks, which the draw's arrival morph uses:
+`waiting(column, level, i, j)` is told of each tile drawn whole although within its split range (a child not resident,
+or held for the balance), and `whole(column, level, i, j)` returning true holds a node unsplit.
 
 **`TerrainDraw.create(engine, pass, options)`** compiles one pipeline and allocates the atlas.
 
@@ -234,6 +236,7 @@ reuse it the same way the draw does.
 | `ranges` | Distances per level, coarsest first, each double the next | `terrainRanges(K)` |
 | `morph` | The outer share of each range given to the morph between levels | 0.3 |
 | `radius` | Columns drawn around the camera's: `(2R + 1)²` | 1 |
+| `arrivalMorph` | Seconds, 0 to 2, over which a split made by a tile's arrival morphs in from its parent's surface (1.3.4; below) | 0: it snaps, as in 1.3.3 |
 | `material` | `{ wgsl, bindings?, entries?, group? }`: `wgsl` defines `fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f`; the rest are its own bindings (below) | Four colours by the weights |
 | `targetFormat`, `depthFormat` | The pass's formats | the pass's; `depth24plus` |
 | `shadows` | A `ShadowSystem` to receive | none |
@@ -260,6 +263,18 @@ reuse it the same way the draw does.
   shadows.update(camera);
   draw.view(cell, local, { camera });
   ```
+- **The arrival morph** (1.3.4, `arrivalMorph`): a tile that comes while the camera is already inside its range used
+  to change the surface in one frame. With `arrivalMorph`, its parent's split eases in instead: its children start at
+  the parent's surface and reach their own over that many seconds. While they fade they are not split further, so a
+  camera that slows refines a level at a time. A split by distance alone, the camera crossing a range, is unchanged.
+  - `view(…, { time })` gives the frame's time in seconds (default `performance.now() / 1000`). A film or a held
+    instant passes its own.
+  - `stats.fading` counts the splits fading now. At most 256 fade at once; past that an arrival snaps, counted in
+    `stats.unfaded`.
+  - It is watertight: a vertex two tiles share gets the same morph from either.
+  - The children start exactly at the parent's surface where the parent is not itself in its own morph band. Within
+    the band, the difference is the parent's own morph, as at any split by distance.
+  - With 0, the default, the shaders and the instances are 1.3.3's.
 - **`setRangeScale(s)`** (1.3.4): the ranges and their morph bands times `s`, from 1/8 to 8 of those `create` was given,
   from the next `view()`. Finer when the camera is slow (a subtler morph), coarser at speed or when the frame is
   short. Every morphing vertex moves at once, by about `Δs / (s · morph)` of its half-sample offset, so change it a
