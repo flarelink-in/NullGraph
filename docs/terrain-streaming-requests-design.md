@@ -10,7 +10,7 @@ withdrawn into NG-9's remainder (its §3). Written before any code. Nothing buil
 | **Parents** | [`terrain-design.md`](./terrain-design.md) §6.4 (selection, balancing, the morph), §6.7 (the draw, shadows), Q9 (the far field); [`shadows-design.md`](./shadows-design.md) §8.3 (sampling, the fade band); [`terrain-requests-design.md`](./terrain-requests-design.md) (NG-28, NG-29: the form this follows) |
 | **Release** | 1.3.4, after S5 (Q-S3) |
 | **Wanted by** | Axion's C15, in this order of use: NG-33 and NG-34 (C15.1, C15.2), NG-35 and NG-36, NG-39 (C15.6); NG-37 with NG-9's remainder after C15.2. All P2: none blocks C15, each has a workaround |
-| **Status** | **Decided 2026-11-30 by the user:** Q-S1 to Q-S4 as recommended (five now, NG-37 later; `arrivalMorph` off, one level at a time; 1.3.4 after S5; the size line raised once at S5). Building (Results) |
+| **Status** | **Decided 2026-11-30 by the user:** Q-S1 to Q-S4 as recommended (five now, NG-37 later; `arrivalMorph` off, one level at a time; 1.3.4 after S5); the size line, asked again, 11,500 B provisionally from S2 and 12,250 B at S5. **Built, 1.3.4** (S1–S6, one phase a commit; Results). Not tagged, published or pushed: the user's |
 
 ## 1. Purpose
 
@@ -642,3 +642,23 @@ shadows through another arrival.
 
 **Docs:** `docs/api/terrain.md`: the option's row, the arrival morph with `time`, `fading`, `unfaded` and A-I2's
 bound, and `SelectReport`'s hooks. §5.3 here: the refinements as built.
+
+### S6, the release: 1.3.4 (2026-11-30)
+
+- **Bumped:**
+  - 1.3.4 in `package.json`, the agent kit's entry documents (`docs/agent/guide.md`, `docs/agent/llms.txt`,
+    `llms.txt`) and its release checklist;
+  - `test:agent-kit`, seen failing on the bump, then 4 of 4;
+  - the README's shadows and terrain rows.
+- **The release note:** [`release-1.3.4.md`](./release-1.3.4.md).
+- **The GPU matrix,** on the final tree, each adapter named, with no WebGPU error: 20 of 20 suites and 506 checks on
+  each GPU under Node/Dawn, and 16 of 16 and 489 in Chrome on the AMD iGPU (1.3.3: 491 and 474; T9 adds 8, and EG9 and
+  EG10 add 7).
+- **Against 1.3.3, on the final tree:** 18 frames of the shadows and terrain suites without the new options are 1.3.3's,
+  byte for byte, on each GPU. EG1's streaming flight is among them.
+- **Headless:** the seventeen suites exit 0 (`test:terrain` 34 of 34).
+- **The production build:**
+  - two builds, one hash (`75e56c89…`), and `dist/index.js` equal to 1.3.3's committed build, so core is unchanged;
+  - on it, shadows 22 of 22 and terrain 26 of 26 on the AMD iGPU, and 16 of the 17 headless suites. Text fails WT4
+    alone, on the minifier's class name, as since 1.3.0.
+- **Not done (the user's):** tag `v1.3.4`, publish, push.
