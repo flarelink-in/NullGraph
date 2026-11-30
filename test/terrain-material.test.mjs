@@ -30,6 +30,17 @@ globalThis.GPUTextureUsage = globalThis.GPUTextureUsage ?? {
 globalThis.GPUShaderStage = globalThis.GPUShaderStage ?? { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 const { NullGraph } = await import('../dist/index.js');
 const { TerrainDraw } = await import('../dist/terrain-draw.js');
+const { SHADOW_STRUCTS_WGSL, SHADOW_SAMPLING_WGSL } = await import('../dist/shadows.js');
+const { SHADOW_STRUCTS_WGSL_1_3_3, SHADOW_SAMPLING_WGSL_1_3_3 } = await import('./fixtures/shadow-receiver-1.3.3.mjs');
+
+/**
+ * NG-33 (1.3.4) changed the shadow receiver's chunks, which the terrain's receiver shader includes whole: sampleShadow
+ * fades to lit before shadowDistance. This puts 1.3.3's chunks back, so that TM1 can hold the rest to 1.3.2's goldens.
+ */
+function as133(code) {
+    assert.ok(code.includes(SHADOW_STRUCTS_WGSL) && code.includes(SHADOW_SAMPLING_WGSL), 'the receiver shader lacks the shadow chunks');
+    return code.replace(SHADOW_STRUCTS_WGSL, () => SHADOW_STRUCTS_WGSL_1_3_3).replace(SHADOW_SAMPLING_WGSL, () => SHADOW_SAMPLING_WGSL_1_3_3);
+}
 
 /** The guide's recipe (docs/api/terrain.md). */
 const recipe = {
@@ -87,21 +98,22 @@ async function setup(limits) {
 }
 
 /** What create (and casters) asked of the device: each pipeline's shader and descriptor, and the groups bound. */
-async function record(options, cast = false) {
+async function record(options, cast = false, undo = code => code) {
     const { mock, engine, pass, shadows } = await setup();
     const p0 = mock.rec.asyncPipelines.length, g0 = mock.rec.bindGroups.length;
     const draw = await TerrainDraw.create(engine, pass, { recipe, ...options, ...(options.shadows ? { shadows } : {}) });
     if (cast) await draw.casters(shadows);
     const pipelines = mock.rec.asyncPipelines.slice(p0).map(d => ({
-        shader: sha(d.vertex.module.code),
-        descriptor: sha(JSON.stringify(d, (k, v) => (k === 'module' ? sha(v.code) : v))),
+        shader: sha(undo(d.vertex.module.code)),
+        descriptor: sha(JSON.stringify(d, (k, v) => (k === 'module' ? sha(undo(v.code)) : v))),
     }));
     const groups = mock.rec.bindGroups.slice(g0).map(b => `${b.layout.of}:${b.layout.group}:${b.entries.length}`);
     draw.destroy();
     return { pipelines, groups };
 }
 
-// Recorded from 1.3.2's dist (94a27dc) before NG-28's change, by this test's first run. Never updated: M-I1.
+// Recorded from 1.3.2's dist (94a27dc) before NG-28's change, by this test's first run. Never updated: M-I1. The receiver is
+// compared with 1.3.3's shadow chunks put back (as133), since NG-33 changed them in 1.3.4.
 const GOLDENS = {
     default: { pipelines: [{ shader: '7b4872a26c56915a', descriptor: 'a714cdd7ed71e0cb' }], groups: ['terrain:0:2', 'terrain:1:3'] },
     game: { pipelines: [{ shader: '522112c5ec69e7dc', descriptor: '3d03cd15de225771' }], groups: ['terrain:0:2', 'terrain:1:3'] },
@@ -117,7 +129,8 @@ test('TM1: with no bindings, the shaders, the pipelines and the groups bound are
     const actual = {
         default: await record({}),
         game: await record({ material: { wgsl: GAME } }),
-        receiver: await record({ material: { wgsl: GAME }, shadows: true }),
+        // 1.3.2's with 1.3.3's shadow chunks put back: NG-33's fade is the only change (as133)
+        receiver: await record({ material: { wgsl: GAME }, shadows: true }, false, as133),
         positions: await record({ debug: 'position', targetFormat: 'rgba32float' }),
         casters: await record({}, true),
         // the material's new fields, left empty, change nothing either

@@ -53,7 +53,7 @@ struct ShadowParams {
     cascadeSplits : vec4<f32>,    // view-space split far distances, up to ${MAX_CASCADES}
     cascadeCount  : u32,
     blendTexels   : f32,          // cascade cross-fade band in distance units
-    _pad0         : f32,
+    fadeDistance  : f32,          // the fade to lit before the last split (m)
     _pad1         : f32,
 };
 `;
@@ -170,6 +170,10 @@ fn getIncidentLight(i: u32, worldPos: vec3<f32>) -> IncidentLight {
             let nextAtten = sampleView(slot.firstView + c + 1u, worldPos);
             let t = clamp((viewDepth - edge) / shadow.blendTexels, 0.0, 1.0);
             shadowAtten = mix(shadowAtten, nextAtten, t);
+        }
+        if (shadow.fadeDistance > 0.0) {            // the fade to lit before the last split (1.3.4)
+            let end = shadow.cascadeSplits[shadow.cascadeCount - 1u];
+            shadowAtten = mix(shadowAtten, 1.0, clamp((viewDepth - (end - shadow.fadeDistance)) / shadow.fadeDistance, 0.0, 1.0));
         }
         inc.attenuation = inc.attenuation * shadowAtten;
         return inc;

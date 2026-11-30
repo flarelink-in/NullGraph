@@ -198,11 +198,16 @@ export class ShadowSystem {
         }
 
         const shadowDistance = config.shadowDistance ?? 200;
+        const fadeDistance = config.fadeDistance ?? 0;
+        if (!(fadeDistance >= 0 && fadeDistance <= shadowDistance)) {
+            throw new Error(`ShadowSystem: fadeDistance ${fadeDistance} must be from 0 to shadowDistance (${shadowDistance}).`);
+        }
         this.cascadeResults = createCascadeResults(cascades);
         this.config = {
             cascades,
             resolution,
             shadowDistance,
+            fadeDistance,
             lambda: config.lambda ?? 0.6,
             casterExtrusion: config.casterExtrusion ?? shadowDistance,
             constantBias: config.constantBias ?? 0.0015,
@@ -442,7 +447,7 @@ export class ShadowSystem {
             q.writeBuffer(this.casterParamsBuffers[k], 0, p as Float32Array<ArrayBuffer>);
         }
         packShadowData(results, this.lightDir, this.config.pcfRadius, this.config.blendTexels,
-            this.config.constantBias, this.shadowDataF32);
+            this.config.constantBias, this.shadowDataF32, this.config.fadeDistance);
         q.writeBuffer(this.shadowDataBuffer, 0, this.shadowDataF32 as Float32Array<ArrayBuffer>);
         this.cascades = results;
     }
@@ -797,6 +802,7 @@ export class ShadowSystem {
         }
         u[8] = this.config.cascades;
         p[9] = this.config.blendTexels ?? 6.0;
+        p[10] = this.config.fadeDistance;
         this.device.queue.writeBuffer(this.shadowParamsBuffer!, 0, p as Float32Array<ArrayBuffer>);
     }
 

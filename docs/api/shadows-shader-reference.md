@@ -78,7 +78,7 @@ struct ShadowCascade {
 
 struct ShadowData {
     cascades      : array<ShadowCascade, MAX_CASCADES>,   // 80 × 4 = 320 B
-    lightDir      : vec4<f32>,   // .xyz normalized light travel direction, .w unused
+    lightDir      : vec4<f32>,   // .xyz normalized light travel direction, .w the fade (m)
     cascadeCount  : u32,
     pcfRadius     : u32,         // taps per side: 1 → 3×3, 2 → 5×5, 0 → hardware 2×2 only
     blendTexels   : f32,         // cascade cross-fade band, in split-distance units
@@ -204,16 +204,25 @@ fn sampleShadow(worldPos: vec3<f32>) -> f32 {
         if (viewDepth < shadow.cascades[k].splitFar) { c = k; break; }
     }
     if (c >= shadow.cascadeCount) { return 1.0; }      // past shadowDistance → fully lit
-    let lit = sampleCascade(c, worldPos);
+    var lit = sampleCascade(c, worldPos);
     // Cross-fade into the next cascade over the last blendTexels of this one.
     let edge = shadow.cascades[c].splitFar - shadow.blendTexels;
     if (c + 1u < shadow.cascadeCount && viewDepth > edge) {
         let t = (viewDepth - edge) / shadow.blendTexels;
-        return mix(lit, sampleCascade(c + 1u, worldPos), clamp(t, 0.0, 1.0));
+        lit = mix(lit, sampleCascade(c + 1u, worldPos), clamp(t, 0.0, 1.0));
+    }
+    // 1.3.4 (fadeDistance): fade to lit over the last lightDir.w metres before shadowDistance.
+    let fade = shadow.lightDir.w;
+    if (fade > 0.0) {
+        let end = shadow.cascades[shadow.cascadeCount - 1u].splitFar;
+        lit = mix(lit, 1.0, clamp((viewDepth - (end - fade)) / fade, 0.0, 1.0));
     }
     return lit;
 }
 ```
+
+With `fadeDistance` 0 (the default) the fade's branch never runs, and every value is 1.3.3's. The atlas
+path's decorator applies the same fade from `ShadowParams.fadeDistance` (§A1).
 
 `sampleCascade` projects into the cascade's clip space, flips Y (clip +Y up → texture +V down),
 and PCF-filters:
@@ -326,6 +335,7 @@ color target at ~1.5–2× the pass cost (`allowColorFallback: true`).
 | A visible seam between cascades | `blendTexels: 0` — the cross-fade band is what removes the resolution change (§8.3). |
 | Bind-group creation throws on the caster | A declared-but-unused binding was pruned by `layout:'auto'` — the caster VS must reference both `camera` and `instances` (it does). |
 | Everything past `shadowDistance` is dark | By design shadows stop at `shadowDistance` (not `camera.far`); raise it or shrink the cascade set. |
+| A line where shadows end, moving with the camera | `fadeDistance: 0`, the default: past `shadowDistance` receivers are lit at once. Give it the metres to fade over (1.3.4). |
 
 ---
 ---
@@ -399,9 +409,9 @@ struct ShadowParams {
     filterTexels  : f32,          // PCF kernel width in texels (drives the tap step)
     cascadeSplits : vec4<f32>,    // view-space split far distances, up to MAX_CASCADES
     cascadeCount  : u32,
-    _pad0         : f32,
+    blendTexels   : f32,          // cascade cross-fade band in distance units
+    fadeDistance  : f32,          // the fade to lit before the last split (m)
     _pad1         : f32,
-    _pad2         : f32,
 };
 ```
 

@@ -1,0 +1,366 @@
+# The ground at speed: Axion's NG-33 to NG-39 (design)
+
+**Draft 1, 2026-11-30.** Asked by the user: "could u proceed with … NG33 and onwards". The requests are Axion's NG-33 to
+NG-37 and NG-39 (`D:/orion-realms/axion-engine/docs/null-graph-requests.md` §14), written that day from Axion's
+pop-in analysis at 100 to 500 m/s (its `streaming-design.md`, C15, proposed) against 1.3.3 at `f0f2705`. NG-38 was
+withdrawn into NG-9's remainder (its §3). Written before any code. Nothing built.
+
+| | |
+|---|---|
+| **Parents** | [`terrain-design.md`](./terrain-design.md) §6.4 (selection, balancing, the morph), §6.7 (the draw, shadows), Q9 (the far field); [`shadows-design.md`](./shadows-design.md) §8.3 (sampling, the fade band); [`terrain-requests-design.md`](./terrain-requests-design.md) (NG-28, NG-29: the form this follows) |
+| **Release** | 1.3.4, after S5 (Q-S3) |
+| **Wanted by** | Axion's C15, in this order of use: NG-33 and NG-34 (C15.1, C15.2), NG-35 and NG-36, NG-39 (C15.6); NG-37 with NG-9's remainder after C15.2. All P2: none blocks C15, each has a workaround |
+| **Status** | **Decided 2026-11-30 by the user:** Q-S1 to Q-S4 as recommended (five now, NG-37 later; `arrivalMorph` off, one level at a time; 1.3.4 after S5; the size line raised once at S5). Building (Results) |
+
+## 1. Purpose
+
+Axion streams its ground through `TerrainDraw` at camera speeds of 100 to 500 m/s. Six things in null-graph show at
+that speed, or cost too much at the radii it needs:
+
+| # | What the user sees, or pays | Asked |
+|---|---|---|
+| NG-33 | A line at `shadowDistance` where shadows switch on, sweeping the ground at the camera's speed | `ShadowConfig.fadeDistance`: every receiver fades to lit over the last metres |
+| NG-34 | Every resident tile cast into every cascade, and drawn in colour behind the camera | Casters culled to each cascade; the colour batch to the view |
+| NG-35 | A tile that arrives while the camera is inside its band snaps the surface in one frame | A split made by an arrival morphs in over `arrivalMorph` seconds |
+| NG-36 | 625 columns cost the selection about a millisecond a frame, every frame | The selection kept while nothing has changed |
+| NG-37 | No ground past (2R + 1)² columns | Levels above a column's root (Q9) |
+| NG-39 | Ranges fixed at `create` | `setRangeScale(s)` |
+
+**Recommended scope (Q-S1):** NG-33, NG-34, NG-35, NG-36 and NG-39 here, in five phases (§8). NG-37 and NG-9's
+remainder (the main screen pass in `depth32float` with reverse-Z) are a step of their own, designed after this one
+ships: they change the selection's root, the generator's levels, the vertex stage's level arithmetic and core's main
+pass, and need a spike (§7).
+
+## 2. Facts (read 2026-11-30, at `f0f2705`)
+
+| Fact | Where |
+|---|---|
+| Past the last split `sampleShadow` returns 1.0; the cascades cross-fade over `blendTexels` | `src/extras/shadows/shadowShaders.ts:93`, 96–102 |
+| The atlas path does the same for its directional light | `src/extras/shadows/atlasShaders.ts:159`–171 |
+| `ShadowData.lightDir` is a `vec4`, its `.w` "unused" and packed 0 | `shadowShaders.ts:29`; `shadowMath.ts:445` |
+| The terrain's receiver is `sampleShadow(p)`, so a fade there reaches it | `src/extras/terrain/draw/draw.ts:182` |
+| `view()` writes one instance array to the colour batch and every caster batch | `draw.ts:356`–357 |
+| A cascade's CPU matrices are `cascadeResults[k].viewData` (viewProj at 0), private, made by `update(camera)` | `ShadowSystem.ts:141`, 425–447; `shadowMath.ts:338` |
+| `Camera.bufferData` holds viewProj at float 0 | `src/core/cameraLayout.ts` |
+| Each tile carries `min` and `max` over its own (N + 1)² samples | `src/extras/terrain/types.ts:93`–95 |
+| A node splits when its box is within `ranges[k + 1]` and its four children are resident | `src/extras/terrain/draw/select.ts:100`–103 |
+| The morph follows distance alone: `m = clamp((d − start) · inv)` | `draw.ts:155`–157 |
+| The instance's sixth word is `pad`, written 0 | `draw.ts:105`, 346 |
+| `TerrainU` fills its 128 B uniform (local, baseY, sK, N, K, QK, starts[12], inv[12]); `view()` writes all 128 B each frame | `draw.ts:106`, 338–341 |
+| `ranges` and the f32 bands are fixed at `create` | `draw.ts:238`, 279–280 |
+| The draw entry is 9,501 B min+gzip against a 9,700 B line | `terrain-requests-design.md` §9 |
+
+**Measured here** (`selectTiles` alone, Node 22, the residency and bounds callbacks free; 300 calls, the camera moving
+1.6 m a call):
+
+| Draw | Tiles | ms a selection |
+|---|---|---|
+| The endless valley today: L 2,048 m, K 6, R 1 | 15 | 0.11 |
+| C15.2: the same at R 3 | 55 | 0.25 |
+| The blocks' far land: L 128 m, R 12, K 0 (nothing splits) | 625 | 0.66 |
+| The same at K 2 | 631 | 1.03 |
+
+At K 0 nothing splits, yet 625 roots cost 0.66 ms. The cost is the selection's own bookkeeping, not the tree: a
+`Map` keyed by number for every leaf, balancing that walks every leaf's four edges and allocates an array for each,
+the flag pass's covering search, and a sort. The draw's `view()` adds a string key per residency test and per tile
+(`draw.ts:335`, 345), not counted above. **So NG-36 is two things (§6):** the selection made cheap every frame, which
+helps while flying too, and the request's reuse while still.
+
+## 3. NG-33: the shadow's fade at its end
+
+### 3.1 Definition
+
+- **Symbols:** `D` is `shadowDistance`, `F` is `fadeDistance`, `z` a receiver's view depth, `s(z)` what `sampleShadow`
+  returned in 1.3.3.
+- **F-I1:** `sampleShadow` returns `mix(s(z), 1, clamp((z − (D − F)) / F, 0, 1))` when `F > 0`, and `s(z)` when
+  `F = 0`. So the fade ends at 1.0 exactly at `D`, where 1.3.3 already returns 1.0: no line remains.
+- **F-I2:** with `F = 0` (the default) the WGSL's output and the packed uniform are 1.3.3's for every receiver.
+- **F-I3:** `0 ≤ F ≤ D`; out of range, `ShadowSystem` throws by name at construction. *As built:* the bound was
+  `D − split₍last−1₎`, to keep the fade inside the last cascade. But the splits follow the camera's near plane, known
+  only at `update`, and a longer fade is still right: it applies after the cascades' cross-fade, to whatever they
+  gave.
+- **F-I4:** the atlas path's directional light fades alike (same formula on `cascadeSplits[last]`).
+
+### 3.2 How
+
+- `ShadowConfig.fadeDistance?: number` (metres, default 0), checked in the constructor.
+- Packed into `lightDir.w` (Phase 1; `packShadowData` takes it as a last, optional argument) and into the atlas
+  `ShadowParams`' first pad, renamed `fadeDistance`: no struct grows, no binding changes, and a 1.3.3 shader reading
+  the uniform ignores it.
+- In `sampleShadow`, after the cascade's value (cross-fade included):
+  `let f = shadow.lightDir.w; if (f > 0.0) { lit = mix(lit, 1.0, clamp((viewDepth − (D − f)) / f, 0.0, 1.0)); }`, with
+  `D` the last `splitFar`. `SHADOW_BIASED_WGSL` calls `sampleShadow` and follows.
+- Nothing in the terrain changes: `terrainShadow` is `sampleShadow`. Axion's two copies of its curve go.
+
+### 3.3 Tests
+
+- **Headless (shadows' suite):** the packing of `F` and its refusals; the WGSL reads it after the cross-fade.
+- **GPU:** a receiver plane under one caster: with `F = 0` the frame equals 1.3.3's byte for byte; with `F = 20 m`
+  the shadow's darkness along the view ramps monotonically to lit, reaching 1.0 at `D`, and is unchanged before
+  `D − F`. The atlas path likewise. On the three hosts.
+- **Mutants:** the fade ignored (ramp check); the fade from the camera instead of to `D` (unchanged-before check).
+
+## 4. NG-34: casters per cascade, colour to the view
+
+### 4.1 Definition
+
+- **Symbols:** `S` the selection (the drawn tiles), `B(t)` a tile's box: its x and z extent, cell-relative, and its
+  own `[min, max]` heights relative to the camera's cell base. `V(M)` the clip volume of a view-projection `M`.
+- **C-I1, the colour batch:** given the frame's camera, it draws `{t ∈ S : B(t) ∩ V(camera.viewProj) ≠ ∅}`. Without
+  a camera, all of `S`, as 1.3.3.
+- **C-I2, a cascade's casters:** given a `ShadowSystem` that has run `update(camera)` this frame, cascade k draws
+  `{t ∈ S : B(t) ∩ V(cascade k's viewProj) ≠ ∅}`. That volume is already extruded toward the light by
+  `casterExtrusion` (§5.4 there), the same volume the system's own casters are culled to. Before the first update,
+  all of `S`.
+- **C-I3, the shape is the selection's:** flags and the morph come from `S` whole. Culling removes instances, never
+  changes one, so a culled neighbour cannot open a crack in a drawn tile.
+- **C-I4, conservative:** `B(t)` holds every vertex the tile can draw at any morph: a morphed vertex is a convex mix of
+  the tile's own samples, and the edge rule moves odd vertices onto even ones. So no drawn pixel's tile is culled.
+- **The order:** `shadows.update(camera)`, then `draw.view(…)`, in the frame. The guide says so; out of order, the
+  casters are culled to last frame's cascades.
+
+### 4.2 How
+
+- `view(cell, local, options?: { camera?: Camera })`. The camera is the one the pass draws with this frame. A test of
+  a box against a `viewProj`'s six planes (Gribb–Hartmann, from `bufferData[0..15]`), one per tile, on the CPU.
+- The cascades' matrices from `ShadowSystem.fittedCascades`, public since Phase 1: `update` makes them, each
+  `viewData` holding its viewProj at float 0. *As designed this was a new accessor, `cascadeViewProj(k)`; found
+  already there while building S1, so the shadows entry gains nothing for NG-34.*
+- A scratch instance array per caster batch (capacity × 32 B, at most four), filled by the cull, each written with
+  `updateBatchData`.
+- `stats` gains `culledTiles` (colour) and `casterTiles` (one count a cascade).
+
+### 4.3 Tests
+
+- **Headless (terrain draw, the EH12 mock):** a selection of boxes against a frustum: the colour instances are the
+  boxes that meet it, in the selection's order and with their flags. Each cascade's instances likewise against a
+  fixture `ShadowSystem` with known matrices. No camera: 1.3.3's instance bytes.
+- **GPU:** EG6's ridge seen from four headings: the frame with culling equals the frame without, byte for byte
+  (C-I4 on the device), with fewer colour tiles; the cast shadow's pixels unchanged with fewer caster tiles.
+- **Mutants:** the far plane's test inverted; the height bounds left out (a tall tile above the frustum's base culled:
+  the four headings catch it); the cascades given the colour list.
+
+## 5. NG-35: an arrival morphs in
+
+### 5.1 Why a per-tile morph alone would crack
+
+The morph is a function of the vertex's position and level only, so a vertex two tiles share is the same bits from
+either (S12's watertightness). A morph floor carried per instance breaks that: a fading tile's edge vertex would sit at
+its coarser midpoint while the neighbour, not fading, puts the same vertex at its own height. So the floor must be a
+function of position and level too, the same from both sides.
+
+### 5.2 Definition
+
+- **An arrival split:** node n at level k splits this frame, and last frame it was **held**: within `ranges[k + 1]`
+  but drawn as a leaf because a child was not resident. A split by distance alone (the camera crossed the range, the
+  children resident) is not one.
+- **A fading region:** `R = (k + 1, box of n, t₀)`, made at an arrival split at time t₀. Its floor at time t is
+  `φ(t) = 1 − smoothstep(0, A, t − t₀)`, A = `arrivalMorph`; the region ends when φ reaches 0.
+- **The morph with regions:** a vertex computed at level ℓ (its own, or the coarser one on a flagged edge) at canonical
+  position C morphs by `max(m_distance, max{φ(R) : R at level ℓ, C ∈ closed box of R})`.
+- **A-I1, watertight:** two tiles that share a vertex compute it at the same level from the same C, and see the same
+  regions (§5.3), so they agree to the bit, as today.
+- **A-I2, from the parent's surface:** at φ = 1 a child's odd vertices are at its coarser edge's midpoints, the
+  parent's surface, wherever the parent was not itself in its own band (d below `start₍k−1₎`); beside it, the
+  difference is the parent's own morph, which 1.3.3 has at every split too.
+- **A-I3, one level at a time:** a child of a fading region does not split until its region ends. So a camera that
+  slows and gets every level at once refines a level each A seconds, each one faded (Q-S2).
+- **A-I4, off by default:** `arrivalMorph` 0 (the default) adds no binding and no WGSL: the shaders and the instance
+  bytes are 1.3.3's.
+- **A-I5, the casters agree:** they run the same `vertexAt` with the same regions, so shadows follow the fade.
+
+### 5.3 How
+
+- **The selection reports held nodes.** `selectTiles` gains an optional `held` callback: called for each node in range
+  whose children are not all resident. The draw keeps last frame's held set; a node in it that splits now makes a
+  region. It also passes `fading(column, level, i, j)` so that A-I3 holds (the node splits only if not fading).
+- **The regions reach the vertex through the instance's `pad` word**, which is 0 today: the offset and count of the
+  tile's regions in a small storage buffer (group 1, a new binding, colour and caster pipelines). The CPU lists for
+  each drawn tile the regions at its level and the level above whose closed boxes meet its closed box (a few at most).
+  A vertex on a shared edge lies in a region's closed box only if both tiles' boxes meet it, so both lists hold it
+  (A-I1).
+- **Time:** `view(…, { time })` in seconds; default `performance.now() / 1000`. A film or a held instant (Axion's
+  `heldAt`) passes its own.
+- **Bounds:** at most 256 live regions; past that, a new arrival splits without a fade, counted in
+  `stats.unfadedSplits`.
+- `TerrainDrawOptions.arrivalMorph?: number`, seconds, 0 to 2 (0).
+
+### 5.4 Tests
+
+- **Headless:** `selectTiles`' `held` callback on a fixture where one child arrives; the held-then-split rule; a split
+  by distance makes no region; A-I3's deferral; the region lists (each shared edge's two tiles list the same regions).
+  `arrivalMorph` 0: the shaders and instance bytes are 1.3.3's.
+- **GPU (EG2's position target):** a child made resident at t₀ under a still camera:
+  - at t₀ its positions equal the parent's frame at t₀ − 1 within one ulp where A-I2 holds;
+  - at t₀ + A they equal the distance-only frame;
+  - between, the heights move monotonically;
+  - at every frame, every shared edge is watertight (EG2's crack test), through the fade and on flagged edges beside it.
+- **Mutants:** the floor per instance instead of per region (EG2's crack test fails); regions not listed for the
+  neighbour; the casters without regions (a shadow edge moves ahead of the surface).
+
+## 6. NG-36 and NG-39: a cheaper selection, kept while still, scaled while running
+
+### 6.1 The selection made cheap (every frame)
+
+- The same output, to the tile and the flag, in less time. Ideas, each measured: typed arrays indexed by column for
+  the roots; balancing driven from the split nodes, not from every leaf (a root leaf with no split neighbour has no
+  work); `across` without an array; numeric residency keys in the draw (`slots` keyed by a number, not a string).
+- **Target, to be measured, not promised:** the far land's 625 roots under 0.15 ms (0.66 today), and the K 2 case
+  under 0.3 ms (1.03).
+- **The check:** EH21's selections, and a new fuzz of 2,000 random cameras, residencies and radii, compared tile for
+  tile and flag for flag with 1.3.3's `selectTiles`, kept in the test as the reference.
+
+### 6.2 Kept while still (the request)
+
+- **K-I1, exact:** `view()` reuses the last selection only when it would select the same: the residency has not
+  changed (no `setTile` or `removeTile` since), the scale has not (NG-39), no fading region began or ended, the camera
+  is in the same cell, and it moved less than the **margin**: the least `|d − ranges[k + 1]|` over every node whose
+  split was decided by distance with its children resident. Distance is 1-Lipschitz in the camera's position, so no
+  decision can change within the margin. No approximation, no hysteresis, no pop.
+- The instances are not written again, unless NG-34's colour cull changed (a camera that turns). The uniform is
+  written as now.
+- `stats.reused` counts it.
+- **What it does not help:** a camera that moves a metre and more a frame. That is §6.1's job.
+
+### 6.3 `setRangeScale(s)` (NG-39)
+
+- `s` a finite number in [1/8, 8]. The draw's ranges are `ranges × s`, still each the double of the next; the bands
+  and `starts` are recomputed in f32 and reach the GPU with the next `view()`, which writes the whole uniform already.
+- `draw.ranges`, read-only: the scaled ranges, for a streamer that calls `selectTiles` itself, so the two agree.
+- **A change moves every morphing vertex at once,** by about `Δs / (s · morph)` of its half-sample offset. The guide
+  says to change it a little a frame (1 to 2%); the draw does not ease it.
+- With NG-35: a finer scale whose tiles are not yet resident makes held nodes, so their arrival fades.
+
+### 6.4 Tests
+
+- §6.1's fuzz; a reuse fixture: still, then moving less than the margin (reused), then more (selected again, equal to
+  a fresh selection); a `setTile` between still frames (not reused). `setRangeScale`: its refusals; the bands equal a
+  draw created with the scaled ranges, byte for byte; `selectTiles` with `draw.ranges` equals the draw's.
+- **Measured:** `view()`'s CPU time for the far land's 625 columns, still and flying, before and after, recorded in
+  Results.
+
+## 7. NG-37 and NG-9's remainder: later, in a design of their own (Q-S1)
+
+Levels above a column's root change four things at once, each needing more than this design can settle:
+- **the selection's root:** a node of 2^m × 2^m columns, aligned to 2^m in column coordinates, so the quadtree starts
+  above the column. Balancing and the edge rule then cross a level-0 border into level −1;
+- **the generator:** negative levels, a node's key a column aligned to 2^m, still exact at its samples;
+- **the vertex stage:** `level` and the shifts (`K − level`, `u32`) signed; the morph of a level-0 tile toward level −1;
+  `starts` and `inv` past their 12 entries (K 8 plus three);
+- **core's main pass:** `depth32float` with reverse-Z (NG-9's remainder), once the far plane passes about 8 km;
+  every pipeline that draws to the screen then compares `greater`.
+
+A spike first: one ring of level −1 around R = 1 on the endless valley, watertight under EG2, and the depth at 15 km
+with and without reverse-Z. Axion uses it after C15.2, so it does not wait on this design's phases. It also answers
+this repository's own Q9.
+
+## 8. Build order
+
+| Phase | What | Exit |
+|---|---|---|
+| S1, NG-33 | `fadeDistance`; the shadows suite; the GPU ramp, both paths | Headless and the shadows GPU suite on the three hosts; the mutants caught. One commit |
+| S2, NG-34 | `view(…, { camera })`; the culls, from `fittedCascades`; stats | The terrain suites; EG6 with culling equal to without, on the three hosts. One commit |
+| S3, NG-36 | §6.1's faster selection with its fuzz; §6.2's reuse | The fuzz equal to 1.3.3's; the times recorded. One commit |
+| S4, NG-39 | `setRangeScale`, `draw.ranges` | Headless; EG1–EG7 unchanged. One commit |
+| S5, NG-35 | `held`, regions, `arrivalMorph` | The fade checks and EG2's crack test through the fade, on the three hosts. One commit |
+| S6, the release | 1.3.4 (Q-S3); the guide; the agent kit; the note | Every headless suite; the GPU matrix as for 1.3.3 |
+
+S3 and S4 come before S5 because the fade's regions end and begin inside the reuse rule and the scale. Each commit is
+validated alone in a temporary worktree, as the tree holds others' uncommitted files. Tag, publish and push stay the
+user's.
+
+**Sizes:** the draw entry is 9,501 B against 9,700 B. Estimated: S2 +350 B, S3 ±200 B, S4 +120 B, S5 +900 B, about
+11,000 B in all. If a phase ends above the line, I stop and ask (Q-S4). The shadows entry grows by about 60 B.
+
+## 9. Docs
+
+- `docs/api/terrain.md`: the frame's order (shadows' update, then `view`); `view`'s options; `arrivalMorph`;
+  `setRangeScale` and `draw.ranges`; the stats; the regions' bound.
+- `docs/api/shadows.md` and its shader reference: `fadeDistance` (S1).
+- `terrain-design.md` §6.4 and §6.7: pointers here; Q9 pointed at §7.
+- `docs/release-1.3.4.md`; `plan.md` §5, item 20.
+- **Not edited:** Axion's request list, which is Axion's.
+
+## 10. Questions
+
+1. **Q-S1, the scope.** **Recommended:** NG-33, 34, 35, 36 and 39 here (S1 to S6); NG-37 with NG-9's remainder in a
+   design of their own, after a spike, started once this ships or sooner if Axion's C15.2 reaches them first.
+   *Instead:* all of them in this design, which then waits on the spike.
+2. **Q-S2, NG-35's defaults.** **Recommended:** `arrivalMorph` off by default (0), so 1.3.3's shaders stay byte for byte
+   unless asked; and one level at a time (A-I3), so every level fades. *Instead:* on by default at 0.3 s; or every
+   level at once, the finer ones fading only from the next coarser level, never the old surface.
+3. **Q-S3, the version.** **Recommended:** 1.3.4, one release after S5, as 1.3.2 and 1.3.3 carried features.
+   *Instead:* 1.4.0, since five features and two new public APIs is a minor by semver; or a release after S2, for
+   Axion's C15.1 and C15.2 first, and another after S5.
+4. **Q-S4, the draw entry's size line.** **Recommended:** measured at each phase, the line raised once, at S5, to what
+   it measures plus 200 B, with your word then. *Instead:* hold 9,700 B, which S2 already passes.
+
+## Results
+
+### S1, NG-33: the fade at shadowDistance (2026-11-30)
+
+**Built,** in `src/extras/shadows/`:
+- `ShadowConfig.fadeDistance` (metres, default 0), refused outside 0 to `shadowDistance` by name, in the constructor.
+- **Phase 1:** packed into `ShadowData.lightDir.w`, which 1.3.3 packed 0 (`packShadowData` takes it as a last, optional
+  argument). `sampleShadow` applies it after the cascades' cross-fade, to the last split: every receiver follows,
+  `shadowFactorBiased` and the terrain's `terrainShadow` included.
+- **The atlas path:** `ShadowParams`' first pad is now `fadeDistance`; the decorator applies the same fade to the
+  directional light.
+- No struct grows and no binding changes.
+- **Two refinements while building**, written into §3 and §4:
+  - F-I3's bound is `D`, not `D − split₍last−1₎`: the splits follow the camera's near plane;
+  - NG-34 needs no new accessor, as `fittedCascades` is public already.
+- The fade's comments sit in TypeScript, not in the WGSL: the terrain's draw entry bundles the receiver chunk, and WGSL
+  ships as written.
+
+**Headless:**
+- **The shadows suite gains "NG-33":** the packing (only `lightDir.w` changes); the system's packing on each update; four
+  refusals by message; the atlas's `ShadowParams` float 10; the WGSL's order (the fade after the cross-fade).
+- **TM1** (`test/terrain-material.test.mjs`) pins the terrain's receiver shader to 1.3.2's hash, and the fade changed
+  it. TM1 now puts 1.3.3's two shadow chunks back first, from a new fixture (`test/fixtures/shadow-receiver-1.3.3.mjs`,
+  copied verbatim from `f0f2705`), and the 1.3.2 pins stay unchanged. So the fade is that shader's only change, and the
+  fixture is exact, since the hash matches.
+
+**On the device,** T9 in the shadows GPU suite. A 200 m disc of an occluder at y = 3 is in the shadow maps only; the
+scene draws the ground alone. D = 60 m, F = 20 m.
+
+| Check | What | Each host |
+|---|---|---|
+| T9a | `sampleShadow` in a compute pass at 160 points along a level camera's axis, F = 0 and F = 20, against `mix(s, 1, clamp((z − (D − F)) / F))` with s = 0 | Largest error 0 and 3.6e-8; 119 and 79 points shadowed, as expected; at 45.25, 50.25 and 59.75 m: 0.2625, 0.5125, 0.9875 |
+| T9b | Phase 1 and the atlas, frames through the lights' decorator: without a fade, the line at D | Shadowed 38, lit 191; 104 rows before D − F, 28 in the band, 20 past D |
+| T9c | The fade changes no pixel before D − F or past D | 0 of 124 rows, both paths |
+| T9d | Inside the band: never darker, never falling, no step | 0 falls; the largest step 8 (the line: 153) |
+
+- 22 of 22 checks on each of the three hosts: Node/Dawn on the AMD iGPU and on the GTX 1650, and Chrome on the AMD
+  iGPU.
+- The terrain GPU suite is 19 of 19 on the three hosts. EG6's counts are 1.3.3's: 18,222 of 18,222 agree, and 9,178
+  of 9,259 are bright.
+
+**F-I2, byte for byte:** the shadows and terrain suites, frames saved on 1.3.3's shadows code and on S1's, on each GPU.
+
+| Frames | AMD iGPU | GTX 1650 |
+|---|---|---|
+| T1, T5, T7; T9's two with no fade; EG1, EG6 and EG7c's receiver frames, EG8, EH22 (18) | Equal to 1.3.3's | Equal to 1.3.3's |
+| T9's two with a fade (Phase 1 and the atlas) | Differ, as they must | Differ |
+
+**Seen failing:**
+- **On 1.3.3's shadows code, with S1's tests:** T9a at F = 20 (error 0.99; 119 points shadowed, 79 expected), and T9d
+  on both paths (a step of 153). The headless check fails too.
+- **Six mutants of `dist/shadows.js`, each caught:**
+
+| Mutant | Caught by |
+|---|---|
+| The Phase 1 fade ignored | T9a, T9d (Phase 1) |
+| The fade from the camera, not to D | T9a, T9c, T9d (Phase 1); the headless check |
+| The atlas fade ignored | T9d (the atlas); the headless check |
+| The system packs no fade | T9a, T9d (Phase 1); the headless check |
+| The refusal left out | The headless check |
+| The atlas params without the fade | T9d (the atlas); the headless check |
+
+**Size:** the terrain draw entry is 9,559 B min+gzip, from 9,501 B (+58 B), within the 9,700 B line. With the fade's
+comments inside the WGSL it was 9,641 B.
+
+**Docs:**
+- `docs/api/shadows.md`: the option, its row, and the example.
+- `docs/api/shadows-shader-reference.md`: `ShadowData`, `sampleShadow`, `ShadowParams` (now the source's, with
+  `blendTexels`), and a row in the symptoms table.

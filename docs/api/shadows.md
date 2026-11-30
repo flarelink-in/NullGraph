@@ -74,6 +74,7 @@ const shadows = new ShadowSystem(engine, {
     cascades: 4,
     resolution: 2048,
     shadowDistance: 200,        // NOT camera.far — shadows stop here
+    fadeDistance: 0,            // 1.3.4: the last metres before shadowDistance, faded to lit
     lambda: 0.6,                // split blend: 0 = uniform, 1 = logarithmic
     casterExtrusion: 200,       // how far behind the cascade the near plane reaches
     constantBias: 0.0015,
@@ -91,6 +92,7 @@ const shadows = new ShadowSystem(engine, {
 | `cascades` | `4` | 1–4. `MAX_CASCADES` sizes the `ShadowData` uniform. |
 | `resolution` | `2048` | Power of two — texel snapping assumes it. |
 | `shadowDistance` | `200` | Bounds the cascade set. Beyond it, lighting is unshadowed. |
+| `fadeDistance` | `0` | 1.3.4. Every receiver fades to lit over the last `fadeDistance` metres before `shadowDistance`, by view depth, so no line shows where shadows end (the cascades and the atlas path alike). 0 to `shadowDistance`; 0 is 1.3.3's hard edge. |
 | `lambda` | `0.6` | Practical-split blend (§5.1). |
 | `casterExtrusion` | `shadowDistance` | §5.4. Supply the scene's extent along the light if you know it. |
 | `constantBias` | `0.0015` | NDC-z bias on the caster (§7.1). |

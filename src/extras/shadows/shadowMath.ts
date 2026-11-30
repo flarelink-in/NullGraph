@@ -424,6 +424,7 @@ export function packShadowData(
     blendTexels: number,
     constantBias: number,
     out: Float32Array = new Float32Array(SHADOW_DATA_FLOATS),
+    fadeDistance: number = 0,
 ): Float32Array {
     // Uint32Array's third arg is a LENGTH in elements, not bytes — out.length floats = u32s.
     // Cached per staging array: this runs every frame, and the view must inherit byteOffset.
@@ -442,7 +443,7 @@ export function packShadowData(
     const tail = SHADOW_CASCADE_FLOATS * MAX_CASCADES;
     vec3.set(_ldIn, lightDir[0], lightDir[1], lightDir[2]);
     const ld = vec3.normalize(_ld, _ldIn);
-    out[tail] = ld[0]; out[tail + 1] = ld[1]; out[tail + 2] = ld[2]; out[tail + 3] = 0;
+    out[tail] = ld[0]; out[tail + 1] = ld[1]; out[tail + 2] = ld[2]; out[tail + 3] = fadeDistance;   // .w: NG-33's fade
     u32[tail + 4] = cascades.length;
     u32[tail + 5] = pcfRadius;
     out[tail + 6] = blendTexels;

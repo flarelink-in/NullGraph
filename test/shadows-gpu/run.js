@@ -13,7 +13,7 @@ import { NullGraph, Camera } from '../../dist/index.js';
 import { VisibilitySystem, InstanceBuffer, INSTANCE_FLOATS, LOD_AUTO } from '../../dist/visibility.js';
 import { MegabufferBuilder, Primitives, StandardLayout } from '../../dist/geometry.js';
 import { LightSystem } from '../../dist/lights.js';
-import { ShadowSystem } from '../../dist/shadows.js';
+import { ShadowSystem, SHADOW_STRUCTS_WGSL, SHADOW_SAMPLING_WGSL, buildShadowBindingsWGSL } from '../../dist/shadows.js';
 import { LambertMaterial } from '../../dist/materials.js';
 import { mat4 } from 'gl-matrix';
 import { harnessEnv } from '../gpu/harness-env.mjs';
@@ -70,7 +70,11 @@ async function readCascadeDepth(shadows, layer, resolution) {
 }
 
 /** Render the scene pass to an offscreen rgba8 target and read back the pixels. */
-async function renderScene(shadows, vis, camera, { withShadows = true, extraPasses = [], name = 'scene' } = {}) {
+/**
+ * `intensity` is the light's (float 7 of its record); `slot`, an atlas system's slot for it, written
+ * slot + 1 into spot_params.z (float 14), as the atlas path requires (shadows-atlas-design.md §4.3).
+ */
+async function renderScene(shadows, vis, camera, { withShadows = true, extraPasses = [], name = 'scene', intensity = 1, slot = -1 } = {}) {
     engine.updateCamera(camera);
     shadows.setLight([0, -1, 0]);
     shadows.update(camera);
@@ -89,7 +93,7 @@ async function renderScene(shadows, vis, camera, { withShadows = true, extraPass
     // the shader lights along -dir) — so straight down is [0, -1, 0], matching setLight above.
     // This read [0, 1, 0] before: light travelling UP from under the ground, N·L < 0 everywhere,
     // and the first real-device run measured ambient only (38/255) both in and out of shadow.
-    lightData.set([0, 0, 0, 2,  1, 1, 1, 1,  0, -1, 0, 0,  0, 0, 0, 0]);
+    lightData.set([0, 0, 0, 2,  1, 1, 1, intensity,  0, -1, 0, 0,  0, 0, slot >= 0 ? slot + 1 : 0, 0]);
     lights.setRawData(lightData); lights.upload();
 
     const lighting = withShadows ? shadows.wrapLighting(lights) : lights.getShaderLayout();
@@ -105,7 +109,8 @@ async function renderScene(shadows, vis, camera, { withShadows = true, extraPass
     lights.applyToBatch(batch);
     if (withShadows) shadows.applyToBatch(batch);
 
-    engine.render([...vis.getComputeStages(), ...shadows.getPasses(), scenePass, ...extraPasses]);
+    const shadowPasses = shadows.shadowAtlas ? [shadows.getAtlasPass()] : shadows.getPasses();
+    engine.render([...vis.getComputeStages(), ...shadows.getComputeStages(), ...shadowPasses, scenePass, ...extraPasses]);
 
     const read = device.createBuffer({ size: 256 * 256 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const enc = device.createCommandEncoder();
@@ -411,6 +416,158 @@ camera.updateView([0, 8, 14], [0, 0, 0]);
     const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
     check('T7: geometry beyond shadowDistance is fully lit (not shadowed by its caster)', lum > 128,
         `lum=${lum.toFixed(1)} (lit ≈ 255, shadowed ≈ 38)`);
+    vis.setInstances(instances.data, 2);
+}
+
+// ---------------------------------------------------------------------------
+// T9 — the fade at shadowDistance (1.3.4, Axion's NG-33; docs/terrain-streaming-requests-design.md §3)
+//
+// Past the last split sampleShadow returns 1.0, so a shadowed scene had a line at shadowDistance.
+// With fadeDistance F every receiver goes to lit over the last F metres: sampleShadow is
+// mix(s, 1, clamp((z − (D − F)) / F, 0, 1)) by view depth z, and s itself before D − F.
+//
+// One huge thin occluder over everything (the sphere mesh flattened to a 200 m disc at y = 3) and a
+// ground four times larger. The scene batch draws the ground mesh alone, so the occluder is in the
+// shadow maps only, and every ground point within D lies in its shadow: s = 0 there exactly.
+// ---------------------------------------------------------------------------
+{
+    const D = 60, F = 20;
+    const scene = new InstanceBuffer(2);
+    const g = mat4.create(); mat4.scale(g, g, [4, 1, 4]);
+    scene.write(0, g, [0, 0, 0, 29], 0);                         // the 40 m plane's corners at 28.3, local
+    const o = mat4.create(); mat4.translate(o, o, [0, 3, 0]); mat4.scale(o, o, [200, 0.2, 200]);
+    scene.write(1, o, [0, 0, 0, 1], 1);
+    vis.setInstances(scene.data, 2);
+
+    const made = [];
+    const make = (fadeDistance, atlas) => {
+        const s = new ShadowSystem(engine, {
+            cascades: 3, resolution: 1024, shadowDistance: D, casterExtrusion: 60, fadeDistance,
+            constantBias: 0.0015, normalOffsetTexels: 1.5, pcfRadius: 1, blendTexels: 4.0, visibility: vis,
+            ...(atlas ? { atlasSize: 2048, maxTileSize: 1024, maxViews: 4, maxSlots: 2 } : {}),
+        });
+        const slot = atlas ? s.registerLight({ kind: 'directional', name: 'sun', direction: [0, -1, 0] }) : -1;
+        s.registerCaster('sphere', 1);
+        made.push(s);
+        return { s, slot };
+    };
+
+    // (a) sampleShadow itself, Phase 1: a compute pass evaluates it at 160 points on the view axis of a
+    //     level camera under the occluder, so each point's view depth is its distance. Exact, no lighting.
+    const axisCam = new Camera(75, 1, 0.1, 300);
+    axisCam.updateView([0, 1, 0], [0, 1, -1]);
+    const N = 160, depthOf = k => 0.75 + 0.5 * k;              // never exactly D − F or D
+    const pts = new Float32Array(N * 4);
+    for (let k = 0; k < N; k++) pts.set([0, 1, -depthOf(k), 1], k * 4);
+    async function sampleAlongAxis(sys) {
+        engine.updateCamera(axisCam);
+        sys.setLight([0, -1, 0]);
+        sys.update(axisCam);
+        vis.upload();
+        const camBuf = device.createBuffer({ size: axisCam.bufferData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(camBuf, 0, axisCam.bufferData);
+        const ptBuf = device.createBuffer({ size: pts.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+        device.queue.writeBuffer(ptBuf, 0, pts);
+        const outBuf = device.createBuffer({ size: N * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+        const stage = engine.createComputeStage({
+            name: 't9 sampleShadow',
+            shaderCode: /* wgsl */ `
+                struct Camera { viewProj: mat4x4<f32>, view: mat4x4<f32> };
+                @group(0) @binding(0) var<uniform> camera: Camera;
+                @group(0) @binding(1) var<storage, read> pts: array<vec4<f32>>;
+                @group(0) @binding(2) var<storage, read_write> outv: array<f32>;
+                ${SHADOW_STRUCTS_WGSL}
+                ${buildShadowBindingsWGSL(1, 0)}
+                ${SHADOW_SAMPLING_WGSL}
+                @compute @workgroup_size(64) fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+                    if (gid.x >= arrayLength(&pts)) { return; }
+                    outv[gid.x] = sampleShadow(pts[gid.x].xyz);
+                }`,
+            dispatchCount: [Math.ceil(N / 64), 1, 1],
+        });
+        engine.setComputePassBindGroup(stage, [
+            { binding: 0, resource: { buffer: camBuf } },
+            { binding: 1, resource: { buffer: ptBuf } },
+            { binding: 2, resource: { buffer: outBuf } },
+        ], 0);
+        engine.setComputePassBindGroup(stage, sys.receiverEntries(0), 1);
+        engine.render([...vis.getComputeStages(), ...sys.getPasses(), stage]);
+        const read = device.createBuffer({ size: N * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        const enc = device.createCommandEncoder();
+        enc.copyBufferToBuffer(outBuf, 0, read, 0, N * 4);
+        device.queue.submit([enc.finish()]);
+        await read.mapAsync(GPUMapMode.READ);
+        const got = new Float32Array(read.getMappedRange().slice(0));
+        read.unmap();
+        for (const b of [camBuf, ptBuf, outBuf, read]) b.destroy();
+        return got;
+    }
+    const want = (z, f) => z >= D ? 1 : f > 0 ? Math.min(1, Math.max(0, (z - (D - f)) / f)) : 0;
+    for (const f of [0, F]) {
+        const got = await sampleAlongAxis(make(f, false).s);
+        let worst = 0, at = 0, shadowed = 0;
+        for (let k = 0; k < N; k++) {
+            const e = Math.abs(got[k] - want(depthOf(k), f));
+            if (e > worst) { worst = e; at = depthOf(k); }
+            if (got[k] === 0) shadowed++;
+        }
+        const expectShadowed = [...Array(N).keys()].filter(k => want(depthOf(k), f) === 0).length;
+        check(`T9a: sampleShadow by view depth, fadeDistance ${f}: ${f ? 'shadowed to D − F, then rising to 1.0 at D' : 'shadowed to D, then 1.0'}`,
+            worst < 1e-4 && shadowed === expectShadowed,
+            `largest error ${worst.toExponential(2)} at ${at} m; ${shadowed} of ${N} points shadowed (${expectShadowed} expected); ` +
+            `at 39.75 / 45.25 / 50.25 / 59.75 / 60.25 m: ${[78, 89, 99, 118, 119].map(k => got[k].toFixed(4)).join(' / ')}`);
+    }
+
+    // (b) the frames, through the lights' decorator, Phase 1 and the atlas: a camera looking down the
+    //     ground. Each row of the centre column is a ground point of a known view depth. F = 0 against
+    //     F = 20: the same pixels before D − F and past D, lighter inside, with no step left at D.
+    const cam = new Camera(75, 1, 0.1, 300);
+    cam.updateView([0, 20, 10], [0, 0, -40]);
+    const inv = mat4.invert(mat4.create(), cam.viewProjectionMatrix);
+    const rows = [];
+    for (let y = 0; y < 256; y++) {
+        const nx = (128.5 / 256) * 2 - 1, ny = 1 - ((y + 0.5) / 256) * 2;
+        const un = (z) => {
+            const v = [nx, ny, z, 1], r = [0, 0, 0, 0];
+            for (let i = 0; i < 4; i++) r[i] = inv[i] * v[0] + inv[4 + i] * v[1] + inv[8 + i] * v[2] + inv[12 + i] * v[3];
+            return [r[0] / r[3], r[1] / r[3], r[2] / r[3]];
+        };
+        const a = un(0), b = un(1);
+        if (!(a[1] > 0 && b[1] < 0)) continue;                  // the ray does not reach the ground
+        const t = a[1] / (a[1] - b[1]), p = [a[0] + (b[0] - a[0]) * t, 0, a[2] + (b[2] - a[2]) * t];
+        if (Math.abs(p[0]) > 79 || Math.abs(p[2]) > 79) continue;   // off the ground
+        const v = cam.viewMatrix;
+        rows.push({ y, depth: -(v[2] * p[0] + v[6] * p[1] + v[10] * p[2] + v[14]) });
+    }
+    const lumOf = (px, y) => { const i = (y * 256 + 128) * 4; return 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]; };
+    for (const atlas of [false, true]) {
+        const path = atlas ? 'the atlas' : 'Phase 1';
+        const A = make(0, atlas), B = make(F, atlas);
+        const pa = await renderScene(A.s, vis, cam, { name: `t9-${atlas ? 'atlas' : 'p1'}-fade0`, intensity: 0.6, slot: A.slot });
+        const pb = await renderScene(B.s, vis, cam, { name: `t9-${atlas ? 'atlas' : 'p1'}-fade${F}`, intensity: 0.6, slot: B.slot });
+        const before = rows.filter(r => r.depth < D - F - 0.5), band = rows.filter(r => r.depth > D - F + 0.5 && r.depth < D - 0.5),
+            past = rows.filter(r => r.depth > D + 0.5);
+        const dark = Math.max(...before.map(r => lumOf(pa, r.y))), lit = Math.min(...past.map(r => lumOf(pa, r.y)));
+        // the line exists without the fade: shadowed to D, lit past it
+        const lineA = rows.filter(r => r.depth < D - 0.5).every(r => lumOf(pa, r.y) <= dark + 1) && lit > dark + 40;
+        check(`T9b (${path}): without a fade, a line at shadowDistance (the precondition)`, lineA && band.length > 20 && before.length > 5 && past.length > 5,
+            `shadowed ${dark.toFixed(1)}, lit ${lit.toFixed(1)}; rows before D − F ${before.length}, in the band ${band.length}, past D ${past.length}`);
+        const same = [...before, ...past].filter(r => lumOf(pa, r.y) !== lumOf(pb, r.y)).length;
+        check(`T9c (${path}): the fade changes no pixel before D − F or past D`, same === 0,
+            `${same} of ${before.length + past.length} rows differ`);
+        // inside the band: never darker, rising with depth, and no step anywhere near D
+        const seq = rows.filter(r => r.depth > D - F - 1 && r.depth < D + 1).sort((p, q) => p.depth - q.depth).map(r => lumOf(pb, r.y));
+        let falls = 0, step = 0;
+        for (let i = 1; i < seq.length; i++) { if (seq[i] < seq[i - 1] - 1) falls++; step = Math.max(step, seq[i] - seq[i - 1]); }
+        const darker = band.filter(r => lumOf(pb, r.y) < lumOf(pa, r.y)).length;
+        const mid = band.filter(r => Math.abs(r.depth - (D - F / 2)) < 2).map(r => lumOf(pb, r.y));
+        const between = mid.length > 0 && mid.every(l => l > dark + 0.2 * (lit - dark) && l < lit - 0.2 * (lit - dark));
+        check(`T9d (${path}): inside the band it rises from shadowed to lit, with no line`,
+            falls === 0 && darker === 0 && between && step < 0.25 * (lit - dark),
+            `${seq.length} rows from ${D - F - 1} to ${D + 1} m: ${falls} falls, largest step ${step.toFixed(1)} ` +
+            `(the line without the fade: ${(lit - dark).toFixed(1)}); at ${D - F / 2} m ${mid.map(l => l.toFixed(0)).join(', ')}; ${darker} rows darker than without`);
+    }
+    for (const s of made) s.destroy();
     vis.setInstances(instances.data, 2);
 }
 

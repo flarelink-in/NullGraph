@@ -45,6 +45,11 @@ export interface ShadowConfig {
      * (default 200) and lighting falls back to unshadowed beyond it (§5.1).
      */
     shadowDistance?: number;
+    /**
+     * The last metres before `shadowDistance` over which every receiver fades to lit (1.3.4, Axion's NG-33), so no
+     * line shows where shadows end: 0 (the default) to `shadowDistance`. The cascades' own cross-fade is unchanged.
+     */
+    fadeDistance?: number;
     /** Practical-split blend: 0 = uniform, 1 = logarithmic. Default 0.6 (§5.1). */
     lambda?: number;
     /**

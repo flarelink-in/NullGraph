@@ -27,7 +27,7 @@ struct ShadowCascade {
 
 struct ShadowData {
     cascades      : array<ShadowCascade, ${MAX_CASCADES}>,
-    lightDir      : vec4<f32>,   // .xyz normalized light travel direction, .w unused
+    lightDir      : vec4<f32>,   // .xyz normalized light travel direction, .w the fade (m)
     cascadeCount  : u32,
     pcfRadius     : u32,         // taps per side: 1 → 3×3, 2 → 5×5, 0 → hardware 2×2 only
     blendTexels   : f32,         // cascade cross-fade band, in split-distance units
@@ -57,6 +57,11 @@ export function buildShadowBindingsWGSL(group: number, bindingBase: number = 0):
  * The sampling functions. `textureSampleCompareLevel` — never the bare `textureSampleCompare`:
  * the latter takes implicit derivatives and is only valid in uniform control flow, and every
  * call here sits inside a cascade branch and a PCF loop (§8.3, pinned by U7).
+ *
+ * The fade (1.3.4, Axion's NG-33; docs/terrain-streaming-requests-design.md §3): over the last `lightDir.w` metres
+ * before shadowDistance, sampleShadow goes to lit by view depth, so no line shows where shadows end. 0 (the default)
+ * skips it, and every value is 1.3.3's. Commented here rather than in the WGSL, which ships as it is written: the
+ * terrain's draw entry carries this chunk.
  */
 export const SHADOW_SAMPLING_WGSL = /* wgsl */ `
 fn sampleCascade(k: u32, worldPos: vec3<f32>) -> f32 {
@@ -92,14 +97,20 @@ fn sampleShadow(worldPos: vec3<f32>) -> f32 {
     }
     if (c >= shadow.cascadeCount) { return 1.0; }      // past shadowDistance → fully lit
 
-    let lit = sampleCascade(c, worldPos);
+    var lit = sampleCascade(c, worldPos);
 
     // Cross-fade into the next cascade over the last blendTexels of this one, so the
     // resolution change is a gradient rather than a visible seam.
     let edge = shadow.cascades[c].splitFar - shadow.blendTexels;
     if (c + 1u < shadow.cascadeCount && viewDepth > edge) {
         let t = (viewDepth - edge) / shadow.blendTexels;
-        return mix(lit, sampleCascade(c + 1u, worldPos), clamp(t, 0.0, 1.0));
+        lit = mix(lit, sampleCascade(c + 1u, worldPos), clamp(t, 0.0, 1.0));
+    }
+
+    let fade = shadow.lightDir.w;
+    if (fade > 0.0) {
+        let end = shadow.cascades[shadow.cascadeCount - 1u].splitFar;
+        lit = mix(lit, 1.0, clamp((viewDepth - (end - fade)) / fade, 0.0, 1.0));
     }
     return lit;
 }

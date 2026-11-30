@@ -470,6 +470,10 @@ caster (§7), and it is a fact about the shading loop, not an oversight.
 
 ### 8.3 Cascade selection, filtering, and the fade band
 
+**1.3.4:** `fadeDistance` (Axion's NG-33) fades every receiver to lit over the last metres before
+`shadowDistance`, so T7's "no hard boundary artifact at the transition" holds when it is set; the
+default, 0, keeps the code below. See [`terrain-streaming-requests-design.md`](./terrain-streaming-requests-design.md) §3.
+
 ```wgsl
 fn sampleShadow(worldPos: vec3<f32>) -> f32 {
     let viewDepth = -(camera.view * vec4<f32>(worldPos, 1.0)).z;

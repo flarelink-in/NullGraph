@@ -297,6 +297,61 @@ check('§11: config validation throws the named errors', () => {
     assert(threw, 'getPasses before update throws');
 });
 
+// === NG-33 (1.3.4): the fade at shadowDistance ===============================
+// docs/terrain-streaming-requests-design.md §3. The fade rides in floats the uniforms already had
+// (ShadowData's lightDir.w, the atlas ShadowParams' first pad), so no struct grows. The GPU suite's
+// T9 measures the ramp itself.
+check('NG-33: fadeDistance is packed where 1.3.3 packed 0, and refused outside 0 to shadowDistance', () => {
+    const cam = knownCamera();
+    const results = buildCascades(cam, SUN, FIT);
+    const tail = SHADOW_CASCADE_FLOATS * MAX_CASCADES;
+    const fresh = () => new Float32Array(new ArrayBuffer(SHADOW_DATA_FLOATS * 4));
+    const none = packShadowData(results, SUN, 1, 4.0, 0.0015, fresh());
+    assertEq(none[tail + 3], 0, 'no fade given: lightDir.w is 0, as in 1.3.3');
+    const some = packShadowData(results, SUN, 1, 4.0, 0.0015, fresh(), 25);
+    assertEq(some[tail + 3], 25, 'lightDir.w carries the fade');
+    for (let i = 0; i < SHADOW_DATA_FLOATS; i++) {
+        if (i !== tail + 3 && !Object.is(some[i], none[i])) throw new Error(`float ${i} changed with the fade`);
+    }
+
+    const mockDevice = { createBuffer: () => ({ destroy() {} }), createTexture: () => ({ destroy() {}, createView: () => ({}) }), createSampler: () => ({}), queue: { writeBuffer() {} } };
+    const mockEngine = { device: mockDevice, width: 1920, height: 1080, ctx: { cameraUniformBuffer: {} } };
+    const camera = new Camera(75, 1, 0.1, 1000);
+    camera.updateView([0, 8, 14], [0, 0, 0]);
+    const packed = (config) => { const s = new ShadowSystem(mockEngine, { cascades: 4, resolution: 2048, ...config }); s.update(camera); return s.shadowDataF32[tail + 3]; };
+    assertEq(packed({}), 0, 'the default packs 0');
+    assertEq(packed({ fadeDistance: 30 }), 30, 'the system packs its fade every update');
+    assertEq(packed({ fadeDistance: 200 }), 200, 'the whole shadowDistance is allowed');
+
+    const refused = (config, want) => {
+        let message = '';
+        try { new ShadowSystem(mockEngine, { cascades: 4, resolution: 2048, ...config }); } catch (e) { message = e.message; }
+        assert(message === want, `refusal for ${JSON.stringify(config)}: got "${message}"`);
+    };
+    refused({ fadeDistance: -1 }, 'ShadowSystem: fadeDistance -1 must be from 0 to shadowDistance (200).');
+    refused({ fadeDistance: 201 }, 'ShadowSystem: fadeDistance 201 must be from 0 to shadowDistance (200).');
+    refused({ fadeDistance: NaN }, 'ShadowSystem: fadeDistance NaN must be from 0 to shadowDistance (200).');
+    refused({ shadowDistance: 50, fadeDistance: 60 }, 'ShadowSystem: fadeDistance 60 must be from 0 to shadowDistance (50).');
+
+    // The atlas path: the directional light's fade in ShadowParams float 10, once a light is registered.
+    const rig = mockAtlasRig();
+    const atlas = new ShadowSystem(rig.engine, {
+        cascades: 2, resolution: 256, atlasSize: 1024, maxTileSize: 256, maxViews: 4, maxSlots: 2,
+        shadowDistance: 80, fadeDistance: 12, visibility: rig.visibility,
+    });
+    atlas.registerLight({ kind: 'directional', name: 'sun', direction: [0, -1, 0] });
+    atlas.update(camera);
+    assertEq(atlas.shadowParamsF32[10], 12, 'ShadowParams.fadeDistance');
+
+    // The WGSL reads them, after the cascades' own cross-fade.
+    assert(/let fade = shadow\.lightDir\.w;[\s\S]*mix\(lit, 1\.0, clamp\(\(viewDepth - \(end - fade\)\) \/ fade, 0\.0, 1\.0\)\)/.test(SHADOW_SAMPLING_WGSL),
+        'sampleShadow fades to lit before the last split');
+    assert(SHADOW_SAMPLING_WGSL.indexOf('sampleCascade(c + 1u') < SHADOW_SAMPLING_WGSL.indexOf('let fade'),
+        'the fade applies after the cascade cross-fade');
+    assert(/fadeDistance\s*:\s*f32/.test(ATLAS_PARAMS_WGSL), 'ShadowParams declares fadeDistance');
+    assert(/shadow\.fadeDistance > 0\.0/.test(buildAtlasDecoratorWGSL('lights[i]')), 'the atlas decorator fades too');
+});
+
 // === WGSL structural validation =============================================
 
 function checkBalanced(code, label) {
