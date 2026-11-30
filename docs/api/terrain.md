@@ -219,6 +219,12 @@ normal, `distance`, the dominant `material`, and `recovery`.
 
 It is pure CPU, so a data worker can use it to decide what to make, and bundles to about 4 KB without the draw.
 
+Since 1.3.4 it selects the same tiles and flags as before in a third to a half of the time. Given a fifth argument, a
+`SelectReport`, it sets `report.margin`: the distance, in metres, the camera may move in the same cell, with the same
+tiles resident, and select the same. It is the least gap between a node's box and the range its split was decided
+against, and Infinity when no decision depends on the position. A streamer that asks for its cover every frame can
+reuse it the same way the draw does.
+
 **`TerrainDraw.create(engine, pass, options)`** compiles one pipeline and allocates the atlas.
 
 | Option | Meaning | Default |
@@ -239,6 +245,10 @@ It is pure CPU, so a data worker can use it to decide what to make, and bundles 
 - **`view(cell, local, options?)`:** once a frame, with the camera's cell and position. It selects among the resident
   tiles, writes the instances, and returns the drawn tiles. `stats` gives `drawnTiles` (the selection),
   `residentTiles` and `morphingTiles`.
+- **A kept selection** (1.3.4): while it would select the same, `view()` keeps the last selection and returns the same
+  array. That holds while no tile has come or gone, the camera is in the same cell, and it has moved less than the
+  selection's margin (`SelectReport`). Without a camera, nothing is then written again. `stats.reused` says whether it
+  did. It is exact, not a hysteresis: a kept frame draws what a new selection would.
 - **`options.camera`** (1.3.4): the `Camera` the pass draws with this frame. Given, the colour batch draws only the
   tiles whose boxes (their own height bounds included) meet its frustum, and each caster batch only those that meet
   its cascade. Neither cull changes a pixel or a shadow; they save the GPU the tiles behind the camera, and the

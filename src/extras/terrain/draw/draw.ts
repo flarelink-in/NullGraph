@@ -11,9 +11,9 @@ import type { NullGraph, RenderBatch, RenderPassNode } from '../../../core';
 import { CAMERA_WGSL } from '../../../core/cameraLayout';
 import type { ShadowSystem } from '../../shadows/ShadowSystem';
 import { SHADOW_SAMPLING_WGSL, SHADOW_STRUCTS_WGSL, buildShadowBindingsWGSL } from '../../shadows/shadowShaders';
-import type { TerrainRecipe, Tile, TileKey } from '../types';
+import type { Column, TerrainRecipe, Tile, TileKey } from '../types';
 import { checkRecipe } from '../validate';
-import { selectTiles, terrainRanges, type DrawnTile, type TerrainView } from './select';
+import { selectTiles, terrainRanges, type DrawnTile, type SelectReport, type TerrainView } from './select';
 
 export interface TerrainDrawOptions {
     /** For N, K and L; the draw generates nothing. */
@@ -64,9 +64,10 @@ export interface TerrainMaterial {
 
 /**
  * `drawnTiles` is the selection's count. With a camera given to view() (1.3.4), `colorTiles` is how many of them the colour
- * batch draws and `casterTiles` how many each caster batch casts; without one, both are `drawnTiles`.
+ * batch draws and `casterTiles` how many each caster batch casts; without one, both are `drawnTiles`. `reused` (1.3.4)
+ * is true when the last view() kept the selection before it, as it would have selected the same.
  */
-export interface TerrainDrawStats { drawnTiles: number; residentTiles: number; morphingTiles: number; colorTiles: number; casterTiles: number[] }
+export interface TerrainDrawStats { drawnTiles: number; residentTiles: number; morphingTiles: number; colorTiles: number; casterTiles: number[]; reused: boolean }
 
 /** What view() may also be given (1.3.4). */
 export interface TerrainViewOptions {
@@ -218,18 +219,27 @@ function grid(N: number): { vertices: Uint16Array; indices: Uint16Array } {
     return { vertices, indices };
 }
 
-const tileKey = (k: TileKey) => `${k.column.x},${k.column.z},${k.level},${k.i},${k.j}`;
+/** A column's resident tiles by tileCode, and the bounds of their heights (NG-36: no string built a lookup). */
+interface ResidentColumn { readonly tiles: Map<number, { slot: number; tile: Tile }>; readonly range: [number, number] }
+const tileCode = (level: number, i: number, j: number) => (level * 256 + i) * 256 + j;
 
 export class TerrainDraw {
-    readonly stats: TerrainDrawStats = { drawnTiles: 0, residentTiles: 0, morphingTiles: 0, colorTiles: 0, casterTiles: [] };
+    readonly stats: TerrainDrawStats = { drawnTiles: 0, residentTiles: 0, morphingTiles: 0, colorTiles: 0, casterTiles: [], reused: false };
     /**
      * The colour batch (1.3.3, NG-28), in its pass's `batches`: an engine may move it within that array to order it
      * among its own. Its pipeline, buffers and bind groups are the draw's, and destroy() removes it.
      */
     readonly batch: RenderBatch;
-    private readonly slots = new Map<string, { slot: number; tile: Tile }>();
+    /** The resident tiles by column x, then z (a Map compares bigints by value), then tileCode. */
+    private readonly byColumn = new Map<bigint, Map<bigint, ResidentColumn>>();
+    private residentCount = 0;
     private readonly free: number[] = [];
-    private readonly columnRange = new Map<string, [number, number]>();
+    /** NG-36: bumped by every change of the resident tiles; a kept selection holds only at the version it was made at. */
+    private version = 0;
+    /** NG-36: the last selection, its camera, its margin (SelectReport) and its instance count. */
+    private last: { x: bigint; y: bigint; z: bigint; lx: number; ly: number; lz: number; margin: number; version: number; tiles: DrawnTile[]; n: number } | null = null;
+    /** Whether the last view() wrote every instance to every batch (no camera): then a kept selection writes none. */
+    private wroteAll = false;
     private readonly instData: ArrayBuffer;
     private readonly words: Uint32Array; private readonly floats: Float32Array;
     /** NG-34: each written tile's box (x0, x1, y0, y1, z0, z1, cell-relative), and the culled instances, one view at a time. */
@@ -316,81 +326,114 @@ export class TerrainDraw {
         if (!(Number.isInteger(k.level) && k.level >= 0 && k.level <= K && k.i >= 0 && k.j >= 0 && k.i < 1 << k.level && k.j < 1 << k.level)) {
             throw new RangeError(`TerrainDraw.setTile: tile (${k.i}, ${k.j}) is outside level ${k.level}'s grid (0 to ${K}).`);
         }
-        const name = tileKey(k);
-        let entry = this.slots.get(name);
+        // (BigInt: a column given in numbers finds the same tiles, as 1.3.3's string keys did)
+        const cx = BigInt(k.column.x), cz = BigInt(k.column.z), code = tileCode(k.level, k.i, k.j);
+        let byZ = this.byColumn.get(cx), col = byZ?.get(cz), entry = col?.tiles.get(code);
         if (!entry) {
             const slot = this.free.pop();
             if (slot === undefined) throw new RangeError(`TerrainDraw: the atlas holds ${this.capacity} tiles; raise atlasTiles or shorten the ranges.`);
             entry = { slot, tile };
-            this.slots.set(name, entry);
+            if (!col) {
+                col = { tiles: new Map(), range: [tile.min, tile.max] };
+                if (!byZ) this.byColumn.set(cx, byZ = new Map());
+                byZ.set(cz, col);
+            }
+            col.tiles.set(code, entry);
+            this.residentCount++;
         } else entry.tile = tile;
         const q = this.engine.device.queue;
         q.writeTexture({ texture: this.heights, origin: [0, 0, entry.slot] }, tile.heights as Float32Array<ArrayBuffer>, { bytesPerRow: (N + 3) * 4, rowsPerImage: N + 3 }, [N + 3, N + 3, 1]);
         q.writeTexture({ texture: this.weightsTex, origin: [0, 0, entry.slot] }, tile.weights as Uint8Array<ArrayBuffer>, { bytesPerRow: (N + 1) * 4, rowsPerImage: N + 1 }, [N + 1, N + 1, 1]);
-        const col = `${k.column.x},${k.column.z}`, range = this.columnRange.get(col);
-        this.columnRange.set(col, range ? [Math.min(range[0], tile.min), Math.max(range[1], tile.max)] : [tile.min, tile.max]);
-        this.stats.residentTiles = this.slots.size;
+        // the column's height bounds only widen as tiles come, as in 1.3.3 (a tile replaced in place included)
+        col!.range[0] = Math.min(col!.range[0], tile.min); col!.range[1] = Math.max(col!.range[1], tile.max);
+        this.stats.residentTiles = this.residentCount;
+        this.version++;
     }
 
     /** Frees a tile's atlas layer. Call view() after the frame's setTile and removeTile calls: it draws only resident tiles. */
     removeTile(key: TileKey): void {
         this.alive();
-        const name = tileKey(key), entry = this.slots.get(name);
-        if (!entry) return;
-        this.slots.delete(name);
+        const cx = BigInt(key.column.x), cz = BigInt(key.column.z), code = tileCode(key.level, key.i, key.j);
+        const byZ = this.byColumn.get(cx), col = byZ?.get(cz), entry = col?.tiles.get(code);
+        if (!byZ || !col || !entry) return;
+        col.tiles.delete(code);
         this.free.push(entry.slot);
-        const col = `${key.column.x},${key.column.z}`;
-        let lo = Infinity, hi = -Infinity;
-        for (const e of this.slots.values()) if (e.tile.key.column.x === key.column.x && e.tile.key.column.z === key.column.z) { lo = Math.min(lo, e.tile.min); hi = Math.max(hi, e.tile.max); }
-        if (lo === Infinity) this.columnRange.delete(col); else this.columnRange.set(col, [lo, hi]);
-        this.stats.residentTiles = this.slots.size;
+        this.residentCount--;
+        if (col.tiles.size === 0) { byZ.delete(cz); if (byZ.size === 0) this.byColumn.delete(cx); }
+        else {
+            // the column's bounds over the tiles left, as in 1.3.3
+            let lo = Infinity, hi = -Infinity;
+            for (const e of col.tiles.values()) { lo = Math.min(lo, e.tile.min); hi = Math.max(hi, e.tile.max); }
+            col.range[0] = lo; col.range[1] = hi;
+        }
+        this.stats.residentTiles = this.residentCount;
+        this.version++;
     }
 
     /**
      * Selects, balances and flags this frame's tiles from the camera (§6.4), and writes their instances. With
      * `options.camera` (1.3.4), the colour batch gets the tiles in its frustum and each caster batch those in its cascade.
+     * The selection is kept (1.3.4, NG-36) while it would be the same: no tile come or gone since, the same cell, and the
+     * camera within its margin (SelectReport). Then the same array is returned, and without a camera no instance is
+     * written again.
      */
     view(cameraCell: { readonly x: bigint; readonly y: bigint; readonly z: bigint }, cameraLocal: readonly [number, number, number], options?: TerrainViewOptions): DrawnTile[] {
         this.alive();
         const r = this.r, L = r.cellSize, K = r.finestLevel, view: TerrainView = { cell: cameraCell, x: cameraLocal[0], y: cameraLocal[1], z: cameraLocal[2] };
-        const slots = this.slots;
-        const tiles = selectTiles({ cellSize: L, finestLevel: K, ranges: this.ranges, radius: this.radius }, view,
-            (column, level, i, j) => slots.has(`${column.x},${column.z},${level},${i},${j}`),
-            column => this.columnRange.get(`${column.x},${column.z}`) ?? [0, 0]);
-        // the camera's cell base in y: exact as an f32 while |cell.y|·L stays below 2^24 m; beyond, the ground is far out of reach
-        const dv = new DataView(this.uniform);
-        dv.setFloat32(0, view.x, true); dv.setFloat32(4, view.y, true); dv.setFloat32(8, view.z, true);
-        dv.setFloat32(12, Number(cameraCell.y) * L, true);
-        this.engine.device.queue.writeBuffer(this.ubo, 0, this.uniform);
-        const w = this.words, f = this.floats, camera = options?.camera;
-        const box = camera ? (this.boxes ??= new Float64Array(this.capacity * 6)) : null, baseY = Number(cameraCell.y) * L;
-        let n = 0, morphing = 0;
-        for (const t of tiles) {
-            const entry = slots.get(`${t.column.x},${t.column.z},${t.level},${t.i},${t.j}`) as { slot: number; tile: Tile }, o = n * STRIDE;
-            w[o] = entry.slot; w[o + 1] = t.level; w[o + 2] = t.i; w[o + 3] = t.j; w[o + 4] = t.edges; w[o + 5] = 0;
-            f[o + 6] = t.dx * L; f[o + 7] = t.dz * L;
-            if (box) {
+        const last = this.last, camera = options?.camera;
+        // distance to a box changes no faster than the camera moves, so within the margin no decision can change (exact)
+        const kept = last !== null && last.version === this.version && last.x === cameraCell.x && last.y === cameraCell.y && last.z === cameraCell.z
+            && Math.hypot(view.x - last.lx, view.y - last.ly, view.z - last.lz) < last.margin - L * 2 ** -40;
+        let tiles: DrawnTile[], n = 0;
+        if (kept) { tiles = last.tiles; n = last.n; }
+        else {
+            // the column last looked up: selectTiles asks column by column, and the tiles come out by column
+            let colX: bigint | null = null, colZ: bigint | null = null, col: ResidentColumn | undefined;
+            const columnOf = (c: Column) => { if (c.x !== colX || c.z !== colZ) { colX = c.x; colZ = c.z; col = this.byColumn.get(c.x)?.get(c.z); } return col; };
+            const report: SelectReport = { margin: Infinity };
+            tiles = selectTiles({ cellSize: L, finestLevel: K, ranges: this.ranges, radius: this.radius }, view,
+                (column, level, i, j) => columnOf(column)?.tiles.has(tileCode(level, i, j)) ?? false,
+                column => columnOf(column)?.range ?? [0, 0], report);
+            // the instances, and each tile's box for the culls, written once a selection
+            const w = this.words, f = this.floats, box = (this.boxes ??= new Float64Array(this.capacity * 6)), baseY = Number(cameraCell.y) * L;
+            for (const t of tiles) {
+                const entry = (columnOf(t.column) as ResidentColumn).tiles.get(tileCode(t.level, t.i, t.j)) as { slot: number; tile: Tile }, o = n * STRIDE;
+                w[o] = entry.slot; w[o + 1] = t.level; w[o + 2] = t.i; w[o + 3] = t.j; w[o + 4] = t.edges; w[o + 5] = 0;
+                f[o + 6] = t.dx * L; f[o + 7] = t.dz * L;
                 // the heights as the vertex stage makes them (height − baseY in f32); every side padded for the f32 rounding
                 // of that and of the clip transform, about 2^-20 of the values (the vertices' x and z are exact)
                 const T = L / (1 << t.level), x0 = t.dx * L + t.i * T, z0 = t.dz * L + t.j * T, b = n * 6;
                 const lo = entry.tile.min - baseY, hi = entry.tile.max - baseY;
                 const pad = 1e-3 + (Math.abs(x0) + Math.abs(z0) + T + Math.abs(lo) + Math.abs(hi) + Math.abs(baseY)) * 2 ** -20;
                 box[b] = x0 - pad; box[b + 1] = x0 + T + pad; box[b + 2] = lo - pad; box[b + 3] = hi + pad; box[b + 4] = z0 - pad; box[b + 5] = z0 + T + pad;
+                n++;
             }
-            if (t.level > 0) {
-                // morphing: its farthest corner lies past its level's morph start (a level-0 tile has nothing to morph to)
-                const T = L / (1 << t.level), x0 = t.dx * L - view.x + t.i * T, z0 = t.dz * L - view.z + t.j * T;
-                const fx = Math.max(Math.abs(x0), Math.abs(x0 + T)), fz = Math.max(Math.abs(z0), Math.abs(z0 + T));
-                if (Math.sqrt(fx * fx + fz * fz) > this.starts[t.level]) morphing++;
-            }
-            n++;
+            this.last = { x: cameraCell.x, y: cameraCell.y, z: cameraCell.z, lx: view.x, ly: view.y, lz: view.z, margin: report.margin, version: this.version, tiles, n };
+            this.wroteAll = false;
         }
-        const casters = this.casting?.batches ?? [], counts = this.stats.casterTiles;
+        // the camera's cell base in y: exact as an f32 while |cell.y|·L stays below 2^24 m; beyond, the ground is far out of reach
+        const dv = new DataView(this.uniform);
+        dv.setFloat32(0, view.x, true); dv.setFloat32(4, view.y, true); dv.setFloat32(8, view.z, true);
+        dv.setFloat32(12, Number(cameraCell.y) * L, true);
+        this.engine.device.queue.writeBuffer(this.ubo, 0, this.uniform);
+        // morphing: its farthest corner lies past its level's morph start (a level-0 tile has nothing to morph to)
+        let morphing = 0;
+        for (const t of tiles) {
+            if (t.level === 0) continue;
+            const T = L / (1 << t.level), x0 = t.dx * L - view.x + t.i * T, z0 = t.dz * L - view.z + t.j * T;
+            const fx = Math.max(Math.abs(x0), Math.abs(x0 + T)), fz = Math.max(Math.abs(z0), Math.abs(z0 + T));
+            if (Math.sqrt(fx * fx + fz * fz) > this.starts[t.level]) morphing++;
+        }
+        const f = this.floats, casters = this.casting?.batches ?? [], counts = this.stats.casterTiles;
         counts.length = casters.length;
         if (!camera) {
-            this.engine.updateBatchData(this.batch, f.subarray(0, n * STRIDE), n);
-            for (let k = 0; k < casters.length; k++) { this.engine.updateBatchData(casters[k].batch, f.subarray(0, n * STRIDE), n); counts[k] = n; }
+            if (!(kept && this.wroteAll)) {
+                this.engine.updateBatchData(this.batch, f.subarray(0, n * STRIDE), n);
+                for (const c of casters) this.engine.updateBatchData(c.batch, f.subarray(0, n * STRIDE), n);
+            }
+            counts.fill(n);
             this.stats.colorTiles = n;
+            this.wroteAll = true;
         } else {
             // writeBuffer copies at the call, so one scratch array serves each view in turn
             this.stats.colorTiles = this.cull(camera.bufferData, n, this.batch);
@@ -400,8 +443,9 @@ export class TerrainDraw {
                 if (cascade) counts[k] = this.cull(cascade.viewData, n, casters[k].batch);
                 else { this.engine.updateBatchData(casters[k].batch, f.subarray(0, n * STRIDE), n); counts[k] = n; }
             }
+            this.wroteAll = false;
         }
-        this.stats.drawnTiles = n; this.stats.morphingTiles = morphing;
+        this.stats.drawnTiles = n; this.stats.morphingTiles = morphing; this.stats.reused = kept;
         return tiles;
     }
 
@@ -482,7 +526,7 @@ export class TerrainDraw {
         this.casting = null;
         this.heights.destroy(); this.weightsTex.destroy();
         for (const b of this.owned) b.destroy();
-        this.slots.clear();
+        this.byColumn.clear(); this.residentCount = 0; this.last = null;
     }
 
     private alive(): void { if (this.destroyed) throw new RangeError('TerrainDraw: it was destroyed.'); }

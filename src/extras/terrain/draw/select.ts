@@ -4,6 +4,10 @@
 // found it watertight, bit for bit, with the edge rule; EH21 checks it here.
 //
 // Columns are taken relative to the camera's: a (2R + 1)² neighbourhood, offsets dx, dz in [−R, R].
+//
+// 1.3.4 (Axion's NG-36; docs/terrain-streaming-requests-design.md §6): the same tiles and flags as 1.3.3's, in less time
+// (balancing walks the split nodes, not every leaf; a flag is one lookup), and a report of how far the camera may move
+// and select the same. TS5 holds it to 1.3.3's, tile for tile and flag for flag.
 
 import type { Column } from '../types';
 
@@ -35,6 +39,15 @@ export interface DrawnTile {
     edges: number;
 }
 
+/**
+ * What selectTiles reports when asked (1.3.4, Axion's NG-36). `margin`, metres: the least distance between a node's box and
+ * the range its split was decided against, over every decision the camera's position could change (a node in range
+ * whose children are not all resident stays unsplit wherever the camera is). Distance to a box changes no faster than
+ * the camera moves, so a camera that moves less than `margin`, in the same cell, with the same tiles resident, selects
+ * the same tiles. Infinity when no decision depends on the position.
+ */
+export interface SelectReport { margin: number }
+
 /** Ranges for levels 0 to K: the finest level's `finest` metres (64 by default), doubling level by level up. */
 export function terrainRanges(finestLevel: number, finest = 64): number[] {
     if (!(Number.isInteger(finestLevel) && finestLevel >= 0 && finestLevel <= 8)) throw new RangeError(`terrainRanges: finestLevel ${finestLevel} is not an integer from 0 to 8.`);
@@ -55,7 +68,7 @@ const I64 = 1n << 63n, FAST_Y = 2147483648n;
  */
 export function selectTiles(options: SelectOptions, view: TerrainView,
     resident: (column: Column, level: number, i: number, j: number) => boolean,
-    bounds: (column: Column) => readonly [number, number]): DrawnTile[] {
+    bounds: (column: Column) => readonly [number, number], report?: SelectReport): DrawnTile[] {
     const L = options.cellSize, K = options.finestLevel, R = options.radius, ranges = options.ranges;
     if (!(L >= 64 && L <= 65536 && Number.isInteger(Math.log2(L)))) throw new RangeError(`selectTiles: cellSize ${L} is not a power of two between 64 and 65536.`);
     if (!(Number.isInteger(K) && K >= 0 && K <= 8)) throw new RangeError(`selectTiles: finestLevel ${K} is not an integer from 0 to 8.`);
@@ -83,42 +96,55 @@ export function selectTiles(options: SelectOptions, view: TerrainView,
     const key = (dx: number, dz: number, k: number, i: number, j: number) => ((((dx + R) * side + (dz + R)) * 16 + k) * 256 + i) * 256 + j;
     const columns: (Column | null)[] = new Array(side * side).fill(null);
     const leaves = new Map<number, DrawnTile>(), split = new Set<number>();
+    const below: number[] = [];                                       // split nodes under a root: dx, dz, k, i, j each
+    let margin = Infinity;
     const leaf = (dx: number, dz: number, k: number, i: number, j: number) =>
         leaves.set(key(dx, dz, k, i, j), { column: columns[(dz + R) * side + dx + R] as Column, dx, dz, level: k, i, j, edges: 0 });
 
-    // 1. selection: the cover of each ready column
-    for (let dz = -R; dz <= R; dz++) for (let dx = -R; dx <= R; dx++) {
-        const column: Column = { x: c.x + BigInt(dx), z: c.z + BigInt(dz) };
-        if (!resident(column, 0, 0, 0)) continue;
-        columns[(dz + R) * side + dx + R] = column;
-        const hb = bounds(column), ylo = rel(hb[0]), yhi = rel(hb[1]);
-        const dy = ylo > 0 ? ylo : yhi < 0 ? -yhi : 0;
-        const visit = (k: number, i: number, j: number): void => {
-            if (k < K) {
-                const T = L / (1 << k), x0 = dx * L - view.x + i * T, z0 = dz * L - view.z + j * T;
-                const ex = x0 > 0 ? x0 : x0 + T < 0 ? -(x0 + T) : 0, ez = z0 > 0 ? z0 : z0 + T < 0 ? -(z0 + T) : 0;
-                if (Math.sqrt(ex * ex + dy * dy + ez * ez) < ranges[k + 1]
-                    && resident(column, k + 1, 2 * i, 2 * j) && resident(column, k + 1, 2 * i + 1, 2 * j)
+    // 1. selection: the cover of each ready column, one visit function for all of them (the column's state beside it)
+    let column: Column = { x: 0n, z: 0n }, dx = 0, dz = 0, dy = 0;
+    const visit = (k: number, i: number, j: number): void => {
+        if (k < K) {
+            const T = L / (1 << k), x0 = dx * L - view.x + i * T, z0 = dz * L - view.z + j * T;
+            const ex = x0 > 0 ? x0 : x0 + T < 0 ? -(x0 + T) : 0, ez = z0 > 0 ? z0 : z0 + T < 0 ? -(z0 + T) : 0;
+            const d = Math.sqrt(ex * ex + dy * dy + ez * ez), r = ranges[k + 1];
+            if (d < r) {
+                if (resident(column, k + 1, 2 * i, 2 * j) && resident(column, k + 1, 2 * i + 1, 2 * j)
                     && resident(column, k + 1, 2 * i, 2 * j + 1) && resident(column, k + 1, 2 * i + 1, 2 * j + 1)) {
+                    if (r - d < margin) margin = r - d;
                     split.add(key(dx, dz, k, i, j));
+                    if (k > 0) below.push(dx, dz, k, i, j);
                     visit(k + 1, 2 * i, 2 * j); visit(k + 1, 2 * i + 1, 2 * j);
                     visit(k + 1, 2 * i, 2 * j + 1); visit(k + 1, 2 * i + 1, 2 * j + 1);
                     return;
                 }
-            }
-            leaf(dx, dz, k, i, j);
-        };
+            } else if (d - r < margin) margin = d - r;
+        }
+        leaf(dx, dz, k, i, j);
+    };
+    // the columns' bigint axes, once a row and a column rather than once a column: bigint arithmetic allocates
+    const xs: bigint[] = [], zs: bigint[] = [];
+    for (let o = -R; o <= R; o++) { xs.push(c.x + BigInt(o)); zs.push(c.z + BigInt(o)); }
+    for (dz = -R; dz <= R; dz++) for (dx = -R; dx <= R; dx++) {
+        column = { x: xs[dx + R], z: zs[dz + R] };
+        if (!resident(column, 0, 0, 0)) continue;
+        columns[(dz + R) * side + dx + R] = column;
+        const hb = bounds(column), ylo = rel(hb[0]), yhi = rel(hb[1]);
+        dy = ylo > 0 ? ylo : yhi < 0 ? -yhi : 0;
         visit(0, 0, 0);
     }
 
-    // the node across edge e (0 west, 1 east, 2 south, 3 north) at the same level, or null outside the neighbourhood
-    const across = (dx: number, dz: number, k: number, i: number, j: number, e: number): [number, number, number, number] | null => {
+    // the node across edge e (0 west, 1 east, 2 south, 3 north) at the same level, into ndx, ndz, ni, nj; false outside
+    // the neighbourhood (no array a call: this runs four times a leaf)
+    let ndx = 0, ndz = 0, ni = 0, nj = 0;
+    const across = (dx: number, dz: number, k: number, i: number, j: number, e: number): boolean => {
         const n = 1 << k;
-        let ni = i + (e === 1 ? 1 : 0) - (e === 0 ? 1 : 0), nj = j + (e === 3 ? 1 : 0) - (e === 2 ? 1 : 0), ndx = dx, ndz = dz;
+        ni = i + (e === 1 ? 1 : 0) - (e === 0 ? 1 : 0); nj = j + (e === 3 ? 1 : 0) - (e === 2 ? 1 : 0); ndx = dx; ndz = dz;
         if (ni < 0) { ni += n; ndx--; } else if (ni >= n) { ni -= n; ndx++; }
         if (nj < 0) { nj += n; ndz--; } else if (nj >= n) { nj -= n; ndz++; }
-        return ndx < -R || ndx > R || ndz < -R || ndz > R ? null : [ndx, ndz, ni, nj];
+        return ndx >= -R && ndx <= R && ndz >= -R && ndz <= R;
     };
+    const leafAcross = (dx: number, dz: number, k: number, i: number, j: number, e: number) => across(dx, dz, k, i, j, e) && leaves.has(key(ndx, ndz, k, ni, nj));
     const removeSubtree = (dx: number, dz: number, k: number, i: number, j: number): void => {
         const kk = key(dx, dz, k, i, j);
         if (split.delete(kk)) {
@@ -127,39 +153,37 @@ export function selectTiles(options: SelectOptions, view: TerrainView,
         } else leaves.delete(kk);
     };
 
-    // 2. balancing: a split neighbour's two children facing a leaf are not split again
+    // 2. balancing: a split node whose parent borders a leaf of the parent's level, on a side the node shares with its
+    //    parent, is collapsed (1.3.3's "a split neighbour's two children facing a leaf are not split again", walked from
+    //    the split nodes). Every such collapse is forced in any balanced cover, so the order of the walk does not matter:
+    //    it ends at the one largest balanced cover, as 1.3.3's did.
     for (let changed = true; changed;) {
         changed = false;
-        for (const v of [...leaves.values()]) {
-            if (leaves.get(key(v.dx, v.dz, v.level, v.i, v.j)) !== v) continue;          // collapsed away meanwhile
-            for (let e = 0; e < 4; e++) {
-                const nb = across(v.dx, v.dz, v.level, v.i, v.j, e);
-                if (!nb || !split.has(key(nb[0], nb[1], v.level, nb[2], nb[3]))) continue;
-                const [ndx, ndz, ni, nj] = nb, k = v.level + 1;
-                const kids = e === 0 ? [2 * ni + 1, 2 * nj, 2 * ni + 1, 2 * nj + 1] : e === 1 ? [2 * ni, 2 * nj, 2 * ni, 2 * nj + 1]
-                    : e === 2 ? [2 * ni, 2 * nj + 1, 2 * ni + 1, 2 * nj + 1] : [2 * ni, 2 * nj, 2 * ni + 1, 2 * nj];
-                for (let q = 0; q < 4; q += 2) {
-                    if (!split.has(key(ndx, ndz, k, kids[q], kids[q + 1]))) continue;
-                    removeSubtree(ndx, ndz, k, kids[q], kids[q + 1]);
-                    leaf(ndx, ndz, k, kids[q], kids[q + 1]);
-                    changed = true;
-                }
+        for (let s = 0; s < below.length; s += 5) {
+            const dx = below[s], dz = below[s + 1], k = below[s + 2], i = below[s + 3], j = below[s + 4];
+            if (!split.has(key(dx, dz, k, i, j))) continue;                 // collapsed meanwhile
+            if (leafAcross(dx, dz, k - 1, i >> 1, j >> 1, i & 1) || leafAcross(dx, dz, k - 1, i >> 1, j >> 1, 2 + (j & 1))) {
+                removeSubtree(dx, dz, k, i, j);
+                leaf(dx, dz, k, i, j);
+                changed = true;
             }
         }
     }
 
-    // 3. the edge rule's flags: the neighbour is drawn one level coarser
-    const coveringLevel = (dx: number, dz: number, k: number, i: number, j: number) => {
-        for (let q = k; q >= 0; q--) if (leaves.has(key(dx, dz, q, i >> (k - q), j >> (k - q)))) return q;
-        return -1;
-    };
-    const out = [...leaves.entries()].sort((p, q) => p[0] - q[0]).map(e => e[1]);
-    for (const v of out) {
+    // 3. the edge rule's flags: the neighbour is drawn one level coarser, which, leaves being disjoint, is a leaf there
+    const keys = new Uint32Array(leaves.size);                        // below 2^31 at R 15; filled by a loop, not from(iterator)
+    let at = 0;
+    for (const k of leaves.keys()) keys[at++] = k;
+    keys.sort();
+    const out: DrawnTile[] = new Array(keys.length);
+    for (let q = 0; q < keys.length; q++) {
+        const v = leaves.get(keys[q]) as DrawnTile;
+        out[q] = v;
+        if (v.level === 0) continue;                                      // a root has no coarser neighbour
         for (let e = 0; e < 4; e++) {
-            const nb = across(v.dx, v.dz, v.level, v.i, v.j, e);
-            if (!nb || v.level === 0) continue;                                  // a root has no coarser neighbour
-            if (coveringLevel(nb[0], nb[1], v.level, nb[2], nb[3]) === v.level - 1) v.edges |= 1 << e;
+            if (across(v.dx, v.dz, v.level, v.i, v.j, e) && leaves.has(key(ndx, ndz, v.level - 1, ni >> 1, nj >> 1))) v.edges |= 1 << e;
         }
     }
+    if (report) report.margin = margin;
     return out;
 }

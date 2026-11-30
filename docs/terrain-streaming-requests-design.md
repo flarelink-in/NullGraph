@@ -231,7 +231,7 @@ function of position and level too, the same from both sides.
   decision can change within the margin. No approximation, no hysteresis, no pop.
 - The instances are not written again, unless NG-34's colour cull changed (a camera that turns). The uniform is
   written as now.
-- `stats.reused` counts it.
+- `stats.reused` says it, a frame at a time (*as built:* a flag, not a count; a caller counts).
 - **What it does not help:** a camera that moves a metre and more a frame. That is §6.1's job.
 
 ### 6.3 `setRangeScale(s)` (NG-39)
@@ -441,3 +441,86 @@ were seen failing on S1's draw (4 of 4), then pass (4 of 4).
 - `docs/api/terrain.md`: `options.camera`, the order `shadows.update(camera)` then `view`, and the stats.
 - `terrain-design.md`: pointers from §6.4 and §6.7, and Q9's note.
 - The guide's checked example (EH12) is unchanged, since the culls are opt-in.
+
+### S3, NG-36: the selection made cheap, and kept while still (2026-11-30)
+
+**Built:**
+- **`selectTiles`** (`select.ts`): 1.3.3's tiles and flags, by other means, and an optional fifth argument, a
+  `SelectReport`, whose `margin` it sets.
+  - **Balancing** walks the split nodes below the roots. It collapses one whose parent borders a leaf of the parent's
+    level on a side they share, and repeats until nothing changes. Every such collapse is forced in any balanced cover,
+    so the walk ends at the one largest balanced cover, the one 1.3.3's walk over every leaf found.
+  - **A flag is one lookup**, a leaf one level coarser across the edge: leaves are disjoint, so 1.3.3's search down the
+    chain could find no other.
+  - **`across`** writes into four locals instead of returning an array.
+  - **One `visit` function** serves every column.
+  - **The columns' bigints** are made once per row and column, not once per column.
+  - **The keys** are sorted as a `Uint32Array` filled by a loop. `Float64Array.from(iterator)` had taken 56% of the
+    time.
+  - **The margin** is the least `|d − r|` over the decisions distance could change: the splits made, and the nodes out
+    of range. A node in range with a child missing stays a leaf wherever the camera is, and its children's residency is
+    never asked again, so 1.3.3's calls to `resident` are made unchanged.
+- **The draw** (`draw.ts`):
+  - the resident tiles keyed by column x, then z, as bigints (a `Map` compares them by value), then by
+    `(level · 256 + i) · 256 + j`, with the last column looked up remembered. 1.3.3 built a string a residency test and
+    a tile. A column given in numbers still finds its tiles, as 1.3.3's strings did (`BigInt()` on the way in);
+  - each column's height bounds kept beside its tiles. They widen as tiles come and are recomputed as one goes, as
+    1.3.3's were;
+  - `view()` keeps its last selection while no tile has come or gone (a version, bumped by `setTile` and
+    `removeTile`), the cell is the same, and the camera is within the margin less `L·2^-40`. Then it returns the same
+    array, and the instances and each tile's box stand. Without a camera, nothing is written if the last frame wrote
+    everything; with one, the culls run as always;
+  - the boxes are now made with every selection, so a kept selection can be culled. `morphingTiles` is counted every
+    frame;
+  - `stats.reused`.
+
+**Headless,** `test/terrain-streaming.test.mjs`. TS5 to TS7 were seen failing on S2's code (3 of 3), then pass.
+
+| Test | What |
+|---|---|
+| TS5 | 2,000 random selections (L 64 to 4,096 m, K 0 to 6, R 0 to 12, cells to 2^40, half the cameras on the ground, partial residency below the roots) equal 1.3.3's, kept as `test/fixtures/select-1.3.3.mjs`, 1.3.3's source with only its types stripped: 506,293 tiles, 60,158 flagged. And 1,455 moves of 20% to 99% of the reported margin, each selecting the same |
+| TS6 | 400 frames of a camera wandering at steps of 0 to 25 m, tiles coming and going 25 times: 282 frames kept, and every frame's tiles, written instances and `morphingTiles` those of a twin draw made to select afresh each frame |
+| TS7 | Still, a millimetre, half the margin: kept, and without a camera nothing written. With a camera turned: kept, the culls following. A tile come, a tile gone (its column in numbers), 1.5 margins, another cell: selected again. After a culled frame, every instance written once more |
+
+**Two of the test's own mistakes, found as it was written:**
+- TS7's first camera, at (512, 90, 512), had a margin of exactly 0: a level-2 node's box lay exactly on its 256 m range.
+  That is correct, and keeps nothing there. The test moved to (517.3, 90.7, 509.1).
+- A TS7 check that a move past the margin selects anew did not fail when the cell check was removed: the view before
+  the cell change was 1.5 margins away, so even that mutant selected anew. TS7 now views at the same position first.
+
+**Mutants** of `dist/terrain-draw.js`, each caught:
+
+| Mutant | Caught by |
+|---|---|
+| Balancing without the z side | TS5 |
+| Balancing in one pass | TS5 |
+| A flag for a neighbour at the same level | TS5 |
+| The margin without the nodes out of range | TS5 |
+| Kept across a tile come or gone | TS2, TS6, TS7 |
+| Kept in another cell | TS7 |
+| The margin measured in x and z only | TS7 |
+| After a culled frame, the full instances not written again | TS7 |
+
+**Measured,** Node 24, best of five interleaved batches. `selectTiles` alone has free callbacks:
+
+| Draw | Tiles | 1.3.3 | Now |
+|---|---|---|---|
+| The endless valley, R 1 | 15 | 0.043 ms | 0.026 ms (1.7×) |
+| C15.2, R 3 | 55 | 0.084 | 0.028 (2.9×) |
+| The far land, K 0 | 625 | 0.565 | 0.115 (4.9×) |
+| The far land, K 1 | 631 | 0.585 | 0.128 (4.6×) |
+| The far land, K 2 | 631 | 0.751 | 0.132 (5.7×) |
+
+**`view()` for the blocks' far land,** on a mock device (L 128 m, N 32, K 2, R 12; 693 tiles resident, 664 drawn):
+- S2: 1.53 to 1.60 ms flying at 1.6 m a call, and 1.44 to 1.64 ms still;
+- S3: 0.43 to 0.45 ms flying, and 0.016 to 0.018 ms still (the selection kept).
+
+**On the device:** the terrain suite, unchanged, is 21 of 21 on the three hosts (Node/Dawn on the AMD iGPU and on the
+GTX 1650, and Chrome on the AMD iGPU). EG1 streams tiles each frame, so most of its 240 frames select anew. EG9's counts
+are S2's.
+
+**Size:** the draw entry is 10,536 B min+gzip (+414 B), within the provisional 11,500 B. `selectTiles` alone is 2,160 B
+min+gzip, 4,333 B min.
+
+**Docs:** `docs/api/terrain.md`: the faster selection and its `SelectReport`, and the kept selection with
+`stats.reused`.

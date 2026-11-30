@@ -83,7 +83,7 @@ function stream(cell, local, ...draws) {
         keys.set(keyName(key), key);
     }
     for (const key of keys.values()) for (const d of draws) d.setTile(tileOf(key));
-    return keys.size;
+    return keys;
 }
 /** The instances as 8-word records, for comparing lists. */
 const records = words => Array.from({ length: words.length / STRIDE }, (_, q) => Array.from(words.subarray(q * STRIDE, q * STRIDE + STRIDE)).join(','));
@@ -248,5 +248,168 @@ test('TS4: without a camera every batch gets every instance, as 1.3.3 wrote them
         assert.deepEqual([colour[q * 8 + 1], colour[q * 8 + 2], colour[q * 8 + 3], colour[q * 8 + 4], colour[q * 8 + 5]], [t.level, t.i, t.j, t.edges, 0]);
         assert.deepEqual([f[q * 8 + 6], f[q * 8 + 7]], [t.dx * L, t.dz * L]);
     });
+    draw.destroy();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// S3, NG-36 (docs/terrain-streaming-requests-design.md §6): a faster selection, and the selection kept while still
+//   TS5  selectTiles equals 1.3.3's (test/fixtures/select-1.3.3.mjs) on 2,000 random cameras, sizes and residencies,
+//        tile for tile and flag for flag; and a camera moved less than the reported margin selects the same
+//   TS6  a draw that keeps its selection draws what a fresh selection would, frame for frame, on a random walk with
+//        tiles coming and going (a twin draw, made to select every frame, is the reference)
+//   TS7  what ends a kept selection: a tile come or gone, a move past the margin, another cell; and a kept selection
+//        without a camera writes no instance
+// ---------------------------------------------------------------------------------------------------------------
+const ref = await import('./fixtures/select-1.3.3.mjs');
+const sameTiles = (a, b) => a.length === b.length && a.every((t, q) => {
+    const u = b[q];
+    return t.column.x === u.column.x && t.column.z === u.column.z && t.dx === u.dx && t.dz === u.dz && t.level === u.level && t.i === u.i && t.j === u.j && t.edges === u.edges;
+});
+
+test('TS5: selectTiles equals 1.3.3\'s on 2,000 random selections, and a move inside the reported margin selects the same (NG-36)', () => {
+    let seed = 0x5eed;
+    const U = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const pick = a => a[Math.floor(U() * a.length)];
+    const hash = (...v) => { let h = 2166136261; for (const x of v) { const s = String(x); for (let q = 0; q < s.length; q++) h = Math.imul(h ^ s.charCodeAt(q), 16777619); } return (h >>> 0) / 4294967296; };
+    let tiles = 0, flagged = 0, deep = 0, moves = 0;
+    for (let run = 0; run < 2000; run++) {
+        const L = pick([64, 128, 256, 1024, 4096]), K = Math.floor(U() * 7), R = U() < 0.1 ? 8 + Math.floor(U() * 5) : Math.floor(U() * 4);
+        const ranges = terrainRanges(K, pick([4, 8, 16, 32, 64, 100]) * (0.5 + U()));
+        const cell = { x: BigInt(Math.floor((U() - 0.5) * 1e6)) * (U() < 0.2 ? 1n << 40n : 1n), y: BigInt(Math.floor((U() - 0.5) * 4)), z: BigInt(Math.floor((U() - 0.5) * 1e6)) };
+        const view = { cell, x: U() * L, y: U() * L, z: U() * L };
+        const pRoot = 0.7 + U() * 0.3, pKid = U() < 0.3 ? 1 : 0.4 + U() * 0.6, salt = U(), nearGround = U() < 0.5;
+        // residency and bounds as functions of the key, so both selections see the same; partial residency deep down
+        // is what makes balancing collapse
+        const resident = (c, k, i, j) => k === 0 ? hash(salt, c.x, c.z) < pRoot : hash(salt, c.x, c.z, k, i, j) < pKid;
+        const bounds = c => { const h = (hash(salt + 1, c.x, c.z) - 0.5) * L * 0.6, s = hash(salt + 2, c.x, c.z) * L * 0.3; return [Number(cell.y) * L + h, Number(cell.y) * L + h + s]; };
+        if (nearGround) { const b0 = bounds({ x: cell.x, z: cell.z }), y = b0[1] - Number(cell.y) * L + U() * 30; if (y >= 0 && y < L) view.y = y; }
+        const opts = { cellSize: L, finestLevel: K, ranges, radius: R }, report = { margin: NaN };
+        const a = ref.selectTiles(opts, view, resident, bounds), b = selectTiles(opts, view, resident, bounds, report);
+        assert.ok(sameTiles(a, b), `run ${run} (L ${L}, K ${K}, R ${R}): ${b.length} tiles against 1.3.3's ${a.length}`);
+        assert.ok(report.margin >= 0, `run ${run}: margin ${report.margin}`);
+        tiles += b.length; flagged += b.filter(t => t.edges).length; deep += b.some(t => t.level >= 3) ? 1 : 0;
+        if (report.margin > 0 && report.margin < Infinity) {
+            const d = report.margin * (0.2 + 0.79 * U()), th = U() * Math.PI * 2, ph = (U() - 0.5) * Math.PI;
+            const m = { cell, x: view.x + d * Math.cos(ph) * Math.cos(th), y: view.y + d * Math.sin(ph), z: view.z + d * Math.cos(ph) * Math.sin(th) };
+            if (m.x >= 0 && m.x < L && m.y >= 0 && m.y < L && m.z >= 0 && m.z < L) {
+                moves++;
+                assert.ok(sameTiles(ref.selectTiles(opts, m, resident, bounds), b), `run ${run}: a move of ${d} m, inside the margin ${report.margin} m, changed the selection`);
+            }
+        }
+    }
+    console.log(`        TS5: 2000 selections equal to 1.3.3's, ${tiles} tiles, ${flagged} flagged, ${deep} reaching level 3; ${moves} moves inside the margin selected the same`);
+    assert.ok(flagged > 10000 && deep > 200 && moves > 1000, 'the fuzz is too shallow to mean much');
+});
+
+/** Two draws given the same tiles; the second re-sets one tile before each view, so it never keeps a selection. */
+async function twins() {
+    const { engine, pass, written } = await setup();
+    const draw = await TerrainDraw.create(engine, pass, { recipe: RECIPE, atlasTiles: 1024 });
+    const fresh = await TerrainDraw.create(engine, pass, { recipe: RECIPE, atlasTiles: 1024 });
+    const writes = new Map(), update = engine.updateBatchData;
+    engine.updateBatchData = (batch, data, count) => { writes.set(batch, (writes.get(batch) ?? 0) + 1); update(batch, data, count); };
+    return { draw, fresh, written, writes };
+}
+
+test('TS6: a draw that keeps its selection draws what a fresh selection would, frame for frame, while the camera wanders and tiles come and go (NG-36)', async () => {
+    const { draw, fresh, written } = await twins();
+    let seed = 0xbead;
+    const U = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const resident = new Map();
+    const put = key => { const t = tileOf(key); draw.setTile(t); fresh.setTile(t); resident.set(keyName(key), key); };
+    const drop = key => { draw.removeTile(key); fresh.removeTile(key); resident.delete(keyName(key)); };
+    let X = 600, Y = 70, Z = 600, frames = 0, keptFrames = 0, events = 0;
+    const steps = [0, 0, 0.002, 0.05, 0.4, 3, 25];
+    for (let f = 0; f < 400; f++, frames++) {
+        const s = steps[Math.floor(U() * steps.length)], th = U() * Math.PI * 2;
+        X += s * Math.cos(th); Z += s * Math.sin(th); Y = Math.max(20, Math.min(400, Y + (U() - 0.5) * s));
+        const cell = { x: BigInt(Math.floor(X / L)), y: 0n, z: BigInt(Math.floor(Z / L)) }, local = [X - Number(cell.x) * L, Y, Z - Number(cell.z) * L];
+        if (f === 0 || U() < 0.06) {
+            // tiles come and go: the cover at this point made resident, then a few non-roots dropped
+            const leaves = selectTiles({ cellSize: L, finestLevel: K, ranges, radius: 1 }, { cell, x: local[0], y: local[1], z: local[2] }, () => true, c => TT.columnBounds(RECIPE, SRC, c));
+            for (const t of leaves) for (let k = t.level; k >= 0; k--) {
+                const key = { column: t.column, level: k, i: t.i >> (t.level - k), j: t.j >> (t.level - k) };
+                if (!resident.has(keyName(key))) put(key);
+            }
+            const deep = [...resident.values()].filter(k => k.level > 0);
+            for (let q = 0; q < 3 && deep.length; q++) drop(deep.splice(Math.floor(U() * deep.length), 1)[0]);
+            events++;
+        }
+        const a = draw.view(cell, local);
+        fresh.setTile(tileOf(resident.values().next().value));             // in place: no slot moves, the selection is made again
+        const b = fresh.view(cell, local);
+        assert.ok(!fresh.stats.reused, 'the reference kept its selection');
+        assert.ok(sameTiles(a, b), `frame ${f}: the kept selection (${a.length} tiles) is not the fresh one (${b.length})`);
+        assert.deepEqual(written.get(draw.batch), written.get(fresh.batch), `frame ${f}: the instances drawn differ`);
+        assert.equal(draw.stats.morphingTiles, fresh.stats.morphingTiles, `frame ${f}: morphingTiles`);
+        if (draw.stats.reused) keptFrames++;
+    }
+    console.log(`        TS6: ${frames} frames, ${keptFrames} drawn from a kept selection; ${events} times tiles came and went`);
+    assert.ok(keptFrames > 100 && keptFrames < frames - 50, `${keptFrames} of ${frames} frames kept: the walk does not test both`);
+    draw.destroy(); fresh.destroy();
+});
+
+test('TS7: a tile come or gone, a move past the margin or another cell ends a kept selection; kept and without a camera, no instance is written (NG-36)', async () => {
+    const { draw, written, writes } = await twins();
+    // off the dyadic grid: at (512, ·, 512) a node's box lies exactly on a range, and the margin is truly 0
+    const cell = { x: 0n, y: 0n, z: 0n }, local = [517.3, 90.7, 509.1];
+    const keys = stream(cell, local, draw);
+    const camera = new Camera(60, 16 / 9, 0.5, 6000);
+    camera.updateView(local, [512, 60, -400]);
+    const first = draw.view(cell, local);
+    assert.equal(draw.stats.reused, false);
+    const n0 = writes.get(draw.batch);
+    // still: kept, the same array, nothing written
+    assert.equal(draw.view(cell, local), first);
+    assert.equal(draw.stats.reused, true);
+    assert.equal(writes.get(draw.batch), n0, 'a kept selection without a camera wrote its instances again');
+    // a millimetre: kept
+    draw.view(cell, [local[0] + 0.001, local[1], local[2]]);
+    assert.equal(draw.stats.reused, true, 'a millimetre ended the selection');
+    // with a camera: kept, but culled each frame, so a turn changes what the colour batch draws
+    draw.view(cell, local, { camera });
+    const ahead = records(written.get(draw.batch));
+    assert.equal(draw.stats.reused, true);
+    camera.updateView(local, [512, 60, 1400]);
+    draw.view(cell, local, { camera });
+    const behind = records(written.get(draw.batch));
+    assert.ok(draw.stats.reused && behind.length === draw.stats.colorTiles && behind.join() !== ahead.join(), 'the culls did not follow the turn');
+    // without the camera again: every instance written once more, then not
+    const n1 = writes.get(draw.batch);
+    draw.view(cell, local);
+    assert.equal(writes.get(draw.batch), n1 + 1, 'after a culled frame, the full instances were not written');
+    assert.equal(written.get(draw.batch).length, first.length * STRIDE);
+    draw.view(cell, local);
+    assert.equal(writes.get(draw.batch), n1 + 1);
+    // a tile come: selected again
+    const resident = draw.stats.residentTiles;
+    draw.setTile(tileOf({ column: { x: 3n, z: 3n }, level: 0, i: 0, j: 0 }));
+    draw.view(cell, local);
+    assert.equal(draw.stats.reused, false, 'a tile come did not end the selection');
+    // and gone, named with numbers for its column, as 1.3.3's string keys allowed: selected again
+    draw.removeTile({ column: { x: 3, z: 3 }, level: 0, i: 0, j: 0 });
+    assert.equal(draw.stats.residentTiles, resident, 'a column given in numbers did not find its tile');
+    draw.view(cell, local);
+    assert.equal(draw.stats.reused, false, 'a tile gone did not end the selection');
+    // the margin as selectTiles reports it for the draw's own tiles and bounds (each column's tiles' heights, as only
+    // tiles were added there); half of it keeps the selection, one and a half does not
+    const bounds = c => {
+        let lo = Infinity, hi = -Infinity;
+        for (const key of keys.values()) if (key.column.x === c.x && key.column.z === c.z) { const t = tileOf(key); lo = Math.min(lo, t.min); hi = Math.max(hi, t.max); }
+        return [lo, hi];
+    };
+    const report = { margin: NaN };
+    selectTiles({ cellSize: L, finestLevel: K, ranges, radius: 1 }, { cell, x: local[0], y: local[1], z: local[2] },
+        (c, k, i, j) => keys.has(keyName({ column: c, level: k, i, j })), bounds, report);
+    assert.ok(report.margin > 0.01 && report.margin < 100, `margin ${report.margin}`);
+    // (the selection kept now is the one made at `local` just above, after the tile went)
+    draw.view(cell, [local[0], local[1] + report.margin * 0.5, local[2]]);
+    assert.equal(draw.stats.reused, true, 'a move of half the margin ended the selection');
+    draw.view(cell, [local[0], local[1] + report.margin * 1.5, local[2]]);
+    assert.equal(draw.stats.reused, false, 'a move past the margin kept the selection');
+    // another cell, the same position in it, right after a view at that position, which a kept selection would answer
+    draw.view(cell, local);
+    draw.view({ x: 1n, y: 0n, z: 0n }, local);
+    assert.equal(draw.stats.reused, false, 'another cell kept the selection');
     draw.destroy();
 });
