@@ -1,7 +1,8 @@
 // EH2 of docs/terrain-design.md §9: null-graph/terrain in every engine the runtime promise covers (§6.1, Q5), with and
-// without its JIT, as spike S10 ran them.
+// without its JIT, as spike S10 ran them. With --suite city, FH2 of docs/city-design.md §9: null-graph/city's FH1 answers
+// (records, stamps, bounds and covers over both fixtures' 24 columns) against test/fixtures/city-goldens.json, the same way.
 //
-//   node test/terrain-engines.mjs [--engines node,node-jitless,chrome,chrome-jitless,edge,sm,sm-interp,bun,bun-nojit,firefox]
+//   node test/terrain-engines.mjs [--suite terrain|city] [--engines node,node-jitless,chrome,chrome-jitless,edge,sm,sm-interp,bun,bun-nojit,firefox]
 //        [--reps 2] [--out <dir>] [--timeout 900] [--sm <js.exe>] [--bun <bun.exe>] [--chrome <path>] [--edge <path>]
 //        [--firefox <path>]
 //
@@ -68,8 +69,12 @@ const wanted = named ? named.split(',').map(s => s.trim()).filter(Boolean) : Obj
 for (const e of wanted) if (!ENGINES[e]) { console.error(`terrain-engines: unknown engine ${e}; known: ${Object.keys(ENGINES).join(', ')}.`); process.exit(2); }
 const REPS = Number(option('reps', 2));
 const TIMEOUT_MS = Number(option('timeout', 900)) * 1000;
-const OUT = resolve(option('out', join(repo, 'test', 'out', 'terrain-engines', new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19))));
-const GOLDENS = JSON.parse(readFileSync(join(here, 'fixtures', 'terrain-goldens.json'), 'utf8'));
+const SUITE = option('suite', 'terrain');
+if (SUITE !== 'terrain' && SUITE !== 'city') { console.error(`terrain-engines: unknown suite ${SUITE}; known: terrain, city.`); process.exit(2); }
+const TEST = SUITE === 'city' ? 'FH2' : 'EH2';
+const GOLDEN_FILE = SUITE === 'city' ? 'test/fixtures/city-goldens.json' : 'test/fixtures/terrain-goldens.json';
+const OUT = resolve(option('out', join(repo, 'test', 'out', `${SUITE}-engines`, new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19))));
+const GOLDENS = JSON.parse(readFileSync(join(repo, GOLDEN_FILE), 'utf8'));
 mkdirSync(OUT, { recursive: true });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -90,7 +95,7 @@ async function selfTests() {
 // ---------------------------------------------------------------------------------------------------------------
 // The bundle and its hosts
 // ---------------------------------------------------------------------------------------------------------------
-const ENTRY = `
+const TERRAIN_ENTRY = `
 import * as T from '../dist/terrain.js';
 import { RECIPE, SEED, SRC, TILES, boundValues, f64Bytes, pointValues, surfaceValues, tileBytes } from './fixtures/terrain-fixtures.mjs';
 import { sha256 } from './fixtures/sha256.mjs';
@@ -116,6 +121,30 @@ export function run(reps) {
     return { format: T.TERRAIN_FORMAT, engine: engineName(), reps: out };
 }
 `;
+
+const CITY_ENTRY = `
+import * as city from '../dist/city.js';
+import * as F from './fixtures/city-fixtures.mjs';
+import { sha256 } from './fixtures/sha256.mjs';
+${TERRAIN_ENTRY.slice(TERRAIN_ENTRY.indexOf('function engineName()'), TERRAIN_ENTRY.indexOf('export function run'))}
+export function run(reps) {
+    const out = [];
+    for (let r = 0; r < reps; r++) {
+        const t0 = Date.now(), columns = {};
+        for (const fx of [F.windingFixture(), F.streetFixture()]) {
+            const layout = F.makeLayout(city, fx);
+            for (const c of F.columnsOf(F.SITES)) {
+                const v = F.columnValues(layout, c, fx.L), b = new Uint8Array(v.records.length + v.extra.length);
+                b.set(v.records); b.set(v.extra, v.records.length);
+                columns[fx.name + '/' + c.x + ',' + c.z] = sha256(b);
+            }
+        }
+        out.push({ columns, ms: { columns: Date.now() - t0 } });
+    }
+    return { format: city.LAYOUT_FORMAT, engine: engineName(), reps: out };
+}
+`;
+const ENTRY = SUITE === 'city' ? CITY_ENTRY : TERRAIN_ENTRY;
 
 async function bundle() {
     const r = await build({
@@ -219,6 +248,16 @@ function runBrowser(name, spec) {
 // ---------------------------------------------------------------------------------------------------------------
 function judge(result) {
     const problems = [];
+    if (SUITE !== 'terrain') {
+        if (result.format !== GOLDENS.format) problems.push(`format ${result.format}, the goldens' ${GOLDENS.format}`);
+        if (!Array.isArray(result.reps) || result.reps.length !== REPS) problems.push(`${result.reps?.length ?? 0} repetitions of ${REPS}`);
+        const names = Object.keys(GOLDENS.columns);
+        (result.reps ?? []).forEach((rep, r) => {
+            const differ = names.filter(n => rep.columns?.[n] !== GOLDENS.columns[n]);
+            if (differ.length) problems.push(`repetition ${r + 1}: ${differ.length} of ${names.length} columns differ (${differ.slice(0, 4).join(', ')}${differ.length > 4 ? ', …' : ''})`);
+        });
+        return problems;
+    }
     if (result.format !== GOLDENS.format) problems.push(`format ${result.format}, the goldens' ${GOLDENS.format}`);
     if (!Array.isArray(result.reps) || result.reps.length !== REPS) problems.push(`${result.reps?.length ?? 0} repetitions of ${REPS}`);
     (result.reps ?? []).forEach((rep, r) => {
@@ -236,7 +275,7 @@ const selfFails = await selfTests();
 if (selfFails.length) { console.error(`terrain-engines: self-tests failed: ${selfFails.join('; ')}`); process.exit(2); }
 const b = await bundle();
 writeHosts(b.text);
-console.log(`EH2: bundle ${b.text.length} B (sha256 ${b.sha.slice(0, 16)}), ${REPS} repetitions an engine, out ${OUT}`);
+console.log(`${TEST}: bundle ${b.text.length} B (sha256 ${b.sha.slice(0, 16)}), ${REPS} repetitions an engine, out ${OUT}`);
 
 const runs = {};
 for (const name of wanted) {
@@ -254,15 +293,15 @@ for (const name of wanted) {
         engine: result?.engine, ms: r.ms, timings: result?.reps?.map(rep => rep.ms), problems };
     if (result) writeFileSync(join(OUT, `${name}.json`), JSON.stringify(result, null, 2));
     const warm = result?.reps?.at(-1)?.ms;
-    console.log(problems.length ? `DIFFERS: ${problems.join('; ')}` : `equal  (${result.engine}; ${(r.ms / 1000).toFixed(1)} s; warm: tiles ${warm.tiles} ms, points ${warm.points} ms, surface ${warm.surface} ms)`);
+    console.log(problems.length ? `DIFFERS: ${problems.join('; ')}` : `equal  (${result.engine}; ${(r.ms / 1000).toFixed(1)} s; warm: ${SUITE !== 'terrain' ? `columns ${warm.columns} ms` : `tiles ${warm.tiles} ms, points ${warm.points} ms, surface ${warm.surface} ms`})`);
 }
 
 const ran = Object.values(runs).filter(r => r.status === 'equal' || r.status === 'differs');
 const bad = Object.entries(runs).filter(([, r]) => r.status === 'differs' || (r.status === 'not found' && r.asked));
-writeFileSync(join(OUT, 'results.json'), JSON.stringify({ bundleSha: b.sha, reps: REPS, goldens: 'test/fixtures/terrain-goldens.json', runs }, null, 2));
+writeFileSync(join(OUT, 'results.json'), JSON.stringify({ suite: SUITE, bundleSha: b.sha, reps: REPS, goldens: GOLDEN_FILE, runs }, null, 2));
 const rows = Object.entries(runs).map(([name, r]) => `| ${name} | ${r.engine ?? ''} | ${r.status}${r.problems?.length ? ': ' + r.problems.join('; ') : ''} | ${r.ms ? (r.ms / 1000).toFixed(1) + ' s' : ''} |`);
-writeFileSync(join(OUT, 'summary.md'), [`# EH2, null-graph/terrain in each engine`, '', `Bundle sha256 \`${b.sha}\`, ${REPS} repetitions an engine, against \`test/fixtures/terrain-goldens.json\` (26 tiles, the f64 point heights, the column bounds, the surface answers).`, '',
+writeFileSync(join(OUT, 'summary.md'), [`# ${TEST}, null-graph/${SUITE} in each engine`, '', `Bundle sha256 \`${b.sha}\`, ${REPS} repetitions an engine, against \`${GOLDEN_FILE}\` (${SUITE === 'city' ? 'records, stamps, bounds and covers over both fixtures\' 24 columns' : '26 tiles, the f64 point heights, the column bounds, the surface answers'}).`, '',
     '| Run | Engine | Against the goldens | Time |', '|---|---|---|---|', ...rows, ''].join('\n'));
-if (!ran.length) { console.log('EH2: no engine ran.'); process.exit(2); }
-console.log(bad.length ? `EH2: FAILED (${bad.map(([n]) => n).join(', ')}).` : `EH2: ${ran.length} of ${wanted.length} runs equal the goldens${ran.length < wanted.length ? '; the rest were not found' : ''}.`);
+if (!ran.length) { console.log(`${TEST}: no engine ran.`); process.exit(2); }
+console.log(bad.length ? `${TEST}: FAILED (${bad.map(([n]) => n).join(', ')}).` : `${TEST}: ${ran.length} of ${wanted.length} runs equal the goldens${ran.length < wanted.length ? '; the rest were not found' : ''}.`);
 process.exit(bad.length ? 1 : 0);

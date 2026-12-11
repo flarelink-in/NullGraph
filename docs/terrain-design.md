@@ -603,10 +603,12 @@ The model and the renderer are `test/spikes/terrain/lib/lod.js` and `s12/gpu.js`
 
 - **Canonical order.** The module sorts each column's stamps by `(priority, id)`, so a reordered source gives the same
   bytes (EH7). Duplicate ids in one column are refused.
-- **Discovery and identity.** IDs are globally unique within an immutable terrain revision, with identical data
-  wherever returned. `StampSource(κ)` includes every influence intersecting the closed column expanded by the
-  largest halo (`s_0`), including falloff and image support. Exact-boundary candidates belong to both sides. The
-  producer guarantees completeness: a callback cannot be checked for stamps it silently omits.
+- **Discovery and identity.** IDs are unique among the stamps every column's source returns, and one stamp's id
+  carries identical data wherever it is returned. (Relaxed 2026-12-05 from "globally unique within an immutable
+  terrain revision", by [`city-design.md`](./city-design.md)'s Q4: a u32 cannot name every stamp of an unbounded
+  world, and the code checks only a column's ids.) `StampSource(κ)` includes every influence intersecting the closed
+  column expanded by the largest halo (`s_0`), including falloff and image support. Exact-boundary candidates belong
+  to both sides. The producer guarantees completeness: a callback cannot be checked for stamps it silently omits.
 - **One evaluation frame.** Canonicalize sample column/local pairs, including negative halos and `local = L`.
   Evaluate stamps in their anchor-local frame from bounded integer column differences, so a shared sample executes
   identical arithmetic on either side. Reject distant candidates by bigint extent checks before Number conversion.

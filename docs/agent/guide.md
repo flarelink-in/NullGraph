@@ -1,6 +1,6 @@
 # NullGraph agent guide
 
-Target manifest version: **1.3.4**. This is an application guide, not an engine design spec.
+Target manifest version: **1.3.5**. This is an application guide, not an engine design spec.
 Start small; fetch only the API pages needed by the task. The 50k-token budget is a ceiling,
 not a reason to fill context. The initial quick path does not require the full documentation tree.
 
@@ -22,7 +22,7 @@ There are three access modes:
    is not installed. You may build an application using public APIs, but must not claim
    that `npm run render` exists in the application's package.
 
-The intended release anchor is **v1.3.4**. A manifest bump is not a published tag or npm release.
+The intended release anchor is **v1.3.5**. A manifest bump is not a published tag or npm release.
 Until the tag is published, use a provided checkout or a known commit. For released packages,
 match the kit's tag to the installed version; do not silently combine old packages with branch-head docs.
 
@@ -202,6 +202,13 @@ Read [Terrain](../api/terrain.md) before adding ground. Generation and the surfa
 worker (`null-graph/terrain`); `TerrainDraw` (`null-graph/terrain/draw`) draws the tiles relative to the camera's
 cell. The application streams: it decides which tiles to make, uploads them, and evicts them. Start from the guide's
 checked example rather than a scene graph or a mesh per tile.
+
+### Settlements on the ground
+
+Read [City](../api/city.md) before placing houses, villages or roadside props on generated ground. `null-graph/city`
+runs on the CPU, in any worker: it gives each column's records (buildings, props, lanes) for the application's own
+meshes, and terrain stamps (pads, lanes' beds) to join after the game's own. Every source must answer for
+`layout.reach` around a column. Start from the guide's checked example.
 
 ### WGSL names
 

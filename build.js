@@ -34,6 +34,8 @@ async function build() {
                 'terrain':'src/extras/terrain/index.ts',
                 // E3: drawing the ground (the GPU half; its selection runs on the CPU)
                 'terrain-draw':'src/extras/terrain/draw/index.ts',
+                // docs/city-design.md F1: settlements along roads, on the terrain's ground (CPU only, as terrain)
+                'city':'src/extras/city/index.ts',
                 'film':'src/extras/film/index.ts',
             },
 

@@ -1,6 +1,6 @@
 {
   "name": "null-graph",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "description": "A direct-to-GPU rendering framework for massive web worlds. Zero scene graph.  Infinite scale.",
   "type": "module",
   "author": "Vikas Kumar Singh",
@@ -95,6 +95,10 @@
     "./terrain/draw": {
       "types": "./dist/extras/terrain/draw/index.d.ts",
       "import": "./dist/terrain-draw.js"
+    },
+    "./city": {
+      "types": "./dist/extras/city/index.d.ts",
+      "import": "./dist/city.js"
     }
   },
   "scripts": {
@@ -147,6 +151,7 @@
     "test:physics": "node --test test/physics.test.mjs test/physics-api-example.test.mjs",
     "test:terrain": "node --test --test-timeout=900000 test/terrain.test.mjs test/terrain-surface.test.mjs test/terrain-draw.test.mjs test/terrain-eh22.test.mjs test/terrain-guide.test.mjs test/terrain-material.test.mjs test/terrain-streaming.test.mjs",
     "test:terrain:engines": "node test/terrain-engines.mjs",
+    "test:city": "node --test --test-timeout=900000 test/city.test.mjs test/city-frontage.test.mjs test/city-lanes.test.mjs test/city-guide.test.mjs",
     "test:terrain:ride": "node test/terrain-ride/run.mjs",
     "test:sky": "node test/environment-sky.test.mjs",
     "test:tod": "node test/environment-timeofday.test.mjs",
@@ -165,6 +170,7 @@
     "spike:film-browser": "node test/spikes/film-browser/run.mjs",
     "spike:s10": "node test/spikes/terrain/s10/run.mjs",
     "film": "node tools/film/film.mjs",
+    "map": "node tools/map/map.mjs",
     "film:check": "node tools/film/check.mjs",
     "test:film": "node --test --test-timeout=120000 test/film.test.mjs test/film-guard.test.mjs test/coevo-film.test.mjs test/film-overlay.test.mjs test/film-burn.test.mjs test/film-browser.test.mjs test/film-storage.test.mjs",
     "test:film:browser": "node test/film-browser-gpu/run.mjs"
