@@ -188,6 +188,8 @@ antialiasing. That is what `minPixels` is for.
   below a ground-level anchor (negative `offsetPx` y) sits over nearer ground and is hidden. Raise
   the anchor, offset upward, or use a `depthTest: false` system. (World text is tested at every
   pixel.)
+- **On a reversed engine** (1.3.6, [core](./core.md#a-reversed-depth-136)) both systems compare in their pass's convention,
+  nearer-or-equal either way, and take the pass's depth format: a `depth32float` pass needs no option.
 - **`destroy()`** releases the buffers and takes the batch out of its pass. Drop
   `getComputeStages()` from your sequence too.
 - **Not yet:** decluttering (overlap removal), per-glyph colour, picking labels; for world text,

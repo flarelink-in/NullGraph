@@ -12,7 +12,7 @@
 - [Culling](../../test/gpu/scenes/culling.mjs): instance-tier GPU frustum culling.
 
 ## Pull only what the task needs
-- [Core](../api/core.md): initialization, render sequence, resources.
+- [Core](../api/core.md): initialization, render sequence, resources, a reversed depth for large worlds.
 - [Geometry](../api/geometry.md): primitives, packed geometry, meshlets.
 - [Materials](../api/materials.md): stock shaders and material layouts.
 - [Visibility](../api/visibility.md): instance tier, meshlet tier, Hi-Z.

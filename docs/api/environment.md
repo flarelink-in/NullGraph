@@ -316,7 +316,8 @@ function frame() {
 ### 3.1 Order the sky pass **after** the opaque pass
 
 The skybox draws with `depthCompare: 'less-equal'` and `depthWriteEnabled: false`, at depth
-`0.999999`. It fills only where nothing was drawn. Put it **before** the scene and it is
+`0.999999`. It fills only where nothing was drawn. On a reversed engine (1.3.6, [core](./core.md#a-reversed-depth-136))
+it draws at 0 with `'greater-equal'`, and its view rays start from the far plane, which is 0 there. Put it **before** the scene and it is
 overdrawn — put it after and it is a background, which is what you want and also fewer shaded
 pixels.
 
@@ -400,7 +401,7 @@ each clean frame. It is a no-op before the first bake.
 | `getBakeStages()` | The compute stages to splice in. Returns a shared empty array while clean. After an amortized invalidation, emits source + one prefilter mip + SH per call until every mip is refreshed. Throws if no source is set. |
 | `invalidateBake()` | Declare that source parameters outside `TimeOfDay` changed. In `'once'` mode, re-arms the full bake; in `'amortized'`, starts one bounded all-mip refresh cycle. Repeated calls during a cycle coalesce. |
 | `copySHToParams()` | GPU copy: projected SH → `EnvParams`. Call after the bake (§3.3). |
-| `getSkyPass({ colorAttachments, depthStencilAttachment?, size?, targetFormat? })` | The skybox pass. Created once, cached. Splice **after** the opaque pass. |
+| `getSkyPass({ colorAttachments, depthStencilAttachment?, size?, targetFormat?, reversedDepth?, depthFormat? })` | The skybox pass. Created once, cached. Splice **after** the opaque pass. `reversedDepth` (1.3.6) is the depth's convention, the engine's by default; `depthFormat` is its format, which a depth of your own in `depth32float` must give. A chain's `sceneAttachments()` carries both. |
 | `getCreatedSkyPass()` | Return the cached pass for an additive decorator such as `StarField`; throws if it has not been created. |
 | `skyTargetFormat` | Colour format frozen into the cached sky-pass pipelines. |
 

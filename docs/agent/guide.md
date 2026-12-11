@@ -210,6 +210,16 @@ runs on the CPU, in any worker: it gives each column's records (buildings, props
 meshes, and terrain stamps (pads, lanes' beds) to join after the game's own. Every source must answer for
 `layout.reach` around a column. Start from the guide's checked example.
 
+### A reversed depth
+
+For a world wider than a few kilometres, start the engine with `init(canvas, { reversedDepth: true })` and make
+every camera with `{ reversedDepth: true }` and a finite far plane. Far from the origin a standard depth loses the
+order of surfaces close together; a reversed one in `depth32float` keeps it
+([Core](../api/core.md#a-reversed-depth-136)). Stock modules follow their pass. In code of your own, give a scene
+pass `reversedDepth: true`, its `depthFormat` and a depth clear of 0, leave batch compares out (or write `'greater'`
+where a standard engine takes `'less'`), and read depth in post effects through `NG_DEPTH_FAR` and
+`ngViewDistance(d)`. Hi-Z occlusion is refused on a reversed engine for now.
+
 ### WGSL names
 
 Beyond its keywords, WGSL reserves more than a hundred words for future use, and several read like

@@ -238,9 +238,12 @@ or held for the balance), and `whole(column, level, i, j)` returning true holds 
 | `radius` | Columns drawn around the camera's: `(2R + 1)²` | 1 |
 | `arrivalMorph` | Seconds, 0 to 2, over which a split made by a tile's arrival morphs in from its parent's surface (1.3.4; below) | 0: it snaps, as in 1.3.3 |
 | `material` | `{ wgsl, bindings?, entries?, group? }`: `wgsl` defines `fn terrainColor(p: vec3f, n: vec3f, w: vec4f) -> vec3f`; the rest are its own bindings (below) | Four colours by the weights |
-| `targetFormat`, `depthFormat` | The pass's formats | the pass's; `depth24plus` |
+| `targetFormat`, `depthFormat` | The pass's formats | the pass's: its declared depth format, the engine's on a main-screen pass, else `depth24plus` |
 | `shadows` | A `ShadowSystem` to receive | none |
 | `debug` | `'position'`: write each pixel's cell-relative position to an `rgba32float` target | none |
+
+The colour pipeline takes its pass's depth compare: `'greater'` in a reversed pass (1.3.6, [core](./core.md#a-reversed-depth-136)).
+The casters draw into the cascades, which stay standard.
 
 **Each frame and each tile:**
 - **`setTile(tile)` and `removeTile(key)`:** the caller streams. The atlas never evicts on its own; a full atlas

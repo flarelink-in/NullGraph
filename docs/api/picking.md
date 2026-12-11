@@ -76,6 +76,9 @@ picker.addBatch(myBatch, {
   pose), text labels.
 - `engine.render()` with **no** sequence renders every pass the engine tracks, the pick pass
   included; its batches sit at zero instances between picks, so it costs a clear of a 9×9 target.
+- **On a reversed engine** (1.3.6, [core](./core.md#a-reversed-depth-136)) the pick pass takes the engine's convention, so the
+  nearest fragment still wins. A hit's `depth` is the depth written: 0 is the near plane, or the far on a reversed
+  engine. Between two hits at the same distance from the pixel, the nearer depth wins.
 - `picker.destroy()` unregisters every source from its VisibilitySystem. Picks still queued when it runs
   resolve `null`, and so does a pick whose readback was in flight; neither touches the released
   resources.
@@ -89,5 +92,6 @@ picker.addBatch(myBatch, {
 | `radius > maxRadius` | `Picker: radius r exceeds maxRadius R set at construction …` |
 | indirect plain batch | `Picker: batch "…" is indirect — … pick it through its VisibilitySystem (addInstances).` |
 | system from another engine | `Picker: that VisibilitySystem belongs to a different engine.` |
+| a standard camera on a reversed engine (1.3.6) | `Picker: this engine's depth is reversed; make the camera with { reversedDepth: true }.` |
 
 Executable reference: `test/picking-gpu` (P1–P8, every expectation checked against a CPU ray cast).

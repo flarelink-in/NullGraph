@@ -246,6 +246,9 @@ the chain, its params buffer is released, and the batch leaves its pass. (A cull
 its owner keeps binding the owner's destroyed buffers, and every later frame is refused at submit;
 `ShadowSystem.destroy()` does this for its casters.)
 
+**A batch takes its pass's depth compare** (1.3.6): `'less'` in a standard pass, `'greater'` in a reversed one
+([core](./core.md#a-reversed-depth-136)). A shadow cascade's pass stays standard.
+
 ### Level of detail by size on screen (instance tier)
 
 A batch can draw its mesh index's rows only while they look large enough, or small enough. Two
@@ -285,7 +288,8 @@ function frame() {
 
 `getComputeStages()` returns a cached array and reads the shared camera uniform, so no per-call
 camera is needed. Call `vis.resize(w, h)` alongside `engine.resize`, and `vis.destroy()` on
-teardown. When the resize remade the Hi-Z depth texture, as a resize usually does, pass its new view:
+teardown. Since 1.3.6 `destroy()` also takes its draw batches out of their passes and its stages out of the
+engine, so a pass that outlives the system draws nothing freed (before, it freed the buffers only). When the resize remade the Hi-Z depth texture, as a resize usually does, pass its new view:
 `vis.resize(w, h, depthView)` (1.3.1; see [§7](#7-hi-z-occlusion)).
 
 ## 6. Materials — the one-liner
@@ -350,6 +354,8 @@ same `materials/materialFragments.ts` — so a material can never disagree with 
 
 Omit `hiZ` to run frustum + cone culling only. To add occlusion, supply a **samplable** depth
 texture (`TEXTURE_BINDING`) that the pyramid is rebuilt from each frame.
+
+**Not on a reversed engine yet** (1.3.6): the pyramid reads a standard depth, so `hiZ` there is refused.
 
 - `ctx.depthTexture` is `RENDER_ATTACHMENT`-only and **cannot** be used. Supply a depth pre-pass
   target or the `PostChain` g-buffer depth.
@@ -416,6 +422,7 @@ return [
 | meshlet tier without `maxMeshletsPerInstance` / `maxVisibleMeshletInstances` | throws |
 | `getComputeStages()` before any draw batch | throws |
 | `lod` with neither bound, a bound that is not a finite number ≥ 0, or `minPixels` ≥ `maxPixels` | throws, before the batch is made |
+| `hiZ` on a reversed engine (1.3.6) | throws `VisibilitySystem: Hi-Z reads a standard depth; this engine's is reversed.` |
 
 ## 10. Notes & limits
 

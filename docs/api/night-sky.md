@@ -283,6 +283,9 @@ stars.upload();
 | `attachToPass(pass, targetFormat?)` | Lower-level attachment to a `RenderPassNode`. Defaults to `rgba16float`. |
 | `upload(width?, height?)` | Upload a dirty catalogue, current GMST/twinkle parameters, and optional resized dimensions. |
 
+On a reversed engine (1.3.6, [core](./core.md#a-reversed-depth-136)) the stars sit at depth 0, the far plane, and compare
+nearer-or-equal in their pass's convention.
+
 The draw is one `draw(3, starCount)` call with no vertex or index buffer. Magnitude maps to flux as
 `10^(-0.4m)`, B−V maps to a blackbody approximation, and the radial profile is smooth. The sprite
 radius is in pixels rather than degrees, so its covered pixel count and total image energy do not

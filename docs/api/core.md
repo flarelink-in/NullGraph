@@ -199,6 +199,55 @@ null-graph (1.3.1 or later) therefore runs. An entry that is not an object (`nul
 `cond && pass`) is skipped, as before; an object of neither kind is skipped with one warning per object, naming its
 index: a node of a copy older than 1.3.1 has no tag.
 
+## A reversed depth (1.3.6)
+
+**Far from the origin, a standard depth loses the order of near surfaces.** With the near plane at 0.1 m and the eye
+3 km from the origin, a layer 1 mm over a surface 12 m away loses up to 69 % of its pixels to it, on both GPUs measured:
+the projection's depth row cancels in f32. A reversed depth stores 1 at the near plane and 0 at the far, in
+`depth32float`, whose precision follows the distance. There the same layer loses none, and a 0.5 mm one holds to 30 m
+([the design](../reversed-depth-design.md), RZ0 and RZ1).
+
+Turn it on at init, and make the camera with it:
+
+```ts
+await engine.init(canvas, { reversedDepth: true });
+const camera = new Camera(60, aspect, 0.1, 20000, { reversedDepth: true });   // its far plane must be finite
+engine.updateCamera(camera);
+```
+
+- **The engine:** its depth texture is `depth32float` (`engine.depthFormat`), and `engine.reversedDepth` is true. A
+  main-screen pass clears its depth to 0, the far plane; any other value is refused, at `createPass` and again when it
+  is drawn.
+- **Batches:** with no `depthCompare`, a batch takes `'greater'` in a reversed pass (`'less'` in a standard one) and
+  the pass's depth format. A compare you give is WebGPU's, literally: on a reversed pass write `'greater'` where you
+  meant `'less'`.
+- **A pass of your own** says what its depth holds:
+  ```ts
+  const scene = engine.createPass({
+      name: 'scene', isMainScreenPass: false,
+      colorAttachments: [{ view: color.createView(), loadOp: 'clear', storeOp: 'store' }],
+      depthStencilAttachment: { view: depth.createView(), depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+      reversedDepth: true, depthFormat: 'depth32float',
+  });
+  ```
+  A post chain's `sceneAttachments()` carries both ([post](./post.md#scene-attachments)). A light's pass (a shadow
+  cascade, a probe) stays standard: it projects with its own camera.
+- **Refused, each naming the fix:**
+  - a standard camera on a reversed engine (`updateCamera`, `Picker.pick`);
+  - a reversed pass that clears to anything but 0;
+  - a batch drawn through the engine's camera into a depth pass of the other convention, the commonest mistake (a scene
+    pass of your own left standard);
+  - a pipeline of another depth format than its pass declared.
+- **Every stock module follows its pass:** text, the sky and the stars, the debug drawings, visibility's draws, the
+  terrain, picking, the post chain and its depth readers (SSAO, Outline, Bokeh), and the aerial perspective. Hi-Z
+  occlusion is refused on a reversed engine for now, as it reads a standard depth.
+- **In a module of your own,** `isReversedDepth(pass, engine)` gives a pass's convention, and
+  `nearerCompare(reversed, orEqual?)` the compare that keeps the nearer fragment. A post effect that reads depth uses
+  the composer's `NG_DEPTH_FAR` and `ngViewDistance(d)` ([post](./post.md#custom-effects)). Code that writes
+  `ctx.cameraUniformBuffer` itself is not checked.
+- **A standard engine is unchanged:** every pipeline, pass and clear is 1.3.5's, key for key. The reverse-Z by hand
+  above, a reversed camera on a standard engine, still works.
+
 ## Indirect Drawing (GPU Compute Culling)
 Stop relying on the CPU to figure out what to render. A **compute stage** evaluates thousands of
 instances, writes an `IndirectDrawArgs` buffer, and commands the vertex shader without the CPU ever
@@ -398,6 +447,7 @@ Full signatures — the `Camera` methods, the WGSL camera struct, and every `Buf
 |---|---|
 | `init(canvas, options)` | Boot WebGPU; returns `{ success, enabledFeatures, error?, code? }` (1.3.1: `code` on every failure). With `throwOnFailure: true` (1.3.1) a failure rejects with a `NullGraphInitError` instead. |
 | `init(null, { width, height })` | Boot headless — the main pass renders into `engine.screenTexture`. |
+| `init(canvas, { reversedDepth: true })` | (1.3.6) A reversed depth in `depth32float`: precision far from the origin. Make the camera with `{ reversedDepth: true }` too. |
 | `init(canvas \| null, { device })` | Adopt an existing device (e.g. ONNX Runtime's) instead of requesting one. |
 | `resize(w, h)` | Reallocate the depth texture (and the headless screen texture) for a new size. |
 | `createPass(config)` | Create a render pass (screen or offscreen). |
@@ -415,12 +465,12 @@ Full signatures — the `Camera` methods, the WGSL camera struct, and every `Buf
 | `createTextureBindGroup(batch, views, sampler, extra?, group?)` | Build/cache a texture bind group. |
 | `setRenderPassBindGroup(batch, entries, group?)` | Bind custom resources to a batch. |
 | `setComputePassBindGroup(stage, entries, group?)` | Bind custom resources to a compute stage. |
-| `updateCamera(camera)` | Upload the camera uniform block. |
+| `updateCamera(camera)` | Upload the camera uniform block. On a reversed engine (1.3.6) it refuses a standard camera. |
 | `render(sequence?)` | Execute the pipeline. |
 | `destroy()` | Release what the engine created (batch buffers it allocated, textures, targets, camera uniform, canvas configuration; its device only if it requested it). `render()` does nothing afterwards. |
 
 **Engine properties:** `device`, `ctx` (readonly `WebGPUContext`), `capabilities` (readonly
 `GPUCapabilities`), `bufferManager`, `textureManager`, `width`, `height`, `isDestroyed`,
-`screenTexture` (headless only), `canvas` (`null` when headless). On `ctx`: `isHeadless`,
+`screenTexture` (headless only), `canvas` (`null` when headless), `reversedDepth` and `depthFormat` (1.3.6). On `ctx`: `isHeadless`,
 `ownsDevice`, `getScreenView()`, and `context` (`undefined` when headless). See the
 [Core Reference](./core-reference.md#7-the-shared-context-enginectx).

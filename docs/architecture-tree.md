@@ -240,7 +240,7 @@ Rendering
 ├── Depth ─────────────────────────────────────────────────────── ◐
 │   ├── Depth pre-pass                                            ◐   caller-assembled; Hi-Z needs it
 │   ├── Depth-only pipelines                                      ✅ v1.1
-│   └── Reverse-Z                                                 ◻ v1.3  precision; touches every projection
+│   └── Reverse-Z                                                 ✅ v1.3.6  opt-in: init + camera; Hi-Z not yet
 │
 ├── Deferred ──────────────────────────────────────────────────── ◻ v1.1
 │   ├── Visibility-buffer (ID) pass                               ◻ v1.1

@@ -191,6 +191,16 @@ const { colorAttachments, depthStencilAttachment } = post.sceneAttachments({
 });
 ```
 
+**On a reversed engine** (1.3.6, [core](./core.md#a-reversed-depth-136)) the chain's depth holds the engine camera's
+reversed depth. It clears to 0, and `sceneAttachments()` refuses any other `depthClearValue`. The attachments also
+carry `reversedDepth` and `depthFormat` (the `gbuffer.depth` format), so a pass made from them takes `'greater'` and
+that format by default:
+
+```ts
+const post = new PostChain(engine, { gbuffer: { depth: 'depth32float' } });   // depth24plus works too, less precise far off
+const scene = engine.createPass({ name: 'scene', isMainScreenPass: false, ...post.sceneAttachments() });
+```
+
 ---
 
 ## Effects
@@ -569,6 +579,8 @@ inside `fn effect(uv)`:
 | `camera.*` | struct | Full camera: `viewProj`, `view`, `proj`, `invViewProj`, `invView`, `invProj`, `eye`, `time`, `near`, `far`, `fovRads`, `aspect`. |
 | `sampleInput0(uv)` … | `vec4f` (color) / `f32` (depth) | Filtered sample of the Nth declared input, in `inputs` order. |
 | `loadInput0(px)` … | `vec4f` / `f32` | Integer-coordinate `textureLoad`, unfiltered. |
+| `NG_DEPTH_FAR` | `f32` | (1.3.6) The depth of the far plane: 1, or 0 on a reversed engine. Only in a pass with a depth input. |
+| `ngViewDistance(d)` | `f32` | (1.3.6) The distance along the view axis of a depth `d`, for either convention. Only in a pass with a depth input. |
 
 Notes that bite if ignored:
 
@@ -576,6 +588,9 @@ Notes that bite if ignored:
   depth you must undo it with `(1.0 - uv.y)` — see `SSAO.ts`'s `viewPosFromDepth`.
 - **Depth inputs** bind as `texture_depth_2d`; `sampleInputN` returns a scalar `f32` and uses a
   non-filtering sampler (`depth24plus` is not filterable).
+- **Depth runs both ways** (1.3.6). On a reversed engine 1 is the near plane and 0 the far. Test the sky with
+  `d == NG_DEPTH_FAR` and take distances with `ngViewDistance(d)`, and one effect works on both engines; a
+  formula written for the standard depth does not. `declare(ctx)` can branch on `ctx.reversedDepth`.
 - **Never encode sRGB yourself.** The chain appends the linear→sRGB conversion on the final on-screen
   pass when the swapchain isn't `-srgb`. Effects always operate in linear space.
 - The composer force-touches every declared binding, so unused inputs won't be pruned by

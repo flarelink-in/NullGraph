@@ -63,6 +63,9 @@ attachment (design §9.1).
 
 ---
 
+**On a reversed engine** (1.3.6, [core](./core.md#a-reversed-depth-136)) the apply pass and the froxel volume read the depth in
+the engine's convention: the sky is depth 0, and the froxel rays start from the far plane there. Nothing to set.
+
 ## 2. Complete setup
 
 ```ts

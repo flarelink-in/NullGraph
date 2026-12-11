@@ -82,7 +82,7 @@ const shadows = new ShadowSystem(engine, {
     pcfRadius: 1,               // 1 → 3×3 taps of hardware PCF
     blendTexels: 4.0,           // cascade cross-fade band
     lodBias: 1,                 // casters render one LOD coarser
-    visibility: vis,            // required — Phase 1 has no CPU caster path
+    visibility: vis,            // the casters' system, for registerCaster (§3); optional
     shadowGroupIndex: 3,        // bind group for the shadow resources
 });
 ```
@@ -100,7 +100,7 @@ const shadows = new ShadowSystem(engine, {
 | `pcfRadius` | `1` | 0 → hardware 2×2 only, 1 → 3×3, 2 → 5×5. |
 | `blendTexels` | `4.0` | Cascade cross-fade band, in split-distance units. |
 | `lodBias` | `1` | Coarsens caster LOD selection (§5.5). |
-| `visibility` | — | **Required.** The `VisibilitySystem` whose instances are the casters. |
+| `visibility` | — | The `VisibilitySystem` whose instances are the casters, for `registerCaster` (§3). Optional: without one, draw your own casters into each cascade's pass through `getCascade(k)` (1.3.1), and `registerCaster` is refused. Optional in the types since 1.3.6 (NG-25); the runtime never needed it. |
 | `shadowGroupIndex` | `3` | Must be ≥ 3 (group 2 is `LightSystem`'s). |
 | `allowColorFallback` | `false` | §6.3 escape hatch if `depthOnly` is unavailable. ~1.5–2× pass cost. |
 

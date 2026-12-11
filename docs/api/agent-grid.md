@@ -100,7 +100,8 @@ from the site preview shader, without changing the existing site demos.
 
 `gridOccupancy(engine, pass, grid, height = 0.01)` draws the grid extent using `cellCounts`
 directly in the fragment shader: empty cells dark, occupancy blue, over-budget cells red.
-Draw after the grid stages. Both return `{ batch, destroy() }`; they use ordinary batches,
+Draw after the grid stages. Both compare nearer-or-equal in their pass's convention (1.3.6,
+[a reversed depth](./core.md#a-reversed-depth-136)), as do the agent arrows. Both return `{ batch, destroy() }`; they use ordinary batches,
 not visibility/culling systems. Update the engine camera before rendering. `destroy()` is
 idempotent and unregisters/releases the draw's own resources. Destroying a grid disables its
 cached stages; remove those stages from the host sequence during teardown. The engine/device
