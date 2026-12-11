@@ -45,10 +45,17 @@ export interface RenderPipelineOptions {
 
     // Depth State
     depthWriteEnabled?: boolean;
+    /**
+     * WebGPU's compare, taken literally. Default `'less'`, or `'greater'` on a reversed target (a pass with
+     * `reversedDepth`, the main-screen pass of a reversed engine, or `PipelineTargets.reversedDepth`), so the
+     * nearer fragment wins either way (docs/reversed-depth-design.md §6.4).
+     */
     depthCompare?: GPUCompareFunction;
     /**
-     * The depth attachment's format (1.3.1). Default `'depth24plus'`. Refused for a target without depth,
-     * and on a main-screen pass for anything but `'depth24plus'`, the format of the engine's depth texture.
+     * The depth attachment's format (1.3.1). Default the target's: the engine's on a main-screen pass
+     * (`engine.depthFormat`), the pass's own `depthFormat` if it gave one, else `'depth24plus'`. Refused for a
+     * target without depth, on a main-screen pass for anything but the engine's, and on a pass that gave a
+     * `depthFormat` for anything but that one.
      */
     depthFormat?: GPUTextureFormat;
     /**
@@ -80,6 +87,11 @@ export interface RenderPipelineOptions {
  */
 export interface PipelineTargets {
     depth: boolean;
+    /**
+     * The depth is reversed (docs/reversed-depth-design.md §6.4), so the default compare is `'greater'`.
+     * Refused without `depth`.
+     */
+    reversedDepth?: boolean;
 }
 
 export interface PipelineConfig extends Omit<RenderPipelineOptions, 'shaderCode'> {
@@ -217,6 +229,16 @@ export interface EngineInitOptions {
      * depth-compression fast paths every frame whether or not anything samples it.
      */
     samplableDepth?: boolean;
+    /**
+     * Reverse the camera's depth: 1 at the near plane, 0 at the far, in a `'depth32float'` texture
+     * (docs/reversed-depth-design.md). It holds layers millimetres apart at any distance from the origin.
+     * Default `false`: the depth, the texture and every default are as before. When `true`:
+     * - make the camera with `new Camera(fov, aspect, near, far, { reversedDepth: true })`; `updateCamera`
+     *   refuses a standard one;
+     * - the main-screen pass clears to 0, and its batches compare `'greater'` unless they say otherwise;
+     * - a pass of your own that holds this camera's depth says so: `{ reversedDepth: true, depthFormat }`.
+     */
+    reversedDepth?: boolean;
     /**
      * Adopt this device instead of requesting one. Capabilities are read from what the device
      * already has; nothing is negotiated, and NullGraph never calls `device.destroy()` on it.

@@ -3,15 +3,21 @@ import { Material, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStage
 import { WebGPUContext } from "./WebGPUContext";
 import { NullGraphCompileError, messageOf } from "./errors";
 
-/** What a render pipeline is compiled for: whether its pass has depth, and whether it is the main screen. */
-interface TargetInfo { depth: boolean; main: boolean; }
+/**
+ * What a render pipeline is compiled for: whether its pass has depth, whether it is the main screen, and its
+ * depth's convention and format (docs/reversed-depth-design.md §6.4). A main-screen pass's are the engine's,
+ * read here and not from the node, which need not come from createPass.
+ */
+interface TargetInfo { depth: boolean; main: boolean; reversed: boolean; format?: GPUTextureFormat; }
 
-function targetInfo(target: RenderPassNode | PipelineTargets): TargetInfo {
+function targetInfo(target: RenderPassNode | PipelineTargets, ctx: WebGPUContext): TargetInfo {
     if ((target as RenderPassNode).kind === 'render') {
         const pass = target as RenderPassNode;
-        return { depth: pass.depthStencilAttachment !== undefined || pass.isMainScreenPass, main: pass.isMainScreenPass };
+        if (pass.isMainScreenPass) return { depth: true, main: true, reversed: ctx.reversedDepth, format: ctx.depthFormat };
+        return { depth: pass.depthStencilAttachment !== undefined, main: false, reversed: pass.reversedDepth ?? false, format: pass.depthFormat };
     }
-    return { depth: !!(target as PipelineTargets).depth, main: false };
+    const targets = target as PipelineTargets;
+    return { depth: !!targets.depth, main: false, reversed: !!targets.reversedDepth };
 }
 
 /**
@@ -49,9 +55,15 @@ function checkPipelineState(what: string, options: Omit<RenderPipelineOptions, '
                 throw new Error(`${what}: ${field} needs a depth attachment; this pass has none.`);
             }
         }
+        if (target.reversed) throw new Error(`${what}: reversedDepth describes a depth target; this one has none.`);
     }
-    if (target.main && options.depthFormat !== undefined && options.depthFormat !== 'depth24plus') {
-        throw new Error(`${what}: a main-screen pass draws into the engine's depth24plus texture, not ${options.depthFormat}.`);
+    if (target.main && options.depthFormat !== undefined && options.depthFormat !== target.format) {
+        throw new Error(`${what}: a main-screen pass draws into the engine's ${target.format} texture, not ${options.depthFormat}.`);
+    }
+    // A pass that declared its depth's format (docs/reversed-depth-design.md §6.4): another is a validation
+    // error at the first draw, so say so here.
+    if (!target.main && target.format !== undefined && options.depthFormat !== undefined && options.depthFormat !== target.format) {
+        throw new Error(`${what}: this pass's depth is ${target.format}, not ${options.depthFormat}.`);
     }
     if (target.main && (options.multisample?.count ?? 1) > 1) {
         throw new Error(`${what}: a main-screen pass is single-sampled; multisample needs a pass of its own.`);
@@ -191,7 +203,7 @@ export class BatchManager {
         this.checkBatch(pass, config, label);
         if (config.pipeline) return this.finishBatch(pass, config, config.pipeline);
         const shaderModule = this.ctx.device.createShaderModule({ label, code: config.shaderCode! });
-        const pipeline = this.ctx.device.createRenderPipeline(this.pipelineDescriptor(targetInfo(pass), config, label, shaderModule));
+        const pipeline = this.ctx.device.createRenderPipeline(this.pipelineDescriptor(targetInfo(pass, this.ctx), config, label, shaderModule));
         return this.finishBatch(pass, config, pipeline);
     }
 
@@ -199,7 +211,17 @@ export class BatchManager {
     private checkBatch(pass: RenderPassNode, config: PipelineConfig, label: string): void {
         const what = `batch "${label}"`;
         checkSource(what, config, PIPELINE_SHAPE);
-        if (!config.pipeline) checkPipelineState(what, config, targetInfo(pass), colorFormats(config, this.ctx.format).length);
+        const target = targetInfo(pass, this.ctx);
+        if (!config.pipeline) checkPipelineState(what, config, target, colorFormats(config, this.ctx.format).length);
+        // Projected by the engine's camera into a depth of the other convention (docs/reversed-depth-design.md
+        // §6.4): the commonest mistake, a scene pass of the caller's own left standard on a reversed engine. A
+        // compiled pipeline too, whose compare came from the pass it was compiled for. A batch through another
+        // camera (a cascade's, a probe's, the picker's) is its caller's to match.
+        const engineCamera = !config.cameraBuffer || config.cameraBuffer === this.ctx.cameraUniformBuffer;
+        if (target.depth && engineCamera && target.reversed !== this.ctx.reversedDepth) {
+            const [camera, passDepth] = this.ctx.reversedDepth ? ['reversed', 'standard'] : ['standard', 'reversed'];
+            throw new Error(`${what}: it projects with the engine's ${camera} camera into a ${passDepth} pass; give the pass reversedDepth: ${this.ctx.reversedDepth}.`);
+        }
         if (config.vertexCount !== undefined && !(Number.isInteger(config.vertexCount) && config.vertexCount > 0)) {
             throw new Error(`${what}: vertexCount ${config.vertexCount} must be a positive integer.`);
         }
@@ -232,7 +254,7 @@ export class BatchManager {
      * createRenderPipelineAsync.
      */
     public async compileRenderPipelineAsync(target: RenderPassNode | PipelineTargets, options: RenderPipelineOptions): Promise<GPURenderPipeline> {
-        const info = targetInfo(target);
+        const info = targetInfo(target, this.ctx);
         const label = options.label ?? `${(target as RenderPassNode).name ?? 'render'} pipeline`;
         checkPipelineState(`render pipeline "${label}"`, options, info, colorFormats(options, this.ctx.format).length);
         return this.compiled('render pipeline', label, options.shaderCode,
@@ -265,7 +287,7 @@ export class BatchManager {
         // Given a compiled pipeline (1.3.1), there is nothing to wait for.
         if (config.pipeline) return this.finishBatch(pass, config, config.pipeline);
         const pipeline = await this.compiled('batch', label, config.shaderCode!,
-            module => device.createRenderPipelineAsync(this.pipelineDescriptor(targetInfo(pass), config, label, module)));
+            module => device.createRenderPipelineAsync(this.pipelineDescriptor(targetInfo(pass, this.ctx), config, label, module)));
         if (!alive()) {
             throw new Error(`NullGraph: batch "${label}" compiled after the engine was destroyed; nothing was allocated.`);
         }
@@ -298,10 +320,12 @@ export class BatchManager {
         if (options.cullMode !== undefined) primitive.cullMode = options.cullMode;
         if (options.frontFace !== undefined) primitive.frontFace = options.frontFace;
 
+        // The nearer fragment wins by default on either convention, and the format is the target's unless given
+        // (docs/reversed-depth-design.md §6.4). A standard target without a declared format builds what 1.3.5 did.
         const depthStencil: GPUDepthStencilState = {
             depthWriteEnabled: options.depthWriteEnabled !== undefined ? options.depthWriteEnabled : true,
-            depthCompare: options.depthCompare || 'less',
-            format: options.depthFormat ?? 'depth24plus',
+            depthCompare: options.depthCompare || (target.reversed ? 'greater' : 'less'),
+            format: options.depthFormat ?? target.format ?? 'depth24plus',
         };
         if (options.depthBias !== undefined) depthStencil.depthBias = options.depthBias;
         if (options.depthBiasSlopeScale !== undefined) depthStencil.depthBiasSlopeScale = options.depthBiasSlopeScale;

@@ -103,6 +103,11 @@ export class RenderPipeline {
                 // current texture, or the offscreen screen texture when there is no canvas. Its clears
                 // are the pass's own (1.3.1), (0.05, 0.05, 0.05, 1) and 1 unless it was given others.
                 if (node.isMainScreenPass) {
+                    // depthClearValue is mutable, and a node need not come from createPass: a reversed depth
+                    // cleared to anything but 0 would hide everything (docs/reversed-depth-design.md §6.3).
+                    if (this.ctx.reversedDepth && node.depthClearValue !== 0) {
+                        throw new Error(`RenderPassNode "${node.name}": a reversed depth clears to 0, its far plane, not ${node.depthClearValue}.`);
+                    }
                     colorAttachments = [{
                         view: this.ctx.getScreenView(),
                         clearValue: node.clearValue,

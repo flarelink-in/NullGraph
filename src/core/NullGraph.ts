@@ -3,6 +3,7 @@ import { BufferManager } from './BufferManager';
 import { RenderPassConfig, RenderPassNode } from "./RenderPass";
 import { EngineInitOptions, EngineInitResult, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStageNode, GPUCapabilities, RenderPipelineOptions, PipelineTargets } from "./types";
 import { NullGraphInitError, messageOf } from './errors';
+import { CAMERA_LAYOUT } from './cameraLayout';
 export * from "./types";
 
 // Internal Modules
@@ -104,6 +105,19 @@ export class NullGraph {
     }
 
     /**
+     * Whether the camera's depth is reversed: 1 at the near plane, 0 at the far (`init`'s `reversedDepth`;
+     * docs/reversed-depth-design.md). Fixed at init.
+     */
+    public get reversedDepth(): boolean {
+        return this.ctx.reversedDepth;
+    }
+
+    /** The format of the engine's depth texture: `'depth32float'` when {@link reversedDepth}, else `'depth24plus'`. */
+    public get depthFormat(): GPUTextureFormat {
+        return this.ctx.depthFormat;
+    }
+
+    /**
      * The offscreen texture the main-screen pass renders into when the engine was initialised
      * without a canvas (`init(null, …)`); `undefined` with a canvas. `RENDER_ATTACHMENT |
      * COPY_SRC`, in `engine.ctx.format` (`'rgba8unorm'` unless `options.format` said otherwise),
@@ -155,6 +169,18 @@ export class NullGraph {
 
     public createPass(config: RenderPassConfig): RenderPassNode {
         const pass = new RenderPassNode(config);
+        // A main-screen pass draws into the engine's depth texture, so its depth is the engine's
+        // (docs/reversed-depth-design.md §6.3): reversed, it clears to 0, its far plane, and to nothing else.
+        if (pass.isMainScreenPass) {
+            pass.reversedDepth = this.ctx.reversedDepth;
+            pass.depthFormat = this.ctx.depthFormat;
+            if (this.ctx.reversedDepth) {
+                if (config.depthClearValue !== undefined && config.depthClearValue !== 0) {
+                    throw new Error(`RenderPassNode "${config.name}": a reversed depth clears to 0, its far plane, not ${config.depthClearValue}.`);
+                }
+                pass.depthClearValue = 0;
+            }
+        }
         this.passes.push(pass);
         return pass;
     }
@@ -301,6 +327,13 @@ export class NullGraph {
     }
 
     public updateCamera(camera: Camera): void {
+        // A standard camera on a reversed engine draws nothing through 'greater' (docs/reversed-depth-design.md
+        // §6.5). Judged by the projection uploaded, whose [10] is negative standard and positive reversed. The
+        // other way round, a reversed camera on a standard engine, is 1.3.1's reverse-Z by hand (core guide),
+        // which stays allowed.
+        if (this.ctx.reversedDepth && !(camera.bufferData[CAMERA_LAYOUT.proj + 10] > 0)) {
+            throw new Error('NullGraph.updateCamera: this engine\'s depth is reversed; make the camera with { reversedDepth: true }.');
+        }
         this.device.queue.writeBuffer(
             this.ctx.cameraUniformBuffer,
             0,

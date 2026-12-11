@@ -88,6 +88,19 @@ export class WebGPUContext {
      */
     public depthSamplable: boolean = false;
 
+    /**
+     * Whether the camera's depth is reversed: 1 at the near plane, 0 at the far (docs/reversed-depth-design.md
+     * §6.2). Set once, at {@link init}, from `{ reversedDepth: true }`. Passes, pipelines and the stock modules
+     * read it to choose their compares, clears and formats.
+     */
+    public reversedDepth: boolean = false;
+
+    /**
+     * The format of {@link depthTexture}: `'depth32float'` when {@link reversedDepth}, else `'depth24plus'`.
+     * A reversed depth keeps its far field's precision only as a float (the design's §9.2).
+     */
+    public depthFormat: GPUTextureFormat = 'depth24plus';
+
     /** Negotiated optional-feature snapshot, populated during {@link init}. */
     public capabilities!: GPUCapabilities;
 
@@ -132,6 +145,8 @@ export class WebGPUContext {
         // Stored, not just applied: resize() recreates the texture, and a flag that survived only
         // until the first window resize would fail exactly once, later, in someone else's session.
         this.depthSamplable = options.samplableDepth ?? false;
+        this.reversedDepth = options.reversedDepth ?? false;
+        this.depthFormat = this.reversedDepth ? 'depth32float' : 'depth24plus';
 
         if (canvas) {
             const context = canvas.getContext('webgpu') as GPUCanvasContext | null;
@@ -353,11 +368,11 @@ export class WebGPUContext {
         const dWidth = Math.max(1, width);
         const dHeight = Math.max(1, height);
 
-        // Sampling `depth24plus` needs a `texture_depth_2d` binding with a NON-FILTERING sampler,
-        // or `textureLoad`. Both are core WebGPU — no feature flag, no format change.
+        // Sampling `depth24plus` or `depth32float` needs a `texture_depth_2d` binding with a NON-FILTERING
+        // sampler, or `textureLoad`. Both are core WebGPU — no feature flag, no format change.
         this.depthTexture = this.device.createTexture({
             size: [dWidth, dHeight],
-            format: 'depth24plus',
+            format: this.depthFormat,
             usage: this.depthSamplable
                 ? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
                 : GPUTextureUsage.RENDER_ATTACHMENT,
