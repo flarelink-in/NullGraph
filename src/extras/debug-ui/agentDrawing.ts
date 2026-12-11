@@ -1,4 +1,5 @@
 import type { NullGraph, RenderPassNode } from '../../core';
+import { isReversedDepth, nearerCompare } from '../../core/depthConvention';
 import type { AgentSystem } from '../agents/AgentSystem';
 import { AGENT_STRUCT_WGSL, AGENT_FLAG_ALIVE } from '../agents/agentLayout';
 import type { GridDrawing } from './gridDrawing';
@@ -43,7 +44,7 @@ struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) color: v
 `;
     const batch = engine.createBatch(pass, { label: 'Agent arrows', shaderCode, strideFloats: 4,
         maxInstances: agents.capacity, vertexLayouts: [{ arrayStride: 4, attributes: [] }],
-        depthWriteEnabled: true, depthCompare: 'less-equal' });
+        depthWriteEnabled: true, depthCompare: nearerCompare(isReversedDepth(pass, engine), true) });
     const vertices = engine.device.createBuffer({ label: 'Agent arrows procedural vertices', size: 12,
         usage: GPUBufferUsage.VERTEX });
     const indices = engine.device.createBuffer({ label: 'Agent arrows triangle', size: 8,

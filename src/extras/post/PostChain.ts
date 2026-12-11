@@ -95,6 +95,8 @@ export class PostChain {
     private readonly device: GPUDevice;
     private readonly scale: number;
     private readonly gbufferDepth?: GPUTextureFormat;
+    /** The engine's depth convention, which the scene depth holds (docs/reversed-depth-design.md §8.1). */
+    private readonly reversed: boolean;
     private readonly outputToScreen: boolean;
 
     private baseWidth: number;
@@ -148,11 +150,7 @@ export class PostChain {
         this.format = config.format ?? 'rgba16float';
         this.scale = config.scale ?? 1.0;
         this.gbufferDepth = config.gbuffer?.depth;
-        if (this.gbufferDepth && this.gbufferDepth !== 'depth24plus') {
-            // Batches default to 'depth24plus' for any depth-tested pipeline (core/BatchManager.ts,
-            // pipelineDescriptor); a different scene depth format mismatches them unless they say so.
-            console.warn(`PostChain: gbuffer.depth "${this.gbufferDepth}": give every batch drawn into the scene pass depthFormat: "${this.gbufferDepth}" (1.3.1), or they default to depth24plus and mismatch it.`);
-        }
+        this.reversed = engine.reversedDepth === true;
         this.outputToScreen = config.outputToScreen ?? true;
         this.baseWidth = engine.width;
         this.baseHeight = engine.height;
@@ -166,7 +164,7 @@ export class PostChain {
         if (this.gbufferDepth) {
             this.sceneDepthAttachment = {
                 view: undefined as unknown as GPUTextureView,
-                depthClearValue: 1.0,
+                depthClearValue: this.reversed ? 0 : 1.0,   // the far plane
                 depthLoadOp: 'clear',
                 depthStoreOp: 'store',
             };
@@ -191,16 +189,26 @@ export class PostChain {
 
     /** Spread into engine.createPass(). Safe to call before setChain() — the
      *  g-buffer is declared in the constructor, so the attachment objects exist
-     *  now and their views are patched at compile. */
+     *  now and their views are patched at compile. With a depth, the pass also
+     *  gets the scene depth's convention (the engine's) and format, so the
+     *  batches drawn into it default right: a reversed depth clears to 0, and
+     *  `depthClearValue` must then be 0 (docs/reversed-depth-design.md §8.1). */
     public sceneAttachments(opts?: { clearValue?: GPUColor; depthClearValue?: number }):
-        Pick<RenderPassConfig, 'colorAttachments' | 'depthStencilAttachment'> {
+        Pick<RenderPassConfig, 'colorAttachments' | 'depthStencilAttachment' | 'reversedDepth' | 'depthFormat'> {
         if (opts?.clearValue !== undefined) this.sceneColorAttachment.clearValue = opts.clearValue;
         if (opts?.depthClearValue !== undefined && this.sceneDepthAttachment) {
+            if (this.reversed && opts.depthClearValue !== 0) {
+                throw new Error(`PostChain: a reversed depth clears to 0, its far plane, not ${opts.depthClearValue}.`);
+            }
             this.sceneDepthAttachment.depthClearValue = opts.depthClearValue;
         }
         return {
             colorAttachments: [this.sceneColorAttachment],
-            ...(this.sceneDepthAttachment ? { depthStencilAttachment: this.sceneDepthAttachment } : {}),
+            ...(this.sceneDepthAttachment ? {
+                depthStencilAttachment: this.sceneDepthAttachment,
+                reversedDepth: this.reversed,
+                depthFormat: this.gbufferDepth,
+            } : {}),
         };
     }
 
@@ -432,7 +440,7 @@ export class PostChain {
         const ih = this.internalHeight;
 
         if (!this.pool) {
-            this.pool = new TransientPool(this.device, iw, ih, this.format);
+            this.pool = new TransientPool(this.device, iw, ih, this.format, this.reversed ? 0 : 1);
         } else {
             this.pool.resize(iw, ih);
         }
@@ -477,6 +485,7 @@ export class PostChain {
                 target: (spec, debugName) => pool.alloc(spec, `${effect.name}/${debugName}`),
                 pass: (req) => raw.push({ effectIndex: ei, req }),
                 has: (resource) => resource === 'depth' ? sceneDepthH !== null : false,
+                reversedDepth: this.reversed,
                 width: iw,
                 height: ih,
             };
@@ -553,6 +562,7 @@ export class PostChain {
             inputs: lp.inputs.map(h => ({ depth: pool.info(h).format.startsWith('depth') })),
             encodeToSRGB: screen && !this.engine.ctx.format.endsWith('-srgb'),
             label: lp.name,
+            reversedDepth: this.reversed,
         });
         return { composed, screen, format: screen ? this.engine.ctx.format : pool.info(lp.output as TargetHandle).format };
     }
@@ -608,7 +618,7 @@ export class PostChain {
         if (enabled.length === 0) {
             throw new Error('PostChain: chain contains no enabled effects.');
         }
-        const pool = new TransientPool(this.device, this.internalWidth, this.internalHeight, this.format);
+        const pool = new TransientPool(this.device, this.internalWidth, this.internalHeight, this.format, this.reversed ? 0 : 1);
         const declared = this.declarePasses(pool, enabled);
         const jobs: { key: string; effect: string; pass: string; compiling: Promise<GPURenderPipeline> }[] = [];
         const want = (effect: string, pass: string, code: string, format: GPUTextureFormat, screen: boolean) => {
@@ -618,6 +628,8 @@ export class PostChain {
                 key, effect, pass,
                 compiling: this.engine.compileRenderPipelineAsync({ depth: screen }, {
                     shaderCode: code, label: `Post/${pass}`, targetFormat: format, depthWriteEnabled: false, depthCompare: 'always',
+                    // A screen pass draws with the engine's depth texture attached: its format (§8.1).
+                    ...(screen ? { depthFormat: this.engine.depthFormat } : {}),
                 }),
             });
         };

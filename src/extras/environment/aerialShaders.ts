@@ -198,6 +198,8 @@ export interface AerialVolumeShaderOptions {
      * to look up — sunlight reaches it unattenuated by definition.
      */
     atmosphere?: AtmosphereConfig | null;
+    /** The engine's depth convention: the froxel rays are rebuilt through its far plane (§9.3). Default false. */
+    reversedDepth?: boolean;
 }
 
 /**
@@ -241,7 +243,7 @@ fn cs_main(@builtin(global_invocation_id) id: vec3<u32>) {
     // its own (envShaders): unproject the far plane and subtract the eye.
     let uv = (vec2<f32>(f32(id.x), f32(id.y)) + 0.5) / vec2<f32>(${n(nx)}, ${n(ny)});
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let farPoint = camera.invViewProj * vec4<f32>(ndc, 1.0, 1.0);
+    let farPoint = camera.invViewProj * vec4<f32>(ndc, ${options.reversedDepth ? '0.0' : '1.0'}, 1.0);
     let dir = normalize(farPoint.xyz / farPoint.w - camera.eyePos);
 
     // Camera altitude in km, in the tangent frame Phase 4's sky-view kernel also uses: the eye
@@ -297,8 +299,12 @@ ${sunTransmittance}
  * and depth-aware upsampling — NOT because the injected layout does not fit in group 2. It does
  * fit, with room (§5.2), and saying so plainly is what makes this decision revisitable.
  */
-export function buildAerialApplyWGSL(config: ResolvedAerialConfig): string {
+export function buildAerialApplyWGSL(config: ResolvedAerialConfig, reversedDepth = false): string {
     const [nx, ny] = config.dims;
+    // The scene depth's far plane is 1, or 0 on a reversed engine (docs/reversed-depth-design.md §8.5): the sky's
+    // depth, which no tap agrees with.
+    const notSky = reversedDepth ? 'tapDepth > 0.0' : 'tapDepth < 1.0';
+    const isSky = reversedDepth ? 'depth <= 0.0' : 'depth >= 1.0';
 
     // The bilateral resolve. Each lateral tap samples the volume at ITS OWN view distance, so on
     // a continuous surface the five taps are five correct estimates and averaging them removes
@@ -312,7 +318,7 @@ fn aerialTap(uv: vec2<f32>, offset: vec2<f32>, centreDistance: f32, dims: vec2<f
     let tapUv = clamp(uv + offset, vec2<f32>(0.0), vec2<f32>(1.0));
     let tapDepth = textureLoad(sceneDepth, vec2<i32>(tapUv * dims), 0);
     let tapDistance = aerialViewDistance(tapUv, tapDepth);
-    let agrees = tapDepth < 1.0
+    let agrees = ${notSky}
         && abs(tapDistance - centreDistance) <= aerialParams[2] * max(centreDistance, AERIAL_NEAR);
     let w = select(0.0, 1.0, agrees);
     *accum += w * textureSampleLevel(aerialVolume, aerialSampler, aerialUVW(tapUv, tapDistance), 0.0);
@@ -381,7 +387,7 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     // Background pixels are the sky, and the sky already carries the whole atmospheric column
     // from Phase 4's sky-view LUT. Fogging them again double-counts the same medium. This early
     // return is what T2 asserts: toggling the pass changes no pixel at the far plane.
-    if (depth >= 1.0 || aerialParams[0] < 0.5) { return base; }
+    if (${isSky} || aerialParams[0] < 0.5) { return base; }
 
     let viewDistance = aerialViewDistance(uv, depth);
     let ap = aerialResolve(uv, viewDistance, dims);

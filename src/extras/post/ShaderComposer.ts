@@ -73,6 +73,8 @@ export interface ComposeOptions {
      *  on a non-srgb swapchain). Effects never encode themselves. */
     encodeToSRGB: boolean;
     label?: string;
+    /** The scene depth's convention, for the helpers a pass with a depth input gets (§8.2). Default false. */
+    reversedDepth?: boolean;
 }
 
 export interface ComposedShader {
@@ -129,6 +131,16 @@ export function composePassShader(opts: ComposeOptions): ComposedShader {
             touches.push(`    _ = textureSampleLevel(tex${i}, sampLinear, vec2f(0.5), 0.0);`);
         }
     });
+
+    if (anyDepth) {
+        // The far plane's depth, and the distance along the view axis at a depth d (−z in view space), for a
+        // standard or a reversed depth alike: clip.z = P[10]·z + P[14] and clip.w = −z, so −z = P[14] / (d + P[10])
+        // (docs/reversed-depth-design.md §8.2, §8.3).
+        helpers.push(
+            `const NG_DEPTH_FAR: f32 = ${opts.reversedDepth ? '0.0' : '1.0'};`,
+            `fn ngViewDistance(d: f32) -> f32 { return camera.proj[3][2] / (d + camera.proj[2][2]); }`,
+        );
+    }
 
     // layout:'auto' prunes any binding the shader does not statically use, and
     // supplying an entry for a pruned binding throws at bind-group creation.

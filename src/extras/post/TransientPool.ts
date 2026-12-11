@@ -115,6 +115,8 @@ export class TransientPool {
         private baseWidth: number,
         private baseHeight: number,
         private defaultFormat: GPUTextureFormat,
+        /** The far plane's depth, which a depth history reads on frame 0: 1, or 0 on a reversed engine. */
+        private depthFar = 1,
     ) {}
 
     // =========================================================
@@ -219,7 +221,7 @@ export class TransientPool {
                             colorAttachments: [],
                             depthStencilAttachment: {
                                 view: side.view,
-                                depthClearValue: 1.0, depthLoadOp: 'clear', depthStoreOp: 'store',
+                                depthClearValue: this.depthFar, depthLoadOp: 'clear', depthStoreOp: 'store',
                             },
                         }).end();
                     } else {

@@ -10,6 +10,12 @@ export interface DeclareContext {
     /** True if the chain was built with gbuffer.depth / .velocity. Lets an effect
      *  degrade gracefully instead of throwing. */
     has(resource: 'depth' | 'velocity'): boolean;
+    /**
+     * Whether the scene depth is reversed, 1 at the near plane and 0 at the far: the engine's convention
+     * (`init({ reversedDepth })`). A pass's WGSL need not branch on it: a pass with a depth input gets
+     * `NG_DEPTH_FAR` and `ngViewDistance(d)`, right for either (docs/reversed-depth-design.md §8.2).
+     */
+    readonly reversedDepth: boolean;
     readonly width: number;
     readonly height: number;
 }

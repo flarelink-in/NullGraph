@@ -1,4 +1,5 @@
 import type { NullGraph, RenderPassNode, RenderBatch } from '../../core';
+import { isReversedDepth, nearerCompare } from '../../core/depthConvention';
 import type { PointGrid } from '../spatial/PointGrid';
 
 export interface GroundGridOptions {
@@ -42,7 +43,7 @@ function vertex(min: [number, number], max: [number, number], height: number): s
 function drawing(engine: NullGraph, pass: RenderPassNode, code: string, label: string): GridDrawing {
     const batch = engine.createBatch(pass, { label, shaderCode: code, strideFloats: 4, maxInstances: 1,
         vertexLayouts: [{ arrayStride: 4, attributes: [] }],
-        depthWriteEnabled: false, depthCompare: 'less-equal' });
+        depthWriteEnabled: false, depthCompare: nearerCompare(isReversedDepth(pass, engine), true) });
     const vertices = engine.device.createBuffer({ label: `${label} procedural vertices`, size: 24,
         usage: GPUBufferUsage.VERTEX });
     const indices = engine.device.createBuffer({ label: `${label} triangles`, size: 12,

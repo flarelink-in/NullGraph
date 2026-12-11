@@ -14,7 +14,7 @@ import type { VisibilitySystem } from '../visibility/VisibilitySystem';
 import { StandardLayout } from '../geometry/VertexLayout';
 import { buildInstancePickWGSL, buildStandardPickWGSL } from './pickShaders';
 import {
-    buildPickCamera, selectHit, unprojectPixel, CAMERA_FLOATS, CAM_INV_VIEW_PROJ, MAX_PICK_RADIUS,
+    buildPickCamera, selectHit, unprojectPixel, CAMERA_FLOATS, CAM_INV_VIEW_PROJ, CAM_PROJ, MAX_PICK_RADIUS,
 } from './pickMath';
 
 export interface PickerOptions {
@@ -39,7 +39,7 @@ export interface PickHit {
     index: number;
     /** meshIndex of the hit instance (instance sources); 0 for batch sources. */
     meshIndex: number;
-    /** Clip-space depth of the hit, in [0, 1]. */
+    /** Clip-space depth of the hit, in [0, 1]: 0 is the near plane, or the far on a reversed engine. */
     depth: number;
     /** World-space position of the hit, reconstructed from `depth` through the camera passed to pick(). */
     position: [number, number, number];
@@ -78,6 +78,8 @@ export class Picker {
     private readonly sources: Array<InstanceSource | BatchSource> = [];
     private queue: Promise<unknown> = Promise.resolve();
     private destroyed = false;
+    /** The engine's depth convention, which the pick camera's depth row has (docs/reversed-depth-design.md §7.6). */
+    private readonly reversed: boolean;
 
     constructor(private readonly engine: NullGraph, options: PickerOptions = {}) {
         const r = options.maxRadius ?? 4;
@@ -96,8 +98,12 @@ export class Picker {
             label: 'NullGraph_PickTarget', size: [this.size, this.size], format: 'rgba32uint',
             usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
         });
+        // The pick camera is the engine's, zoomed: its depth is reversed on a reversed engine, whatever this pass
+        // does. So the pass takes the engine's convention, or it would keep the farthest fragment (§7.6).
+        this.reversed = engine.reversedDepth === true;
+        const depthFormat: GPUTextureFormat = this.reversed ? 'depth32float' : 'depth24plus';
         this.depthTexture = this.device.createTexture({
-            label: 'NullGraph_PickDepth', size: [this.size, this.size], format: 'depth24plus',
+            label: 'NullGraph_PickDepth', size: [this.size, this.size], format: depthFormat,
             usage: GPUTextureUsage.RENDER_ATTACHMENT,
         });
         // copyTextureToBuffer rows are 256-byte aligned; 16 bytes per rgba32uint texel.
@@ -113,9 +119,10 @@ export class Picker {
                 loadOp: 'clear', storeOp: 'store',
             }],
             depthStencilAttachment: {
-                view: this.depthTexture.createView(), depthClearValue: 1,
+                view: this.depthTexture.createView(), depthClearValue: this.reversed ? 0 : 1,
                 depthLoadOp: 'clear', depthStoreOp: 'discard',
             },
+            ...(this.reversed ? { reversedDepth: true, depthFormat } : {}),
         });
     }
 
@@ -174,8 +181,7 @@ export class Picker {
             vertexLayouts: opts.vertexLayouts ?? StandardLayout.getWebGPUDescriptor(),
             targetFormat: 'rgba32uint',
             cameraBuffer: this.cameraBuffer,
-            depthWriteEnabled: true,
-            depthCompare: 'less',
+            depthWriteEnabled: true,               // no compare: the pass's, 'less' or 'greater' (§7.6)
         });
         batch.bindGroup = this.device.createBindGroup({
             label: `pick: ${label} group 0`,
@@ -217,6 +223,9 @@ export class Picker {
         const snapshot = Float32Array.from(camera.bufferData);
         if (snapshot.length !== CAMERA_FLOATS) {
             throw new Error(`Picker: camera.bufferData has ${snapshot.length} floats; the engine camera block has ${CAMERA_FLOATS}.`);
+        }
+        if (this.reversed && !(snapshot[CAM_PROJ + 10] > 0)) {
+            throw new Error('Picker: this engine\'s depth is reversed; make the camera with { reversedDepth: true }.');
         }
         const run = this.queue.then(() => this.run(px, py, radius, width, height, snapshot));
         this.queue = run.catch(() => undefined);
@@ -290,7 +299,7 @@ export class Picker {
         const texels = new Uint32Array(this.staging.getMappedRange().slice(0));
         this.staging.unmap();
 
-        const hit = selectHit(texels, this.rowStrideBytes / 4, this.maxRadius, radius, px, py, width, height);
+        const hit = selectHit(texels, this.rowStrideBytes / 4, this.maxRadius, radius, px, py, width, height, this.reversed);
         if (!hit) return null;
         const record = this.sources[hit.tag - 1];
         if (!record) {

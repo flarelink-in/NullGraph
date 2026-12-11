@@ -1,4 +1,5 @@
 import type { NullGraph, RenderBatch, RenderPassNode } from '../../core';
+import { isReversedDepth, nearerCompare } from '../../core/depthConvention';
 import type { EnvironmentSystem } from './EnvironmentSystem';
 import type { CelestialState } from './TimeOfDay';
 import { DEG_TO_RAD } from './skyMath';
@@ -63,14 +64,16 @@ export class StarField {
             label: 'NullGraph_StarParams', size: this.params.byteLength,
             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
+        // Behind everything, on the pass's depth convention (docs/reversed-depth-design.md §7.3).
+        const reversed = isReversedDepth(pass, this.engine);
         this.batch = this.engine.createBatch(pass, {
-            shaderCode: buildStarWGSL(), strideFloats: 4, maxInstances: this.maxStars,
+            shaderCode: buildStarWGSL(reversed), strideFloats: 4, maxInstances: this.maxStars,
             targetFormat,
             blend: {
                 color: { srcFactor: 'src-alpha', dstFactor: 'one', operation: 'add' },
                 alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
             },
-            depthWriteEnabled: false, depthCompare: 'less-equal',
+            depthWriteEnabled: false, depthCompare: nearerCompare(reversed, true),
         });
         this.engine.setRenderPassBindGroup(this.batch, [{ binding: 0, resource: { buffer: this.paramsBuffer } }], 1);
         this.upload();

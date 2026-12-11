@@ -157,7 +157,7 @@ export class AerialPerspective {
         const atmosphereConfig: AtmosphereConfig | null = this.atmosphere ? this.atmosphere.config : null;
         this.buildStage = engine.createComputeStage({
             name: 'Aerial: froxel volume',
-            shaderCode: buildAerialVolumeWGSL({ config: this.config, atmosphere: atmosphereConfig }),
+            shaderCode: buildAerialVolumeWGSL({ config: this.config, atmosphere: atmosphereConfig, reversedDepth: engine.reversedDepth === true }),
             // One thread per LATERAL froxel; each loops over z. That shape is the §4.3 cost
             // argument, not an optimization detail.
             dispatchCount: [nx / 4, ny / 4, 1],
@@ -290,7 +290,7 @@ export class AerialPerspective {
             size: target.size,
         });
         this.applyBatch = this.engine.createBatch(this.applyPass, {
-            shaderCode: buildAerialApplyWGSL(this.config),
+            shaderCode: buildAerialApplyWGSL(this.config, this.engine.reversedDepth === true),
             strideFloats: AERIAL_APPLY_PARAM_FLOATS,
             maxInstances: 1,
             targetFormat: target.targetFormat ?? 'rgba16float',

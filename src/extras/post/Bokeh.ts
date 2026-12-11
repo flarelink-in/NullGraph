@@ -39,7 +39,9 @@ function buildDiscWGSL(): string {
 
 // Note (1.0 - uv.y): undoing the composer's Y flip, same as SSAO.
 const COC_WGSL = `fn viewDist(uv: vec2f, depth: f32) -> f32 {
-    let ndc = vec4f(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, min(depth, 0.99999), 1.0);
+    // 1e-5 inside the far plane, which is 1, or 0 on a reversed depth (NG_DEPTH_FAR).
+    let inside = select(min(depth, 0.99999), max(depth, 0.00001), NG_DEPTH_FAR == 0.0);
+    let ndc = vec4f(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0, inside, 1.0);
     let v = camera.invProj * ndc;
     return -(v.z / v.w);
 }

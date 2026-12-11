@@ -72,10 +72,11 @@ export interface ShadowConfig {
     /** Casters render this many LODs coarser than the shadow view would pick (§5.5). Default 1. */
     lodBias?: number;
     /**
-     * The VisibilitySystem whose instances are the casters (§9.3). Required — Phase 1 has no
-     * CPU caster path.
+     * The VisibilitySystem whose instances are the casters (§9.3), for `registerCaster`. Optional (NG-25):
+     * without one, `registerCaster` is refused and the app draws its own casters into each cascade's pass
+     * through `getCascade(k)` (1.3.1).
      */
-    visibility: VisibilitySystem;
+    visibility?: VisibilitySystem;
     /**
      * Bind group the shadow resources occupy in the receiver material (§8.4). Default 3: group
      * 0 is engine-fixed, 1 is the material, 2 is hardcoded into LightSystem's WGSL. Must be ≥ 3.

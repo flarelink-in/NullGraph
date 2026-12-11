@@ -536,7 +536,12 @@ fn getIndirectSpecular(worldPos: vec3<f32>, N: vec3<f32>, V: vec3<f32>,
  * and the right answer for a blurred backdrop. **Without** `sky`, the module is byte-identical
  * to the pre-Phase-1 skybox (kept for T4 and for callers that want only the cube lookup).
  */
-export function buildSkyWGSL(opts: { environmentGroup: number; sky?: ShaderSkyLayout }): string {
+export function buildSkyWGSL(opts: { environmentGroup: number; sky?: ShaderSkyLayout; reversedDepth?: boolean }): string {
+    // The far plane's depth (docs/reversed-depth-design.md §7.3, §9.3): the triangle sits there, and the view ray is
+    // rebuilt through it. Reversed, depth 1 is the NEAR plane, centimetres from an eye kilometres from the origin,
+    // whose f32 rounding would turn the ray by up to ~1e-3 rad.
+    const farZ = opts.reversedDepth ? '0.0' : '1.0';
+    const triangleZ = opts.reversedDepth ? '0.0' : '0.999999';
     const g = opts.environmentGroup;
     const evaluator = opts.sky
         ? /* wgsl */ `
@@ -608,7 +613,7 @@ struct VSOut {
 fn vs_main(@builtin(vertex_index) vi: u32) -> VSOut {
     var p = array<vec2<f32>, 3>(vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
     var o: VSOut;
-    o.pos = vec4<f32>(p[vi], 0.999999, 1.0);   // just inside the far plane, depth-tested less-equal
+    o.pos = vec4<f32>(p[vi], ${triangleZ}, 1.0);   // at or just inside the far plane, depth-tested nearer-or-equal
     o.ndc = p[vi];
     return o;
 }
@@ -616,7 +621,7 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VSOut {
 @fragment
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     // Reconstruct the world-space view ray through this pixel.
-    let far = camera.invViewProj * vec4<f32>(in.ndc, 1.0, 1.0);
+    let far = camera.invViewProj * vec4<f32>(in.ndc, ${farZ}, 1.0);
     let dir = normalize(far.xyz / far.w - camera.eyePos);
 ${color}
 }

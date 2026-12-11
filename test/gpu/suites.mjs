@@ -13,6 +13,8 @@ export const SUITES = [
     { name: 'visibility', file: 'test/visibility-gpu/run.js', key: '__VISIBILITY_RESULTS__' },
     { name: 'loaders', file: 'test/loaders-gpu/run.js', key: '__LOADERS_RESULTS__' },
     { name: 'core', file: 'test/core-gpu/run.js', key: '__CORE_GPU_RESULTS__' },
+    // Item 25: a reversed depth (docs/reversed-depth-design.md §10). RZ1, AX-35 through the library's option.
+    { name: 'depth', file: 'test/depth-gpu/run.js', key: '__DEPTH_RESULTS__' },
     { name: 'onnx', file: 'test/onnx-gpu/run.js', key: '__ONNX_RESULTS__' },
     // Step 9: null-graph/inference's ONNX Runtime adapter on the device ONNX Runtime makes.
     { name: 'inference', file: 'test/inference-gpu/run.js', key: '__INFERENCE_RESULTS__' },

@@ -122,11 +122,12 @@ export interface TexelHit {
 /**
  * Choose the hit from a read-back pick target (§7): among non-empty texels within `radius`
  * (Euclidean) of the centre AND inside the W×H screen, the nearest to the centre wins; equal
- * distances go to the smaller depth. `texels` holds 4 u32 per texel, rows `rowStrideU32` apart.
+ * distances go to the nearer depth: the smaller, or the larger when `reversedDepth` (docs/reversed-depth-design.md
+ * §7.6). `texels` holds 4 u32 per texel, rows `rowStrideU32` apart.
  */
 export function selectHit(
     texels: Uint32Array, rowStrideU32: number, maxRadius: number, radius: number,
-    px: number, py: number, width: number, height: number,
+    px: number, py: number, width: number, height: number, reversedDepth = false,
 ): TexelHit | null {
     const n = 2 * maxRadius + 1;
     let best: TexelHit | null = null;
@@ -145,7 +146,8 @@ export function selectHit(
             if (tag === 0) continue;
             _u32[0] = texels[o + PICK_DEPTH_BITS];
             const depth = _f32[0];
-            if (d2 < bestD2 || (d2 === bestD2 && best && depth < best.depth)) {
+            const nearer = best !== null && (reversedDepth ? depth > best.depth : depth < best.depth);
+            if (d2 < bestD2 || (d2 === bestD2 && nearer)) {
                 bestD2 = d2;
                 best = { tx, ty, px: sx, py: sy, tag, index: texels[o + PICK_INDEX], depth, extra: texels[o + PICK_EXTRA] };
             }

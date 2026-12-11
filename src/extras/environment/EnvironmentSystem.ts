@@ -536,6 +536,13 @@ export class EnvironmentSystem {
         depthStencilAttachment?: GPURenderPassDepthStencilAttachment;
         size?: [number, number];
         targetFormat?: GPUTextureFormat;
+        /**
+         * The convention of the depth in `depthStencilAttachment` (docs/reversed-depth-design.md §7.3). Default the
+         * engine's: the sky is drawn behind a scene the engine's camera drew. `chain.sceneAttachments()` carries it.
+         */
+        reversedDepth?: boolean;
+        /** The format of that depth, for the sky batch; `chain.sceneAttachments()` carries it. */
+        depthFormat?: GPUTextureFormat;
     }): RenderPassNode {
         if (this.skyPass) return this.skyPass;
         if (!this.skySource || !this.skyLayout) {
@@ -574,15 +581,20 @@ export class EnvironmentSystem {
             colorAttachments: skyColorAttachments,
             depthStencilAttachment: skyDepthAttachment,
             size: target.size,
+            ...(skyDepthAttachment ? {
+                reversedDepth: target.reversedDepth ?? this.engine.reversedDepth,
+                ...(target.depthFormat !== undefined ? { depthFormat: target.depthFormat } : {}),
+            } : {}),
         });
+        const reversed = this.skyPass.reversedDepth;
         this.skyPassTargetFormat = target.targetFormat ?? 'rgba16float';
         this.skyBatch = this.engine.createBatch(this.skyPass, {
-            shaderCode: buildSkyWGSL({ environmentGroup: this.cfg.environmentGroup, sky: this.skyLayout }),
+            shaderCode: buildSkyWGSL({ environmentGroup: this.cfg.environmentGroup, sky: this.skyLayout, reversedDepth: reversed }),
             strideFloats: this.skyStrideFloats,
             maxInstances: 1,
             targetFormat: target.targetFormat ?? 'rgba16float',
             depthWriteEnabled: false,
-            depthCompare: 'less-equal',   // only where nothing was drawn (cleared depth = 1.0)
+            depthCompare: reversed ? 'greater-equal' : 'less-equal',   // only where nothing was drawn (the depth still at its far value)
         });
         // Group 2 for the sky needs the sampler + prefiltered cube (the cheapSky fallback), plus
         // any source-owned resources in the RESERVED 14–17 range (EquirectSky's source cube,

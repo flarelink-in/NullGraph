@@ -76,7 +76,11 @@ fn skySunRadiance(elevDeg: f32) -> vec3<f32> { return vec3<f32>(0.0); }
 ` };
 }
 
-export function buildStarWGSL(): string {
+/**
+ * The star field's WGSL. `reversedDepth` (docs/reversed-depth-design.md §7.3): a star sits at depth 0, the far plane
+ * of a reversed depth, where it is 0.999998·w just inside the far plane of a standard one.
+ */
+export function buildStarWGSL(reversedDepth = false): string {
     const [ka, kb, kc] = KASTEN_YOUNG;
     return /* wgsl */ `
 struct Camera {
@@ -121,7 +125,7 @@ fn sky_star_color(bvIn: f32) -> vec3<f32> {
     if (starParams.intensity <= 0.0001 || centre.w <= 0.0) {
         centre = vec4<f32>(2.0, 2.0, 1.0, 1.0);
     }
-    var out: VSOut; out.pos = vec4<f32>(centre.xy, centre.w * 0.999998, centre.w); out.local = local;
+    var out: VSOut; out.pos = vec4<f32>(centre.xy, ${reversedDepth ? '0.0' : 'centre.w * 0.999998'}, centre.w); out.local = local;
     
     // Non-linear perceptual magnitude curve ensuring faint stars are clearly visible and bright stars stand out brilliantly
     let mag = clamp(st.magnitude, -1.5, 6.5);

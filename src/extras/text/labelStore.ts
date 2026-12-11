@@ -11,6 +11,7 @@
 // Core is imported as types only (see picking/Picker.ts for why).
 
 import type { NullGraph, RenderBatch, RenderPassNode, ComputeStageNode } from '../../core';
+import { isReversedDepth, nearerCompare } from '../../core/depthConvention';
 import { FontAtlas } from './FontAtlas';
 import { layoutText, GLYPH_STRIDE, GLYPH_NONE, type LayoutOptions } from './layout';
 import { LABEL_FLAG_HIDDEN } from './textShaders';
@@ -235,7 +236,8 @@ export abstract class LabelStore {
             targetFormat: opts.targetFormat,
             blend: { color: over, alpha: over },
             depthWriteEnabled: false,
-            depthCompare: this.depthTest ? 'less-equal' : 'always',
+            // The nearer-or-equal compare of the pass's depth, standard or reversed (docs/reversed-depth-design.md §7.2).
+            depthCompare: this.depthTest ? nearerCompare(isReversedDepth(pass, this.engine), true) : 'always',
             cameraBuffer: this.camera,               // the same camera the cull projects with
         });
         this.quadIndexBuffer = this.engine.bufferManager.createIndexBuffer(new Uint16Array([0, 1, 2, 2, 1, 3]));

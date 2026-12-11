@@ -110,6 +110,8 @@ export class VisibilitySystem {
     // --- registered cull stages (built lazily by getComputeStages) ---
     private instanceTierCulls: CullStageRecord[] = [];
     private meshletTierCulls: CullStageRecord[] = [];
+    /** Set by {@link destroy}, which runs once. */
+    private destroyed = false;
     private meshletParamsBuffer: GPUBuffer | null = null;
     private computeChain: ComputeStageNode[] | null = null;
 
@@ -139,6 +141,10 @@ export class VisibilitySystem {
                 `dispatches at most ${maxGroups} (${maxGroups * INSTANCE_CULL_GROUP} instances).`);
         }
 
+        if (config.hiZ !== undefined && engine.reversedDepth) {
+            // docs/reversed-depth-design.md §7.5, Q4: the pyramid is max-reduced and tested for a standard depth.
+            throw new Error("VisibilitySystem: Hi-Z reads a standard depth; this engine's is reversed.");
+        }
         this.occlusion = config.hiZ !== undefined;
         this.lodErrorPx = config.lodErrorPx ?? 1.0;
 
@@ -314,7 +320,6 @@ export class VisibilitySystem {
             targetFormat: options.targetFormat,
             depthOnly: options.depthOnly,
             depthWriteEnabled: true,
-            depthCompare: 'less',
             cameraBuffer: camera,
             // §12.1 (shadows-atlas-design.md): a shadow view scopes its draw to its atlas tile.
             viewport: options.viewport,
@@ -426,7 +431,6 @@ export class VisibilitySystem {
             vertexLayouts: [],                     // vertex pulling — no vertex attributes
             targetFormat: options.targetFormat,
             depthWriteEnabled: true,
-            depthCompare: 'less',
             cameraBuffer: camera,
         });
 
@@ -716,7 +720,23 @@ export class VisibilitySystem {
         this.computeChain = null; // Hi-Z stages were rebuilt
     }
 
+    /**
+     * Release the system: its draw batches leave their passes, and every compute stage it made (culls, Hi-Z) is
+     * disabled and forgotten by the engine, before their buffers are destroyed (NG-30). A pass that keeps
+     * rendering would otherwise draw the destroyed buffers, and a sequence that still lists a stage dispatch it:
+     * "used in submit while destroyed", every frame. Safe to call twice.
+     */
     public destroy(): void {
+        if (this.destroyed) return;
+        this.destroyed = true;
+        const culls = [...this.instanceTierCulls, ...this.meshletTierCulls];
+        for (const rec of culls) if (rec.pass && rec.batch) this.engine.clearBatch(rec.pass, rec.batch);
+        const stages = [...culls, ...(this.meshletInstanceCull ? [this.meshletInstanceCull] : [])].flatMap(r => r.stages);
+        if (this.hiZ) stages.push(...this.hiZ.getBuildStages());
+        for (const stage of stages) {
+            stage.enabled = false;
+            this.engine.removeComputeStage(stage);
+        }
         this.instanceBuffer.destroy();
         this.megaVertexBuffer?.destroy();
         this.megaIndexBuffer?.destroy();
@@ -733,6 +753,8 @@ export class VisibilitySystem {
         }
         this.meshletInstanceCull?.paramsBuffer.destroy();
         this.meshletParamsBuffer?.destroy();
+        this.instanceTierCulls.length = 0;
+        this.meshletTierCulls.length = 0;
         this.computeChain = null;
     }
 }

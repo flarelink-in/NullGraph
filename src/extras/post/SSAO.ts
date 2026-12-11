@@ -62,11 +62,14 @@ fn viewPosFromDepth(uv: vec2f, depth: f32) -> vec3f {
     return v.xyz / v.w;
 }
 
+// 1e-5 inside the far plane, which is 1, or 0 on a reversed depth (NG_DEPTH_FAR).
+fn ssaoInsideFar(d: f32) -> f32 { return select(min(d, 0.99999), max(d, 0.00001), NG_DEPTH_FAR == 0.0); }
+
 fn effect(uv: vec2f) -> vec4f {
     let depth = sampleInput0(uv);
     // Derivatives must run in uniform control flow: reconstruct before any
     // branch, clamp depth so the far plane doesn't divide by ~0.
-    let P = viewPosFromDepth(uv, min(depth, 0.99999));
+    let P = viewPosFromDepth(uv, ssaoInsideFar(depth));
     var N = normalize(cross(dpdx(P), dpdy(P)));
     if (dot(N, P) > 0.0) { N = -N; }
 
@@ -86,14 +89,14 @@ fn effect(uv: vec2f) -> vec4f {
         let sndc = proj.xyz / proj.w;
         let suv = vec2f(sndc.x * 0.5 + 0.5, 0.5 - sndc.y * 0.5);
         if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) { continue; }
-        let occluderZ = viewPosFromDepth(suv, min(sampleInput0(suv), 0.99999)).z;
+        let occluderZ = viewPosFromDepth(suv, ssaoInsideFar(sampleInput0(suv))).z;
         // View space is right-handed: larger (less negative) z is closer.
         if (occluderZ >= samplePos.z + params.bias) {
             occlusion += smoothstep(0.0, 1.0, params.radius / max(abs(P.z - occluderZ), 1e-4));
         }
     }
     var ao = 1.0 - occlusion / f32(max(n, 1u));
-    if (depth >= 1.0) { ao = 1.0; }
+    if (depth == NG_DEPTH_FAR) { ao = 1.0; }   // the sky
     ao = clamp(ao, 0.0, 1.0);
     return vec4f(ao, ao, ao, 1.0);
 }`;

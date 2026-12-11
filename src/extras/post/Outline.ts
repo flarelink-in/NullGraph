@@ -27,8 +27,9 @@ const SCHEMA: ParamSchema = [
 // Sobel on linearized depth, normalized by the center distance so a 10 cm
 // step draws the same line at 2 m and at 20 m, plus Sobel on luma for
 // interior lines depth cannot see (texture borders, shading creases).
+// ngViewDistance (the composer's) linearizes a standard or a reversed depth.
 const WITH_DEPTH = `fn olLinDepth(d: f32) -> f32 {
-    return camera.near * camera.far / (camera.far - d * (camera.far - camera.near));
+    return ngViewDistance(d);
 }
 fn olLuma(uv: vec2f) -> f32 { return dot(sampleInput0(uv).rgb, vec3f(0.2126, 0.7152, 0.0722)); }
 fn effect(uv: vec2f) -> vec4f {
