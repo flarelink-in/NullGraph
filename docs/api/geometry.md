@@ -172,9 +172,56 @@ engine.setBatchGeometry(batch, vertexBuffer, indexBuffer, baked.i.length);
 - `builder.vertices` and `builder.indices` are plain `number[]` you can also read or mutate directly
   before calling `build()`.
 
-> For very large, streaming worlds see `DynamicGeometryManager` and `MegaBufferBuilder` (also
-> exported from this module), which pack many meshes into shared mega-buffers to minimize buffer
-> churn and state changes.
+> For very large, streaming worlds see `DynamicGeometryManager` (below) and `MegabufferBuilder`
+> (also exported from this module), which pack many meshes into shared mega-buffers to minimize
+> buffer churn and state changes.
+
+---
+
+## `DynamicGeometryManager`
+
+One vertex buffer and one index buffer, made once at their full size. Meshes are added and removed
+at runtime in free room, so a streaming world uploads and frees meshes without creating buffers.
+Each mesh draws with its own `firstIndex` and `baseVertex`.
+
+```ts
+import { DynamicGeometryManager } from 'null-graph/geometry';
+
+const geo = new DynamicGeometryManager(engine.device, 200_000, 600_000, 6);   // vertices, indices, floats per vertex
+
+const car = geo.addMesh('car-3', vertices, indices);    // { indexCount, firstIndex, baseVertex, vertexCount, meshID }
+pass.setVertexBuffer(0, geo.vbo);
+pass.setIndexBuffer(geo.ibo, geo.indexFormat);
+pass.drawIndexed(car.indexCount, 1, car.firstIndex, car.baseVertex);
+
+geo.removeMesh('car-3');                                // its room is free again
+```
+
+| Member | |
+|---|---|
+| `new DynamicGeometryManager(device, maxVertices, maxIndices, vertexStrideFloats = 6)` | Makes both buffers (`VERTEX` or `INDEX`, with `COPY_DST`) |
+| `vbo`, `ibo` | The two buffers |
+| `indexFormat` | `'uint32'` when `maxVertices > 65,535`, else `'uint16'`. Read-only: bind `ibo` with it |
+| `addMesh(name, vertices, indices)` | Uploads a mesh into free room and returns its offsets. Throws if the name is taken or the room runs out |
+| `removeMesh(name)` | Frees a mesh's room; an unknown name does nothing |
+| `getOffset(name)` | A mesh's offsets; throws for an unknown name |
+
+**Things to know:**
+- **Views are fine.** `vertices` and `indices` may be views into larger buffers, at any offset: only
+  the view's own elements go up (fixed in 1.3.6, Axion's NG-46; before it, a view uploaded its
+  whole underlying buffer).
+- **The index width must match `indexFormat`:** a `Uint16Array` for `'uint16'`, a `Uint32Array` for
+  `'uint32'`. The other width is refused with a `TypeError`, because its bytes would be read as twice
+  or half as many indices.
+- **`vertices` holds whole vertices:** its length is a multiple of `vertexStrideFloats`, or a
+  `RangeError` says by how much it is not.
+- **Odd uint16 index counts work.** `writeBuffer` takes offsets and sizes in multiples of 4 bytes, so
+  uint16 room comes in even counts. An odd mesh's spare slot is never drawn, since `indexCount` is
+  its own count.
+- **A refused or failed `addMesh` keeps no room.** If the indices find no room, the vertices' room is
+  freed again before the error is thrown.
+- **Room is first-fit**, and freed neighbours merge. Many adds and removes of different sizes can
+  still fragment it.
 
 ---
 

@@ -13,6 +13,8 @@ export const SUITES = [
     { name: 'visibility', file: 'test/visibility-gpu/run.js', key: '__VISIBILITY_RESULTS__' },
     { name: 'loaders', file: 'test/loaders-gpu/run.js', key: '__LOADERS_RESULTS__' },
     { name: 'core', file: 'test/core-gpu/run.js', key: '__CORE_GPU_RESULTS__' },
+    // NG-46 (docs/terrain-corridor-design.md §10, GM2): DynamicGeometryManager uploads each view's own bytes.
+    { name: 'geometry', file: 'test/geometry-gpu/run.js', key: '__GEOMETRY_GPU_RESULTS__' },
     // Item 25: a reversed depth (docs/reversed-depth-design.md §10). RZ1, AX-35 through the library's option.
     { name: 'depth', file: 'test/depth-gpu/run.js', key: '__DEPTH_RESULTS__' },
     { name: 'onnx', file: 'test/onnx-gpu/run.js', key: '__ONNX_RESULTS__' },
