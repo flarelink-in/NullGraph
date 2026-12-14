@@ -179,9 +179,10 @@ export interface InstanceDrawOptions {
      */
     hizRect?: [number, number, number, number];
     /**
-     * The screen size the cull stage's Hi-Z footprint/LOD math uses (shadows-atlas-design.md
+     * The screen size the cull stage's level-of-detail math uses (shadows-atlas-design.md
      * §7.2: "screenSize for a shadow view is the tile size"). Default: the Hi-Z source size,
-     * then the engine canvas.
+     * then the engine canvas. The Hi-Z test does not use it: it picks its level in the
+     * pyramid's own texels (visibility-hiz-design.md §8).
      */
     screenSize?: [number, number];
 }

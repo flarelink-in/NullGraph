@@ -56,8 +56,9 @@ interface CullStageRecord {
      */
     hizRect?: [number, number, number, number];
     /**
-     * Screen size for the Hi-Z footprint/LOD math (§7.2: a shadow view uses its tile size).
-     * Default: the Hi-Z source size, then the engine canvas.
+     * Screen size for the level-of-detail math (§7.2: a shadow view uses its tile size). The Hi-Z
+     * level does not use it (visibility-hiz-design.md §8). Default: the Hi-Z source size, then the
+     * engine canvas.
      */
     screenSize?: [number, number];
 }
@@ -666,8 +667,8 @@ export class VisibilitySystem {
         u[1] = rec.meshIndex;
         u[2] = this.hiZ ? this.hiZ.maxLevel : 0;
         u[3] = 0; // flags: reserved (occlusion is baked into the shader variant)
-        // §7.2 — a shadow view's screen size is its TILE size, so the footprint→mip selection
-        // stays correct; the main view uses the Hi-Z source / canvas size.
+        // §7.2 — a shadow view's screen size is its TILE size, for its LOD bands; the main view
+        // uses the Hi-Z source / canvas size. The Hi-Z level works in the pyramid's own texels.
         f[4] = rec.screenSize?.[0] ?? this.hiZSource?.width ?? this.engine.width;
         f[5] = rec.screenSize?.[1] ?? this.hiZSource?.height ?? this.engine.height;
         f[6] = this.lodErrorPx;

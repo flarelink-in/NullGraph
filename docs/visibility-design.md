@@ -167,6 +167,12 @@ things written during culling; they are reset by `preClearBuffers`.
 
 ## 5. Hi-Z pyramid
 
+> **Being corrected (2026-12-06):** [`visibility-hiz-design.md`](./visibility-hiz-design.md). As built until then,
+> level 0 read the depth at twice its texel's place. The level count was one too many wherever a side is not a power of
+> two. And §5.1's dropped odd column culled more, not less. **Its H1 (2026-12-06) replaced this pyramid:** level 0's
+> sides are powers of two, and each of its texels takes the max over every depth pixel it touches (§6 there). The
+> section below describes the old pyramid until H3 rewrites it.
+
 A mip chain where texel at level *L* holds the **maximum** (farthest) depth of the 2×2 region
 below it. Max, not min, because the depth buffer stores the *nearest* surface per pixel (clear
 1.0, `depthCompare:'less'`, `BatchManager.ts:69`), and an object is occluded only when its nearest
@@ -278,6 +284,11 @@ fn coneBackfacing(axisW: vec3f, cutoff: f32, apexW: vec3f, eye: vec3f) -> bool {
 ```
 
 ### 6.4 Hi-Z occlusion
+
+> **Being corrected (2026-12-06):** [`visibility-hiz-design.md`](./visibility-hiz-design.md) §7–§8. The centre ± r
+> bounds below are too narrow under perspective, so until its H2, Hi-Z can still cull an object whose silhouette
+> reaches past them. Its H1 (2026-12-06) applies the shadow atlas's remap, which was computed but not used, and picks
+> the level in the pyramid's own texels.
 
 Conservative projected-bounds test. Rejects only when the sphere is provably behind the pyramid.
 

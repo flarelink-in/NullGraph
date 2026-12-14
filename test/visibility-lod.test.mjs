@@ -19,9 +19,12 @@ const sha = code => createHash('sha256').update(code).digest('hex');
 // The band-free cull, as built since the stable draw order (visibility-design §14, 2026-10-16), which
 // replaced the hashes captured before the band existed (2026-10-15). What U41 keeps: no band, an
 // undefined one and an empty one all build exactly this shader.
+// `occlusion` re-pinned 2026-12-06 by design (docs/visibility-hiz-design.md H1, §10): occludedByHiZ
+// lost screenSize and gained §8's order (clamp, hizRect remap, level in level-0 texels in integers,
+// gap check). It was b70acb7506a36fee518645d20e665b39ba35d853a46be45f427efc05a5aa7e2b.
 const BEFORE = {
     plain: '00d3c32a389d66d544dacf81a6a1af4f21c3c61f5144c61c2d6c54626588cde3',
-    occlusion: 'b70acb7506a36fee518645d20e665b39ba35d853a46be45f427efc05a5aa7e2b',
+    occlusion: '6bc14f5ebf2981a50f406a07b6dfda4ffa10d3de81dcde5b5ae26c5cbc1d4722',
 };
 
 test('U41: no band leaves the cull as it was; a band is tested after the frustum, before occlusion', () => {

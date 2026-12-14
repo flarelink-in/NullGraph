@@ -78,8 +78,9 @@ struct MeshLOD {
 /**
  * Per-draw cull parameters uniform (48 bytes — shadows-atlas-design.md §7.2 grew it from 32).
  * `hizRect` remaps the occlusion test's UVs into a sub-rectangle of the Hi-Z pyramid so a
- * shadow view samples only its own atlas tile; the main view passes the identity (1,1,0,0),
- * which leaves the v1.0.5 kernel bit-for-bit unchanged (§10 U5).
+ * shadow view samples only its own atlas tile; the main view passes the identity (1,1,0,0).
+ * `screenSize` sizes the level-of-detail bands only: the Hi-Z level is chosen in the pyramid's
+ * own texels (visibility-hiz-design.md §8).
  */
 export const CULL_PARAMS_WGSL = /* wgsl */ `
 struct CullParams {
@@ -143,10 +144,20 @@ fn coneIsBackfacing(axisW: vec3<f32>, cutoff: f32, apexW: vec3<f32>, eye: vec3<f
 `;
 
 /**
- * Hi-Z occlusion test (design doc §6.4). Only emitted when occlusion is enabled, because it
- * references the pyramid texture binding. Conservative: rejects only when the sphere's nearest
- * point is provably behind the farthest occluder over its footprint. The near-plane guard keeps
- * anything crossing the near plane visible.
+ * Hi-Z occlusion test (docs/visibility-hiz-design.md §8). Only emitted when occlusion is enabled,
+ * because it references the pyramid texture binding. Conservative: rejects only when the sphere's
+ * nearest point is behind the farthest depth over every texel its footprint touches. In order:
+ *  1. the near-plane guard: a sphere that crosses the near plane is drawn;
+ *  2. the footprint in the view's uv, clamped to [0, 1]², then remapped by `hizRect` into the
+ *     pyramid (shadows-atlas-design.md §7.2; the main view's (1, 1, 0, 0) is the identity). Both
+ *     the level and the taps use the remapped footprint;
+ *  3. the level whose texels cover it, from its extent in LEVEL-0 TEXELS, in integers
+ *     (`hiZLevelForFootprint` is the mirror). `screenSize` does not enter: it sizes LOD only;
+ *  4. the four corner texels at that level. If rounding spreads them over three texels on an axis,
+ *     one level up, so the corners are every texel the footprint touches;
+ *  5. culled iff their max is above zero and below the sphere's nearest depth.
+ * The footprint is centre ± r at the centre's depth: exact for an orthographic projection, too
+ * narrow under perspective (visibility-hiz-design.md §7, F4).
  *
  * ZERO_IS_NO_HISTORY — a footprint whose max depth is 0 means "no depth history yet", not "a wall
  * at the near plane". The pyramid and a never-rendered depth source both start zeroed (WebGPU
@@ -157,7 +168,7 @@ fn coneIsBackfacing(axisW: vec3<f32>, cutoff: f32, apexW: vec3<f32>, eye: vec3<f
  * (Explained here rather than in the WGSL: comments inside the template ship in the bundle.)
  */
 export const HIZ_OCCLUSION_WGSL = /* wgsl */ `
-fn occludedByHiZ(c: vec3<f32>, r: f32, cam: Camera, screenSize: vec2<f32>, hizMaxLevel: u32, hiz: texture_2d<f32>, hizRect: vec4<f32>) -> bool {
+fn occludedByHiZ(c: vec3<f32>, r: f32, cam: Camera, hizMaxLevel: u32, hiz: texture_2d<f32>, hizRect: vec4<f32>) -> bool {
     let vc = (cam.view * vec4<f32>(c, 1.0)).xyz;
     let zView = -vc.z;
     if (zView - r < cam.zNear) { return false; }
@@ -167,38 +178,32 @@ fn occludedByHiZ(c: vec3<f32>, r: f32, cam: Camera, screenSize: vec2<f32>, hizMa
     let ex = p * vec4<f32>(vc + vec3<f32>(r, 0.0, 0.0), 1.0);
     let ey = p * vec4<f32>(vc + vec3<f32>(0.0, r, 0.0), 1.0);
     let ndcC = cx.xy / cx.w;
-    let rx = abs(ex.x / ex.w - ndcC.x);
-    let ry = abs(ey.y / ey.w - ndcC.y);
-    // NDC -> uv, undoing the clip-space Y flip (clip +Y up, texture +V down).
-    let uvMin = (vec2<f32>(ndcC.x - rx, -(ndcC.y + ry)) * 0.5) + vec2<f32>(0.5);
-    let uvMax = (vec2<f32>(ndcC.x + rx, -(ndcC.y - ry)) * 0.5) + vec2<f32>(0.5);
-
-    // shadows-atlas-design.md §7.2 — remap into the view's atlas tile before sampling. The
-    // pyramid's texel space is the whole atlas; a shadow view owns only hizRect of it. The
-    // identity (1,1,0,0) leaves the main view bit-for-bit unchanged (§10 U5).
-    let uvMinA = uvMin * hizRect.xy + hizRect.zw;
-    let uvMaxA = uvMax * hizRect.xy + hizRect.zw;
-
-    let sizePx = max(uvMax.x - uvMin.x, uvMax.y - uvMin.y) * max(screenSize.x, screenSize.y);
-    let level = clamp(u32(ceil(log2(max(sizePx, 1.0)))), 0u, hizMaxLevel);
-    let dimU = textureDimensions(hiz, level);
-    let dim = vec2<f32>(dimU);
-
-    // Nearest depth of the sphere along view -Z. No remap: the depth buffer stores this same
-    // projection's raw NDC z, so clipZ/clipW compares like-for-like.
+    let ext = vec2<f32>(abs(ex.x / ex.w - ndcC.x), abs(ey.y / ey.w - ndcC.y));
+    let lo = ndcC - ext;
+    let hi = ndcC + ext;
+    // NDC to uv (clip +Y up, texture +V down), clamped to the view, then into its rectangle of the pyramid.
+    let uvMin = clamp(vec2<f32>(lo.x, -hi.y) * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0)) * hizRect.xy + hizRect.zw;
+    let uvMax = clamp(vec2<f32>(hi.x, -lo.y) * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0)) * hizRect.xy + hizRect.zw;
+    // The level whose texels cover the footprint, from its extent in level-0 texels, in integers.
+    let e = (uvMax - uvMin) * vec2<f32>(textureDimensions(hiz, 0));
+    let n = u32(ceil(max(max(e.x, e.y), 1.0)));
+    var level = min(select(firstLeadingBit(n - 1u) + 1u, 0u, n <= 1u), hizMaxLevel);
+    var dim = textureDimensions(hiz, level);
+    var t0 = min(vec2<u32>(uvMin * vec2<f32>(dim)), dim - 1u);
+    var t1 = min(vec2<u32>(uvMax * vec2<f32>(dim)), dim - 1u);
+    // Three texels on an axis would leave the middle one unread: one level up, they are two.
+    if (any(t1 - t0 > vec2<u32>(1u)) && level < hizMaxLevel) {
+        level += 1u;
+        dim = textureDimensions(hiz, level);
+        t0 = min(vec2<u32>(uvMin * vec2<f32>(dim)), dim - 1u);
+        t1 = min(vec2<u32>(uvMax * vec2<f32>(dim)), dim - 1u);
+    }
+    let occ = max(max(textureLoad(hiz, t0, level).r, textureLoad(hiz, vec2<u32>(t1.x, t0.y), level).r),
+                  max(textureLoad(hiz, vec2<u32>(t0.x, t1.y), level).r, textureLoad(hiz, t1, level).r));
+    if (occ <= 0.0) { return false; }
+    // The sphere's nearest depth, in the projection the depth buffer stores.
     let nearPt = p * vec4<f32>(vc.xy, vc.z + r, 1.0);
-    let ndcNear = nearPt.z / nearPt.w;
-
-    let t0 = min(vec2<u32>(clamp(uvMin, vec2<f32>(0.0), vec2<f32>(1.0)) * dim), dimU - 1u);
-    let t1 = min(vec2<u32>(clamp(uvMax, vec2<f32>(0.0), vec2<f32>(1.0)) * dim), dimU - 1u);
-    var occ = 0.0;
-    occ = max(occ, textureLoad(hiz, t0, level).r);
-    occ = max(occ, textureLoad(hiz, vec2<u32>(t1.x, t0.y), level).r);
-    occ = max(occ, textureLoad(hiz, vec2<u32>(t0.x, t1.y), level).r);
-    occ = max(occ, textureLoad(hiz, t1, level).r);
-
-    if (occ <= 0.0) { return false; } // zero = no depth history: draw (see ZERO_IS_NO_HISTORY)
-    return ndcNear > occ;
+    return nearPt.z / nearPt.w > occ;
 }
 `;
 
@@ -207,22 +212,44 @@ fn occludedByHiZ(c: vec3<f32>, r: f32, cam: Camera, screenSize: vec2<f32>, hizMa
 // ---------------------------------------------------------------------------
 
 /**
- * Compute kernel that builds one Hi-Z mip. `fromDepth` selects the mip-0 variant (reads the
- * app's samplable depth texture as `texture_depth_2d`); otherwise it reads the previous pyramid
- * mip as `texture_2d<f32>`. Both write a single `r32float` storage mip, taking the MAX of the
- * 2×2 source texels (max because depth stores the NEAREST surface; see §5). Source reads are
- * clamped so odd source dimensions stay conservative.
+ * Compute kernel that builds one level of the Hi-Z pyramid (docs/visibility-hiz-design.md §6).
+ * Both variants write one `r32float` storage level, and store a MAX: depth keeps the NEAREST
+ * surface, so the max is the farthest occluder (visibility-design §5).
+ *
+ * - `fromDepth`, level 0: reads the app's samplable depth as `texture_depth_2d`. Level 0's sides
+ *   are powers of two (`hiZBaseSize`), so a texel spans 1 to 4 depth pixels per axis, rarely a
+ *   whole number of them. It takes the max over EVERY pixel that meets its span,
+ *   `[⌊i·S/D⌋, ⌈(i+1)·S/D⌉ − 1]` in u32 arithmetic, which does not round (S·D < 2²⁶ at 8,192 px).
+ *   The source's size comes from the texture, so the mapping stays exact even if the configured
+ *   size is not the depth's real one.
+ * - Otherwise, levels ≥ 1: reads the level below as `texture_2d<f32>` and takes the max of the
+ *   2×2 texels under each texel. Every side is a power of two, so `2x + 1` never passes the edge;
+ *   the clamp only re-reads the one texel of a side that has reached 1.
  */
 export function buildHiZMipWGSL(fromDepth: boolean): string {
-    const srcName = fromDepth ? 'srcDepth' : 'srcMip';
-    const srcDecl = fromDepth
-        ? `@group(0) @binding(0) var srcDepth: texture_depth_2d;`
-        : `@group(0) @binding(0) var srcMip: texture_2d<f32>;`;
-    // texture_depth_2d loads a bare f32; texture_2d<f32> loads a vec4 we reduce via .r.
-    const load = (coord: string): string =>
-        fromDepth ? `textureLoad(srcDepth, ${coord}, 0)` : `textureLoad(srcMip, ${coord}, 0).r`;
+    if (fromDepth) return /* wgsl */ `
+@group(0) @binding(0) var srcDepth: texture_depth_2d;
+@group(0) @binding(1) var dstMip: texture_storage_2d<r32float, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let dst = gid.xy;
+    let dstDim = textureDimensions(dstMip);
+    if (dst.x >= dstDim.x || dst.y >= dstDim.y) { return; }
+    let srcDim = textureDimensions(srcDepth);
+    let lo = (dst * srcDim) / dstDim;
+    let hi = min(((dst + 1u) * srcDim + dstDim - 1u) / dstDim, srcDim) - 1u;
+    var m = 0.0;
+    for (var y = lo.y; y <= hi.y; y++) {
+        for (var x = lo.x; x <= hi.x; x++) {
+            m = max(m, textureLoad(srcDepth, vec2<u32>(x, y), 0));
+        }
+    }
+    textureStore(dstMip, dst, vec4<f32>(m, 0.0, 0.0, 0.0));
+}
+`;
     return /* wgsl */ `
-${srcDecl}
+@group(0) @binding(0) var srcMip: texture_2d<f32>;
 @group(0) @binding(1) var dstMip: texture_storage_2d<r32float, write>;
 
 @compute @workgroup_size(8, 8, 1)
@@ -231,15 +258,15 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dstDim = textureDimensions(dstMip);
     if (dst.x >= dstDim.x || dst.y >= dstDim.y) { return; }
     let s = dst * 2u;
-    let srcDim = textureDimensions(${srcName});
+    let srcDim = textureDimensions(srcMip);
     let c00 = min(s + vec2<u32>(0u, 0u), srcDim - 1u);
     let c10 = min(s + vec2<u32>(1u, 0u), srcDim - 1u);
     let c01 = min(s + vec2<u32>(0u, 1u), srcDim - 1u);
     let c11 = min(s + vec2<u32>(1u, 1u), srcDim - 1u);
-    let d0 = ${load('c00')};
-    let d1 = ${load('c10')};
-    let d2 = ${load('c01')};
-    let d3 = ${load('c11')};
+    let d0 = textureLoad(srcMip, c00, 0).r;
+    let d1 = textureLoad(srcMip, c10, 0).r;
+    let d2 = textureLoad(srcMip, c01, 0).r;
+    let d3 = textureLoad(srcMip, c11, 0).r;
     textureStore(dstMip, dst, vec4<f32>(max(max(d0, d1), max(d2, d3)), 0.0, 0.0, 0.0));
 }
 `;
@@ -319,7 +346,7 @@ fn survives(i: u32) -> bool {
     if (!sphereInFrustum(planes, ws.xyz, ws.w)) { return false; }
 ${lodBandWGSL(opts.lod, 'return false;')}
     ${occlusion ? `if ((inst.flags & 1u) == 0u) {
-        if (occludedByHiZ(ws.xyz, ws.w, camera, params.screenSize, params.hizMaxLevel, hiz, params.hizRect)) { return false; }
+        if (occludedByHiZ(ws.xyz, ws.w, camera, params.hizMaxLevel, hiz, params.hizRect)) { return false; }
     }` : ''}
     return true;
 }
@@ -466,7 +493,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!sphereInFrustum(planes, ws.xyz, ws.w)) { return; }
 
     ${occlusion ? `if ((inst.flags & 1u) == 0u) {
-        if (occludedByHiZ(ws.xyz, ws.w, camera, params.screenSize, params.hizMaxLevel, hiz, params.hizRect)) { return; }
+        if (occludedByHiZ(ws.xyz, ws.w, camera, params.hizMaxLevel, hiz, params.hizRect)) { return; }
     }` : ''}
 
     let mesh = meshTable[inst.meshIndex];
@@ -550,7 +577,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!sphereInFrustum(planes, ws.xyz, ws.w)) { return; }
 
     ${occlusion ? `if ((inst.flags & 1u) == 0u) {
-        if (occludedByHiZ(ws.xyz, ws.w, camera, params.screenSize, params.hizMaxLevel, hiz, params.hizRect)) { return; }
+        if (occludedByHiZ(ws.xyz, ws.w, camera, params.hizMaxLevel, hiz, params.hizRect)) { return; }
     }` : ''}
 
     let outSlot = atomicAdd(&drawArgs[1], 1u);

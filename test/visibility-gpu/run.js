@@ -11,6 +11,11 @@
 //       straight into vis.instanceBuffer are culled and drawn (agents design §9.1)
 //   V6  level of detail by size on screen: two batches with adjoining bands over one mesh index
 //       draw each in-view row exactly once, as the CPU mirror of the size says
+//   V7  survivors come out in source order, the CPU mirror's list, and the same on every run
+//   V8–V11  the Hi-Z pyramid made conservative (docs/visibility-hiz-design.md §10, H1): HS0's scene,
+//       where Hi-Z culled visible spheres, at 256 × 256 and 1366 × 768 (V8) and at 1920 × 1080, where
+//       the pyramid was refused (V9); the GPU's pyramid equal to the mirror's, bit for bit (V10); and
+//       a view drawn into half of its depth reading only its half (V11)
 //
 // Two hosts, one file (test/gpu/harness-env.mjs): `npm run test:gpu`, or
 // `npm run dev:serve` → http://localhost:3000/test/visibility-gpu/.
@@ -18,7 +23,9 @@
 import { NullGraph, Camera } from '../../dist/index.js';
 import {
     VisibilitySystem, InstanceBuffer, extractFrustumPlanes, sphereInFrustum, worldSphereFromModel, INSTANCE_SOURCE_INDEX_OFFSET,
+    HiZPyramid, hiZMipCount, hiZMipSize,
 } from '../../dist/visibility.js';
+import { buildPyramid } from '../fixtures/hiz-mirror.mjs';
 import { MegabufferBuilder, Primitives, StandardLayout } from '../../dist/geometry.js';
 import { mat4 } from 'gl-matrix';
 import { harnessEnv } from '../gpu/harness-env.mjs';
@@ -89,10 +96,11 @@ async function readArgs(batch) {
     return out;
 }
 
-async function readColor(texture) {
-    const read = device.createBuffer({ size: S * S * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+/** An rgba8 target's pixels. `w · 4` must be a multiple of 256 (copyTextureToBuffer's row alignment). */
+async function readColor(texture, w = S, h = S) {
+    const read = device.createBuffer({ size: w * h * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const enc = device.createCommandEncoder();
-    enc.copyTextureToBuffer({ texture }, { buffer: read, bytesPerRow: S * 4 }, [S, S]);
+    enc.copyTextureToBuffer({ texture }, { buffer: read, bytesPerRow: w * 4 }, [w, h]);
     device.queue.submit([enc.finish()]);
     await read.mapAsync(GPUMapMode.READ);
     const px = new Uint8Array(read.getMappedRange().slice(0));
@@ -100,10 +108,10 @@ async function readColor(texture) {
     return px;
 }
 
-/** An offscreen scene pass with a SAMPLABLE depth target — what Hi-Z builds from. */
-function makeTargets(name) {
-    const color = device.createTexture({ size: [S, S], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-    const depth = device.createTexture({ size: [S, S], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+/** An offscreen scene pass with a SAMPLABLE depth target — what Hi-Z builds from. S × S unless sized. */
+function makeTargets(name, w = S, h = S) {
+    const color = device.createTexture({ size: [w, h], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const depth = device.createTexture({ size: [w, h], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     const depthView = depth.createView();
     const pass = engine.createPass({
         name, isMainScreenPass: false,
@@ -462,6 +470,177 @@ const LOCAL_BOUNDS = { [SPHERE]: [0, 0, 0, 0.5], [CUBE]: [0, 0, 0, Math.sqrt(3) 
     vis.destroy();
     t.color.destroy(); t.depth.destroy();
     engine.clearPasses();
+}
+
+// ---------------------------------------------------------------------------
+// V8–V11 — the Hi-Z pyramid made conservative (docs/visibility-hiz-design.md §10, H1)
+// ---------------------------------------------------------------------------
+const hs0Mega = new MegabufferBuilder(StandardLayout.strideFloats);
+for (const name of ['sphereA', 'sphereB', 'sphereC']) hs0Mega.addMesh(name, sphereGeo.vertices, sphereGeo.indices);
+hs0Mega.addMesh('cube', cubeGeo.vertices, cubeGeo.indices);
+hs0Mega.addMesh('wallL', cubeGeo.vertices, cubeGeo.indices);
+const HS0_WALL = 3, HS0_LEFT_WALL = 4;
+
+/** A column-major translate × scale. */
+const trs = (x, y, z, sx, sy, sz) => new Float32Array([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, sz, 0, x, y, z, 1]);
+
+/**
+ * HS0's scene (visibility-hiz-design.md, Results), the over-culling made a test. A wall over the right half of the
+ * view at z = −5, and 11 rows of spheres at z = −20 in three groups, each its own mesh so each is counted alone: A at
+ * x −16…−12 and B at −7…−3 in the open, C at 3…15 behind the wall. Frustum-only draws 33 / 33 / 66; Hi-Z must draw
+ * 33 / 33 / 0 once it has a frame of depth. Today's pyramid read level 0's depth at twice its texel's place, so B's
+ * texels held the wall's depth, and B was culled (F1). With `split`, the view is drawn into the right half of a
+ * 2W × H depth with `hizRect` (0.5, 1, 0.5, 0), and a wall nearer than everything fills the left half: a test that
+ * read the view's uv across the whole depth would find that wall, and cull A and B (F5).
+ * Returns the draws [A, B, C] of three frames, and the WebGPU errors the frames raised.
+ */
+async function hs0Scene(W, H, { hiZ = true, split = false } = {}) {
+    const TW = split ? 2 * W : W;
+    device.pushErrorScope('validation');
+    device.pushErrorScope('out-of-memory');
+    const t = makeTargets(`HS0 ${W}x${H}${split ? ' split' : ''}`, TW, H);
+    const vis = new VisibilitySystem(engine, { maxInstances: 256, ...(hiZ ? { hiZ: { depthSource: t.depthView, width: TW, height: H } } : {}) });
+    vis.setGeometry(hs0Mega);
+    const view = split ? { viewport: [W, 0, W, H], hizRect: [0.5, 1, 0.5, 0], screenSize: [W, H] } : {};
+    const groups = ['sphereA', 'sphereB', 'sphereC'].map((name, i) => vis.createInstanceDrawBatch(t.pass, name, i, view));
+    vis.createInstanceDrawBatch(t.pass, 'cube', HS0_WALL, view);
+    if (split) vis.createInstanceDrawBatch(t.pass, 'wallL', HS0_LEFT_WALL, { viewport: [0, 0, W, H], occlusion: false });
+
+    const rows = [-15, -12, -9, -6, -3, 0, 3, 6, 9, 12, 15];
+    const columns = [[-16, -14, -12], [-7, -5, -3], [3, 5, 7, 9, 12, 15]];
+    const buf = new InstanceBuffer(2 + 11 * 12);
+    let n = 0;
+    buf.write(n++, trs(15, 0, -5, 30, 60, 1), LOCAL_BOUNDS[CUBE], HS0_WALL);
+    columns.forEach((xs, g) => { for (const x of xs) for (const y of rows) buf.write(n++, trs(x, y, -20, 1, 1, 1), LOCAL_BOUNDS[SPHERE], g); });
+    if (split) buf.write(n++, trs(0, 0, 6, 100, 100, 1), LOCAL_BOUNDS[CUBE], HS0_LEFT_WALL);
+    vis.setInstances(buf.data, n);
+
+    const camera = new Camera(60, W / H, 0.1, 200);
+    camera.updateView([0, 0, 12], [0, 0, 0]);
+    engine.updateCamera(camera);
+    const frames = [];
+    for (let f = 0; f < 3; f++) {
+        vis.upload();
+        engine.render([...vis.getComputeStages(), t.pass]);
+        frames.push(await Promise.all(groups.map(async (b) => (await readArgs(b))[1])));
+    }
+    if (W === S && hiZ) await saveImage(split ? 'visibility-v11-split' : 'visibility-v8-hs0', await readColor(t.color, TW, H), TW, H);
+    vis.destroy();
+    t.color.destroy(); t.depth.destroy();
+    engine.clearPasses();
+    const errors = [await device.popErrorScope(), await device.popErrorScope()].filter(Boolean).map(e => e.message.split('\n')[0]);
+    return { frames, errors };
+}
+const drawn = (counts) => `A ${counts[0]}, B ${counts[1]}, C ${counts[2]}`;
+const settled = ({ frames }) => frames.slice(1).every(c => c[0] === 33 && c[1] === 33 && c[2] === 0);
+
+for (const [W, H] of [[S, S], [1366, 768]]) {
+    const frustum = await hs0Scene(W, H, { hiZ: false });
+    const hiz = await hs0Scene(W, H);
+    check(`V8: at ${W}×${H}, Hi-Z draws the spheres in the open and culls those behind the wall (33 / 33 / 0)`,
+        frustum.frames.every(c => c[0] === 33 && c[1] === 33 && c[2] === 66) && hiz.frames[0].join() === '33,33,66' && settled(hiz) &&
+        frustum.errors.length === 0 && hiz.errors.length === 0,
+        `frustum-only: ${frustum.frames.map(drawn).join(' | ')} (want 33 / 33 / 66); ` +
+        `Hi-Z: ${hiz.frames.map(drawn).join(' | ')} (want 33 / 33 / 66 with no history, then 33 / 33 / 0). If B is culled, level 0 ` +
+        `reads the wrong depth pixels (F1); if C is drawn, nothing culls${[...frustum.errors, ...hiz.errors].map(e => `; WebGPU: ${e}`).join('')}`);
+}
+{
+    const r = await hs0Scene(1920, 1080);
+    check('V9: at 1920×1080 the pyramid is allocated, with no WebGPU error, and draws 33 / 33 / 0',
+        r.errors.length === 0 && settled(r),
+        `${r.frames.map(drawn).join(' | ')}; ${r.errors.length} WebGPU error(s)${r.errors.map(e => `: ${e}`).join('')}. ` +
+        'A level count above WebGPU\'s limit for the size refuses the texture, and the frame draws nothing (F2)');
+}
+
+// V10 — a seeded depth image, written through frag_depth at 1366 × 768: every level of the GPU's pyramid is the
+// mirror's (test/fixtures/hiz-mirror.mjs), built from the same depth read back, bit for bit. A max does not round, so
+// any difference is a texel reading the wrong pixels or missing one.
+{
+    const W = 1366, H = 768;
+    const depth = device.createTexture({ size: [W, H], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    const module = device.createShaderModule({ code: /* wgsl */ `
+        @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+            let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+            return vec4<f32>(p * 2.0 - 1.0, 0.5, 1.0);
+        }
+        fn hash(v: vec2<u32>) -> u32 {
+            var h = (v.x * 0x9E3779B1u) ^ (v.y * 0x85EBCA77u);
+            h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+            h = (h ^ (h >> 12u)) * 0x297A2D39u;
+            return h ^ (h >> 15u);
+        }
+        @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth) f32 {
+            return f32(hash(vec2<u32>(pos.xy)) >> 8u) / 16777216.0;
+        }` });
+    const pipeline = device.createRenderPipeline({
+        layout: 'auto', vertex: { module, entryPoint: 'vs' }, fragment: { module, entryPoint: 'fs', targets: [] },
+        depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
+    });
+    const enc = device.createCommandEncoder();
+    const pass = enc.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+    pass.setPipeline(pipeline);
+    pass.draw(3);
+    pass.end();
+    device.queue.submit([enc.finish()]);
+
+    const pyramid = new HiZPyramid(engine);
+    pyramid.configure(depth.createView(), W, H);
+    engine.render(pyramid.getBuildStages());
+
+    /** One level of a texture, through a compute stage: neither the pyramid nor the depth has COPY_SRC. */
+    async function readLevel(view, w, h, level, isDepth) {
+        const bytes = w * h * 4;
+        const out = device.createBuffer({ size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
+        const read = device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        const code = /* wgsl */ `
+            @group(0) @binding(0) var src: ${isDepth ? 'texture_depth_2d' : 'texture_2d<f32>'};
+            @group(0) @binding(1) var<storage, read_write> dst: array<f32>;
+            @compute @workgroup_size(8, 8) fn cs(@builtin(global_invocation_id) g: vec3<u32>) {
+                if (g.x >= ${w}u || g.y >= ${h}u) { return; }
+                dst[g.y * ${w}u + g.x] = textureLoad(src, g.xy, ${level})${isDepth ? '' : '.r'};
+            }`;
+        const p = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code }), entryPoint: 'cs' } });
+        const bg = device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [{ binding: 0, resource: view }, { binding: 1, resource: { buffer: out } }] });
+        const e = device.createCommandEncoder();
+        const cp = e.beginComputePass();
+        cp.setPipeline(p); cp.setBindGroup(0, bg); cp.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8)); cp.end();
+        e.copyBufferToBuffer(out, 0, read, 0, bytes);
+        device.queue.submit([e.finish()]);
+        await read.mapAsync(GPUMapMode.READ);
+        const data = new Float32Array(read.getMappedRange().slice(0));
+        read.unmap(); read.destroy(); out.destroy();
+        return data;
+    }
+
+    const source = await readLevel(depth.createView(), W, H, 0, true);
+    const mirror = buildPyramid(source, W, H);
+    const rows = [];
+    let differing = 0, texels = 0;
+    for (let L = 0; L < hiZMipCount(W, H); L++) {
+        const [w, h] = hiZMipSize(W, H, L);
+        const gpu = new Uint32Array((await readLevel(pyramid.view, w, h, L, false)).buffer);
+        const cpu = new Uint32Array(mirror[L].data.buffer);
+        let diff = 0;
+        for (let i = 0; i < gpu.length; i++) if (gpu[i] !== cpu[i]) diff++;
+        differing += diff; texels += gpu.length;
+        if (diff) rows.push(`level ${L} (${w}×${h}): ${diff} differ`);
+    }
+    const distinct = new Set(source).size;
+    check('V10: every level of the GPU\'s pyramid over a seeded depth equals the mirror\'s, bit for bit',
+        differing === 0 && texels > 0 && distinct > W * H / 2,
+        `${hiZMipCount(W, H)} levels, ${texels} texels: ${differing} differ${rows.length ? ` (${rows.join('; ')})` : ''}; ` +
+        `the depth has ${distinct} distinct values over ${W * H} pixels`);
+    pyramid.destroy();
+    depth.destroy();
+    engine.clearPasses();
+}
+
+{
+    const r = await hs0Scene(S, S, { split: true });
+    check('V11: a view drawn into the right half of its depth reads only its half (hizRect), and draws 33 / 33 / 0',
+        r.errors.length === 0 && settled(r),
+        `${r.frames.map(drawn).join(' | ')}${r.errors.map(e => `; WebGPU: ${e}`).join('')}. If A and B are culled, the taps ` +
+        'read the view\'s uv across the whole depth and found the wall in the left half (F5)');
 }
 
 await finish('All visibility GPU tests passed.');

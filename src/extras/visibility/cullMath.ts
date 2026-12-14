@@ -202,27 +202,53 @@ export function coneIsBackfacing(
 }
 
 // ---------------------------------------------------------------------------
-// Hi-Z mip level selection (design doc §6.4).
+// The Hi-Z pyramid's sizes and level selection (docs/visibility-hiz-design.md §5, §6.2, §8).
 // ---------------------------------------------------------------------------
 
+/** The largest power of two ≤ v, for an integer v ≥ 1 (exact: no log2 rounding). */
+const prevPow2 = (v: number): number => 2 ** (31 - Math.clz32(v));
+
 /**
- * The pyramid level whose texel footprint covers a screen-space sphere of `sizePx` pixels:
- * `ceil(log2(max(sizePx, 1)))`, clamped to `[0, maxLevel]`.
+ * Level 0 of the Hi-Z pyramid over a `width`×`height` depth source (visibility-hiz-design.md §6.2):
+ * each side is `prevPow2(side)` or half of it, the pair whose texels are nearest square, ties to
+ * the larger. A texel then spans 1 to 4 depth pixels on each axis, and halving a power of two
+ * never drops a row or column (F3). 1920 × 1080 gives 1024 × 512; a square power of two is itself.
  */
-export function hiZLevelForFootprint(sizePx: number, maxLevel: number): number {
-    const level = Math.ceil(Math.log2(Math.max(sizePx, 1)));
+export function hiZBaseSize(width: number, height: number): [number, number] {
+    const w = Math.max(1, Math.floor(width)), h = Math.max(1, Math.floor(height));
+    const pw = prevPow2(w), ph = prevPow2(h);
+    let best: [number, number] = [pw, ph], skew = Infinity;
+    for (const bw of [pw, Math.max(1, pw / 2)]) {
+        for (const bh of [ph, Math.max(1, ph / 2)]) {
+            const s = Math.abs(Math.log2((w / bw) / (h / bh)));
+            if (s < skew || (s === skew && bw * bh > best[0] * best[1])) { best = [bw, bh]; skew = s; }
+        }
+    }
+    return best;
+}
+
+/**
+ * The pyramid level whose texels cover a footprint `size` level-0 texels wide on its wider axis:
+ * `ceil(log2(max(size, 1)))`, clamped to `[0, maxLevel]`. Computed in integers, as the WGSL does
+ * (`firstLeadingBit(n − 1) + 1` for `n = ceil(size)`), because a float log2 can round across an
+ * integer at an exact power of two.
+ */
+export function hiZLevelForFootprint(size: number, maxLevel: number): number {
+    const n = Math.min(Math.ceil(Math.max(size, 1)), 2 ** 31);
+    const level = n <= 1 ? 0 : 32 - Math.clz32(n - 1);
     return Math.min(Math.max(level, 0), maxLevel);
 }
 
-/** Number of mip levels in a Hi-Z pyramid for a `width`×`height` depth source (§5.1). */
+/** Number of levels of the Hi-Z pyramid over a `width`×`height` depth source: down to 1 × 1. */
 export function hiZMipCount(width: number, height: number): number {
-    return Math.ceil(Math.log2(Math.max(width, height))) + 1;
+    const [bw, bh] = hiZBaseSize(width, height);
+    return 32 - Math.clz32(Math.max(bw, bh));
 }
 
-/** Width/height of Hi-Z mip `level` for a `width`×`height` base (floor, min 1). */
+/** Width and height of level `level` of the Hi-Z pyramid over a `width`×`height` depth source (min 1). */
 export function hiZMipSize(width: number, height: number, level: number): [number, number] {
-    const s = Math.pow(2, level);
-    return [Math.max(1, Math.floor(width / s)), Math.max(1, Math.floor(height / s))];
+    const [bw, bh] = hiZBaseSize(width, height), s = 2 ** level;
+    return [Math.max(1, Math.floor(bw / s)), Math.max(1, Math.floor(bh / s))];
 }
 
 // ---------------------------------------------------------------------------

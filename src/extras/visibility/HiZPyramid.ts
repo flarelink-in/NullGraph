@@ -1,9 +1,12 @@
 // src/extras/visibility/HiZPyramid.ts
 //
-// The Hi-Z depth pyramid (docs/visibility-design.md §5): an r32float mip chain where each texel
-// holds the MAX (farthest) depth of the 2×2 region below it. Built once per frame from the
-// app's samplable depth source (LAST frame's depth, single-phase §5.2), then read by the cull
-// shaders' occlusion test.
+// The Hi-Z depth pyramid (docs/visibility-design.md §5, made conservative by
+// docs/visibility-hiz-design.md §6): an r32float mip chain whose texels hold the MAX (farthest)
+// depth below them. Level 0's sides are powers of two, `hiZBaseSize` (1024 × 512 over 1920 × 1080),
+// and each of its texels takes the max over every depth pixel it touches; each level above takes
+// the max of the 2×2 texels below, which drops nothing because every side is a power of two.
+// Built once per frame from the app's samplable depth source (LAST frame's depth, single-phase
+// §5.2), then read by the cull shaders' occlusion test.
 //
 // r32float is core WebGPU as both a write-only storage texture and an unfilterable
 // `texture_2d<f32>` (textureLoad), so no optional feature is required. The build is a chain of
@@ -12,7 +15,7 @@
 
 import { NullGraph, ComputeStageNode } from '../../core';
 import { buildHiZMipWGSL } from './visibilityShaders';
-import { hiZMipCount, hiZMipSize } from './cullMath';
+import { hiZBaseSize, hiZMipCount, hiZMipSize } from './cullMath';
 
 export class HiZPyramid {
     /** The pyramid texture (r32float, TEXTURE_BINDING | STORAGE_BINDING). */
@@ -44,7 +47,8 @@ export class HiZPyramid {
      * (Re)allocate the pyramid for a depth source of `width`×`height` and build the per-mip
      * compute stages that fill it from `depthSource`. Called by the VisibilitySystem when Hi-Z
      * is enabled and again on resize. The previous configure's stages are removed from the engine (1.3.1:
-     * they were left there, one per mip per resize).
+     * they were left there, one per mip per resize). The texture is `hiZBaseSize(width, height)`,
+     * with `hiZMipCount(width, height)` levels: WebGPU's limit for that size, at every size.
      */
     public configure(depthSource: GPUTextureView, width: number, height: number): void {
         this.width = Math.max(1, width);
@@ -55,7 +59,7 @@ export class HiZPyramid {
         if (this.texture) this.texture.destroy();
         this.texture = this.device.createTexture({
             label: 'NullGraph_HiZPyramid',
-            size: [this.width, this.height],
+            size: hiZBaseSize(this.width, this.height),
             format: 'r32float',
             mipLevelCount: this.mipLevels,
             usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,

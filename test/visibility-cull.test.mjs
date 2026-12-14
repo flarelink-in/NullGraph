@@ -5,9 +5,11 @@
 // binding-usage invariant that `layout: 'auto'` relies on).
 //   npm run build:lib && node test/visibility-cull.test.mjs
 import { mat4 } from 'gl-matrix';
+import { WgslReflect } from '../node_modules/wgsl_reflect/wgsl_reflect.module.js';
+import { level0Span, buildPyramid, pyramidData, hizTaps, hizVerdict } from './fixtures/hiz-mirror.mjs';
 import {
     extractFrustumPlanes, sphereInFrustum, worldSphereFromModel, coneIsBackfacing,
-    hiZLevelForFootprint, hiZMipCount, hiZMipSize, selectLod, projectedErrorPx,
+    hiZBaseSize, hiZLevelForFootprint, hiZMipCount, hiZMipSize, selectLod, projectedErrorPx,
     InstanceBuffer, INSTANCE_FLOATS, LOD_AUTO,
     buildHiZMipWGSL, buildInstanceCullWGSL, buildMeshletInstanceCullWGSL,
     buildMeshletCullWGSL, buildInstanceDrawWGSL, buildMeshletDrawWGSL,
@@ -103,14 +105,216 @@ check('U3: hiZLevelForFootprint picks ceil(log2(sizePx)), clamped', () => {
     assertEq(hiZLevelForFootprint(10000, 10), 10, 'clamped to maxLevel');
     assertEq(hiZLevelForFootprint(0, 10), 0, 'sizePx 0 → level 0');
 });
+// Re-pinned 2026-12-06 (docs/visibility-hiz-design.md H1): the pyramid over 1920 × 1080 is 1024 × 512 with 11 levels.
+// It was 1920 × 1080 with 12, one level more than WebGPU allows for that size, so it was never allocated (F2).
 check('U3b: hiZMipCount / hiZMipSize', () => {
-    assertEq(hiZMipCount(1920, 1080), 12, '1920×1080 mip count'); // ceil(log2(1920))=11, +1 = 12
-
+    assertEq(hiZMipCount(1920, 1080), 11, '1920×1080 mip count (1024 × 512: log2 1024 + 1)');
     assertEq(hiZMipCount(8, 8), 4, '8×8 mip count');
     const [w1, h1] = hiZMipSize(1920, 1080, 1);
-    assertEq(w1, 960, 'mip1 w'); assertEq(h1, 540, 'mip1 h');
-    const [w4] = hiZMipSize(1920, 1080, 4);
-    assertEq(w4, 120, 'mip4 w (floor)');
+    assertEq(w1, 512, 'mip1 w'); assertEq(h1, 256, 'mip1 h');
+    const [w4, h4] = hiZMipSize(1920, 1080, 4);
+    assertEq(w4, 64, 'mip4 w'); assertEq(h4, 32, 'mip4 h');
+});
+
+// === HZ: the Hi-Z pyramid made conservative (docs/visibility-hiz-design.md §10, H1) ==========================
+// HZ2, HZ3 and HZ3b run on the mirror (test/fixtures/hiz-mirror.mjs); visibility-gpu's V10 pins the GPU's pyramid to it,
+// bit for bit. Each check also runs the broken version it guards against, and requires it to fail.
+const isPow2 = (v) => Number.isInteger(v) && v >= 1 && (v & (v - 1)) === 0;
+/** WebGPU's most levels for a texture of side `m`: halvings down to 1, plus one (the spec's maximum mipLevelCount). */
+const webgpuLevels = (m) => { let n = 1; for (; m > 1; m = Math.floor(m / 2)) n++; return n; };
+
+check('HZ1: every size gets power-of-two sides, at most 4 pixels a texel, and WebGPU\'s own level count (P1)', () => {
+    for (const [W, H, pw, ph, n] of [[1920, 1080, 1024, 512, 11], [1366, 768, 1024, 512, 11], [1280, 720, 1024, 512, 11],
+        [2560, 1440, 2048, 1024, 12], [3840, 2160, 2048, 1024, 12], [1000, 600, 512, 256, 10], [1080, 1920, 512, 1024, 11],
+        [4096, 4096, 4096, 4096, 13], [8, 8, 8, 8, 4], [1, 1, 1, 1, 1]]) {
+        const [bw, bh] = hiZBaseSize(W, H);
+        assert(bw === pw && bh === ph && hiZMipCount(W, H) === n,
+            `${W}×${H}: ${bw}×${bh} with ${hiZMipCount(W, H)} levels, want ${pw}×${ph} with ${n} (§6.2's table)`);
+    }
+    let sizes = 0;
+    const bad = [];
+    for (const side of [1, 2, 3, 600, 1080, 2160, 4095, 4096]) {
+        for (let other = 1; other <= 4096; other++) {
+            for (const [W, H] of [[other, side], [side, other]]) {
+                sizes++;
+                const [bw, bh] = hiZBaseSize(W, H), n = hiZMipCount(W, H);
+                let halves = true;
+                for (let L = 0; L < n; L++) {
+                    const [w, h] = hiZMipSize(W, H, L);
+                    if (w !== Math.max(1, bw / 2 ** L) || h !== Math.max(1, bh / 2 ** L)) halves = false;
+                }
+                const last = hiZMipSize(W, H, n - 1);
+                if (!(isPow2(bw) && isPow2(bh) && bw <= W && bh <= H && W / bw < 4 && H / bh < 4 &&
+                    n === webgpuLevels(Math.max(bw, bh)) && halves && last[0] === 1 && last[1] === 1)) {
+                    bad.push(`${W}×${H}: ${bw}×${bh}, ${n} levels (WebGPU allows ${webgpuLevels(Math.max(bw, bh))})`);
+                }
+            }
+        }
+    }
+    assert(bad.length === 0, `${bad.length} of ${sizes} sizes break P1, e.g. ${bad.slice(0, 4).join('; ')}`);
+});
+
+check('HZ2: every texel holds exactly the depth pixels its span meets, at every level (P2, §6.3)', () => {
+    // A pixel x meets texel t's span [t/D, (t+1)/D) of a side of S pixels iff x·D < (t+1)·S and (x+1)·D > t·S: integers,
+    // independent of the kernel's formula. `missing` breaks P2 (a visible object can be culled); `extra` would only cost
+    // culling, and §6.3 claims there is none.
+    const compare = (W, H, span) => {
+        const data = pyramidData(W, H, span);
+        let missing = 0, extra = 0;
+        for (const [axis, S] of [[data.x, W], [data.y, H]]) {
+            for (const level of axis) {
+                const D = level.length;
+                level.forEach(([lo, hi], t) => {
+                    const from = Math.max(0, Math.min(lo, Math.floor((t * S) / D)) - 2);
+                    const to = Math.min(S - 1, Math.max(hi, Math.ceil(((t + 1) * S) / D)) + 2);
+                    for (let x = from; x <= to; x++) {
+                        const meets = x * D < (t + 1) * S && (x + 1) * D > t * S, held = x >= lo && x <= hi;
+                        if (meets && !held) missing++;
+                        if (held && !meets) extra++;
+                    }
+                });
+            }
+        }
+        return { missing, extra };
+    };
+    for (const [W, H] of [[1920, 1080], [1366, 768], [1280, 720], [1000, 600], [1080, 1920], [37, 23], [1, 1], [1, 4096]]) {
+        const r = compare(W, H, level0Span);
+        assert(r.missing === 0 && r.extra === 0, `${W}×${H}: ${r.missing} pixels missing from texels whose span they meet, ${r.extra} extra`);
+    }
+    // The inverted case (M2 in the mirror): hi rounded down drops the last pixel a texel only partly covers.
+    const floorHi = (i, S, D) => [Math.floor((i * S) / D), Math.min(Math.floor(((i + 1) * S) / D), S) - 1];
+    const m2 = compare(1920, 1080, floorHi);
+    assert(m2.missing > 0, `with hi rounded down, P2 must break at 1920×1080, and nothing went missing: the check is vacuous`);
+});
+
+/** HS1's model of today's pyramid with only F1 and F2 fixed (A1): level 0 a 1:1 copy, sides floor-halved (F3 kept), the
+ * level from the footprint in pixels across max(W, H), and each level's texels mapped with its own size. */
+function todayFixedA1(W, H) {
+    const count = webgpuLevels(Math.max(W, H)), side = (n, L) => Math.max(1, Math.floor(n / 2 ** L));
+    return {
+        build(depth) {
+            const levels = [{ w: W, h: H, data: Float32Array.from(depth) }];
+            for (let L = 1; L < count; L++) {
+                const p = levels[L - 1], w = side(W, L), h = side(H, L), data = new Float32Array(w * h);
+                for (let j = 0; j < h; j++) {
+                    for (let i = 0; i < w; i++) {
+                        const xa = Math.min(2 * i, p.w - 1), xb = Math.min(2 * i + 1, p.w - 1);
+                        const ya = Math.min(2 * j, p.h - 1) * p.w, yb = Math.min(2 * j + 1, p.h - 1) * p.w;
+                        data[j * w + i] = Math.max(p.data[ya + xa], p.data[ya + xb], p.data[yb + xa], p.data[yb + xb]);
+                    }
+                }
+                levels.push({ w, h, data });
+            }
+            return levels;
+        },
+        taps(uvMin, uvMax) {
+            const px = Math.max(uvMax[0] - uvMin[0], uvMax[1] - uvMin[1]) * Math.max(W, H);
+            const level = Math.min(Math.max(Math.ceil(Math.log2(Math.max(px, 1))), 0), count - 1);
+            const w = side(W, level), h = side(H, level);
+            const texel = (uv) => [Math.min(Math.floor(uv[0] * w), w - 1), Math.min(Math.floor(uv[1] * h), h - 1)];
+            return { level, t0: texel(uvMin), t1: texel(uvMax) };
+        },
+    };
+}
+
+/** The mirror of the H1 pyramid and test, as a model for {@link sweepHiZ}. */
+function mirrorModel(W, H) {
+    const base = hiZBaseSize(W, H), maxLevel = hiZMipCount(W, H) - 1;
+    return { build: (depth) => buildPyramid(depth, W, H), taps: (uvMin, uvMax) => hizTaps(uvMin, uvMax, base, maxLevel), data: pyramidData(W, H) };
+}
+
+/**
+ * HS1's sweep (docs/visibility-hiz-design.md, Results): 12 scenes of a wall at depth 0.4–0.6 with 14 holes (depth 1, the
+ * sky) of 6 px to 8 % of the view, and 3,000 square footprints each, 2 px to 6 % of the width, of objects whose nearest
+ * depth is 0.75. A footprint is clamped to the view and rounded to f32 as the shader's is; the pixels it touches are
+ * counted exactly from those values. An object is possibly visible iff a touched pixel is at least as far as it.
+ */
+function sweepHiZ(W, H, model) {
+    let seed = 12345;
+    const rnd = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 4294967296);
+    const clamp01 = (u) => Math.fround(Math.min(Math.max(u, 0), 1));
+    const st = { footprints: 0, visible: 0, hidden: 0, missing: 0, visibleCulled: 0, hiddenCulled: 0 };
+    const near = 0.75;
+    for (let s = 0; s < 12; s++) {
+        const d = new Float32Array(W * H).fill(0.4 + 0.2 * rnd());
+        for (let k = 0; k < 14; k++) {
+            const x0 = Math.floor(rnd() * W), y0 = Math.floor(rnd() * H);
+            const w = 6 + Math.floor(rnd() * 0.08 * W), h = 6 + Math.floor(rnd() * 0.08 * H);
+            for (let y = y0; y < Math.min(H, y0 + h); y++) d.fill(1, y * W + x0, y * W + Math.min(W, x0 + w));
+        }
+        const levels = model.build(d);
+        for (let t = 0; t < 3000; t++) {
+            const side = 2 + rnd() * 0.06 * W, cx = rnd() * W, cy = rnd() * H;
+            const uvMin = [clamp01((cx - side / 2) / W), clamp01((cy - side / 2) / H)];
+            const uvMax = [clamp01((cx + side / 2) / W), clamp01((cy + side / 2) / H)];
+            const px = [Math.floor(uvMin[0] * W), Math.min(W - 1, Math.floor(uvMax[0] * W))];
+            const py = [Math.floor(uvMin[1] * H), Math.min(H - 1, Math.floor(uvMax[1] * H))];
+            let truth = 0;
+            for (let y = py[0]; y <= py[1]; y++) for (let x = px[0]; x <= px[1]; x++) truth = Math.max(truth, d[y * W + x]);
+            const visible = near <= truth;
+            st.footprints++;
+            if (visible) st.visible++; else st.hidden++;
+            const tap = model.taps(uvMin, uvMax);
+            if (model.data) {
+                // The four corners read every texel of [t0, t1] when it spans at most two per axis; their data must hold
+                // every touched pixel.
+                const holds = (axis, t0, t1, [lo, hi]) => t1 - t0 <= 1 && axis[t0][0] <= lo && axis[t1][1] >= hi;
+                if (!holds(model.data.x[tap.level], tap.t0[0], tap.t1[0], px) || !holds(model.data.y[tap.level], tap.t0[1], tap.t1[1], py)) st.missing++;
+            }
+            const { culled } = hizVerdict(levels, tap, near);
+            if (culled && visible) st.visibleCulled++;
+            if (culled && !visible) st.hiddenCulled++;
+        }
+    }
+    return st;
+}
+
+check('HZ3: the mirror reads every touched pixel, culls no visible object and at least 80 % of hidden ones (§2\'s invariant)', () => {
+    for (const [W, H] of [[1920, 1080], [1366, 768]]) {
+        const r = sweepHiZ(W, H, mirrorModel(W, H)), share = r.hiddenCulled / r.hidden;
+        assert(r.missing === 0 && r.visibleCulled === 0 && share >= 0.8,
+            `${W}×${H}, ${r.footprints} footprints: ${r.missing} with a touched pixel unread, ${r.visibleCulled} of ` +
+            `${r.visible} visible culled, ${(100 * share).toFixed(1)} % of ${r.hidden} hidden culled (want 0, 0, ≥ 80 %)`);
+        // The inverted case: today's pyramid with only the level count and the 2·dst read fixed still culls visible objects.
+        const a1 = sweepHiZ(W, H, todayFixedA1(W, H));
+        assert(a1.visibleCulled > 0, `${W}×${H}: the A1 pyramid culled no visible object, so this sweep cannot see F3: it is vacuous`);
+        console.log(`        ${W}×${H}: ${r.footprints} footprints; ${r.visible} visible, none culled; ` +
+            `${(100 * share).toFixed(1)} % of ${r.hidden} hidden culled. A1: ${a1.visibleCulled} visible culled`);
+    }
+});
+
+check('HZ3b: a footprint rounded across a texel edge is read one level up, so the pixel between is not missed (§8, step 4)', () => {
+    // At 1920 × 1080, level 0 is 1024 × 512. u runs from (1 − 2⁻²⁴)/256 to 2/256: in level-2 texels, from just under 1 to
+    // exactly 2. Its extent, 2⁻⁸·(1 + 2⁻²⁴), rounds in f32 to 2⁻⁸, which is 4 level-0 texels: level 2 is chosen, where it
+    // touches texels 0, 1 and 2, and the corners would read only 0 and 2.
+    const W = 1920, H = 1080, base = hiZBaseSize(W, H), maxLevel = hiZMipCount(W, H) - 1;
+    const uvMin = [(1 - 2 ** -24) / 256, 0.5], uvMax = [2 / 256, 0.5];
+    const without = hizTaps(uvMin, uvMax, base, maxLevel, { gapCheck: false });
+    const checked = hizTaps(uvMin, uvMax, base, maxLevel);
+    assert(without.level === 2 && without.t0[0] === 0 && without.t1[0] === 2,
+        `without the check: level ${without.level}, texels ${without.t0[0]}…${without.t1[0]} (want level 2, texels 0…2)`);
+    assert(checked.level === 3 && checked.t0[0] === 0 && checked.t1[0] === 1,
+        `with it: level ${checked.level}, texels ${checked.t0[0]}…${checked.t1[0]} (want level 3, texels 0…1)`);
+    // Level 2's texel 1 alone holds pixels 8–14 (texel 0 holds 0–7, texel 2 holds 15–22), and the footprint touches 7–15.
+    // A hole there makes the object visible: kept with the check, culled without it.
+    const depth = new Float32Array(W * H).fill(0.5);
+    for (let y = 0; y < H; y++) depth.fill(1, y * W + 8, y * W + 15);
+    const levels = buildPyramid(depth, W, H);
+    const kept = hizVerdict(levels, checked, 0.75), lost = hizVerdict(levels, without, 0.75);
+    assert(!kept.culled && lost.culled, `with the check culled=${kept.culled} (occ ${kept.occ}); without it culled=${lost.culled} (occ ${lost.occ})`);
+});
+
+check('HZ5: hiZLevelForFootprint is ⌈log2 e⌉ exactly, at and around every power of two', () => {
+    for (const [e, want] of [[0, 0], [1, 0], [2, 1], [3, 2]]) assertEq(hiZLevelForFootprint(e, 20), want, `e = ${e}`);
+    for (let k = 0; k <= 12; k++) {
+        const p = 2 ** k;
+        assertEq(hiZLevelForFootprint(p, 20), k, `e = 2^${k}`);
+        assertEq(hiZLevelForFootprint(p + 2 ** -20, 20), k + 1, `e = 2^${k} + 2^-20`);
+        assertEq(hiZLevelForFootprint(p - 2 ** -20, 20), k, `e = 2^${k} − 2^-20`);
+        // The next double above 2^k: a float ⌈log2⌉ gives k from k = 4 on, since log2 rounds back to the integer.
+        assertEq(hiZLevelForFootprint(p * (1 + Number.EPSILON), 20), k + 1, `e = the next double above 2^${k}`);
+    }
+    assertEq(hiZLevelForFootprint(5000, 12), 12, 'clamped to maxLevel');
 });
 
 // === U4: cone sign (real cone from MeshletBuilder) =========================
@@ -261,6 +465,26 @@ check('WGSL: all generated modules are structurally valid', () => {
     validateWGSL('meshlet cull (no cone)', buildMeshletCullWGSL({ cone: false }), ['cs_main']);
     validateWGSL('instance draw', buildInstanceDrawWGSL(), ['vs_main', 'fs_main']);
     validateWGSL('meshlet draw', buildMeshletDrawWGSL({ strideFloats: 8 }), ['vs_main', 'fs_main']);
+});
+
+check('HZ6: the pyramid\'s two kernels and the three occlusion culls parse, with their bindings unchanged', () => {
+    const at = (code, name) => {
+        const r = new WgslReflect(code), v = [...r.textures, ...r.storage, ...r.uniforms].find(b => b.name === name);
+        return v ? `@group(${v.group}) @binding(${v.binding})` : 'absent';
+    };
+    for (const [label, code, name, want] of [
+        ['level 0', buildHiZMipWGSL(true), 'srcDepth', '@group(0) @binding(0)'],
+        ['level 0', buildHiZMipWGSL(true), 'dstMip', '@group(0) @binding(1)'],
+        ['levels ≥ 1', buildHiZMipWGSL(false), 'srcMip', '@group(0) @binding(0)'],
+        ['levels ≥ 1', buildHiZMipWGSL(false), 'dstMip', '@group(0) @binding(1)'],
+        ['instance cull', buildInstanceCullWGSL({ occlusion: true }), 'hiz', '@group(0) @binding(5)'],
+        ['meshlet cull', buildMeshletCullWGSL({ occlusion: true }), 'hiz', '@group(0) @binding(8)'],
+        ['meshlet instance cull', buildMeshletInstanceCullWGSL({ occlusion: true }), 'hiz', '@group(0) @binding(7)'],
+    ]) assertEq(at(code, name), want, `${label}: ${name}`);
+    for (const code of [buildInstanceCullWGSL({ occlusion: true }), buildMeshletCullWGSL({ occlusion: true }), buildMeshletInstanceCullWGSL({ occlusion: true })]) {
+        assert(/occludedByHiZ\(ws\.xyz, ws\.w, camera, params\.hizMaxLevel, hiz, params\.hizRect\)/.test(code),
+            'each cull calls occludedByHiZ without screenSize, which no longer chooses the level');
+    }
 });
 
 console.log(failures === 0 ? '\nAll visibility cull tests passed.' : `\n${failures} test(s) FAILED.`);
