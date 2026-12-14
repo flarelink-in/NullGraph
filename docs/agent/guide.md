@@ -222,6 +222,16 @@ pass `reversedDepth: true`, its `depthFormat` and a depth clear of 0, leave batc
 where a standard engine takes `'less'`), and read depth in post effects through `NG_DEPTH_FAR` and
 `ngViewDistance(d)`. Hi-Z occlusion is refused on a reversed engine for now.
 
+### Many objects in few calls
+
+When hundreds of objects share a pipeline, do not give each its own buffers. Put the meshes in one vertex and one
+index buffer and give each batch its range, `setBatchGeometry(…, { firstIndex, baseVertex })`. Put the per-object
+records in one buffer behind one shared `group0`, and give each batch its `firstInstance`; such a batch has no
+instance storage, so set its `currentInstanceCount` instead of calling `updateBatchData`. Put indirect arguments in
+one buffer at each batch's `indirectOffset`. The engine sets only what changes from one batch to the next. For a pass
+whose batches rarely change, add `bundle` and read `bundleRecords`: one more recording every frame means the bundle
+buys nothing there ([Core](../api/core.md#the-draw-loop-ranges-offsets-a-group-0-of-your-own-and-bundles-136)).
+
 ### WGSL names
 
 Beyond its keywords, WGSL reserves more than a hundred words for future use, and several read like

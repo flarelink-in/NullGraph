@@ -27,6 +27,8 @@ engine binds these groups for you and a mismatch throws at bind-group creation.
   binding 1 is the batch's own instance storage buffer (what `updateBatchData` streams into).
   `storage: false` (1.3.1) binds the camera alone, for a shader that reads no instances; `cameraBuffer`
   replaces the camera for one batch (a shadow cascade's, say).
+  `group0` (1.3.6) gives group 0 yourself, as entries or a group shared by batches of one pipeline: the engine
+  then makes no instance storage, and the records are yours to write ([Core](./core.md#a-group-0-of-your-own)).
 - **Group 1** is the conventional "material" slot. The material classes and
   `createTextureBindGroup` default to group index 1.
 - **Group 2** is the conventional "lights" slot (`LightSystem.applyToBatch` defaults to it).

@@ -1,7 +1,7 @@
 import { Camera } from './Camera';
 import { BufferManager } from './BufferManager';
 import { RenderPassConfig, RenderPassNode } from "./RenderPass";
-import { EngineInitOptions, EngineInitResult, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStageNode, GPUCapabilities, RenderPipelineOptions, PipelineTargets } from "./types";
+import { EngineInitOptions, EngineInitResult, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStageNode, GPUCapabilities, RenderPipelineOptions, PipelineTargets, BatchGeometryRange } from "./types";
 import { NullGraphInitError, messageOf } from './errors';
 import { CAMERA_LAYOUT } from './cameraLayout';
 export * from "./types";
@@ -294,8 +294,14 @@ export class NullGraph {
     // DATA & RESOURCE BINDING
     // =========================================================
 
-    public setBatchGeometry(batch: RenderBatch, vertexBuffer: GPUBuffer, indexBuffer: GPUBuffer, indexCount: number, format: GPUIndexFormat = 'uint16'): void {
-        this.batchManager.setBatchGeometry(batch, vertexBuffer, indexBuffer, indexCount, format);
+    /**
+     * A batch's index and vertex buffers. Given `range` (item 28, TS-10), a direct draw reads its `indexCount`
+     * indices from `range.firstIndex`, each added to `range.baseVertex` (negative allowed): many meshes in one
+     * buffer. The range must fit the index buffer, and an indirect batch, whose arguments carry their own, refuses
+     * one. Without it both are 0.
+     */
+    public setBatchGeometry(batch: RenderBatch, vertexBuffer: GPUBuffer, indexBuffer: GPUBuffer, indexCount: number, format: GPUIndexFormat = 'uint16', range?: BatchGeometryRange): void {
+        this.batchManager.setBatchGeometry(batch, vertexBuffer, indexBuffer, indexCount, format, range);
     }
 
     public updateBatchData(batch: RenderBatch, rawData: Float32Array, instanceCount: number): void {

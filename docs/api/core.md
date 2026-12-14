@@ -340,7 +340,8 @@ export async function cellDraws(engine: NullGraph, scene: RenderPassNode, drawWG
 - **Given a pipeline, a field that would shape one is refused by name**, since it could only be ignored:
   `vertexLayouts`, `topology`, `cullMode`, `frontFace`, `targetFormat(s)`, `blend`, `targetBlends`, the depth fields,
   `depthOnly`, `multisample`. The batch's own fields (`label`, `strideFloats`, `maxInstances`, `isIndirect`,
-  `viewport`, `cameraBuffer`, `storage`, `vertexCount`) stay. Its buffers and group 0 come from the pipeline's
+  `viewport`, `cameraBuffer`, `storage`, `vertexCount`, and in 1.3.6 `group0`, `indirectBuffer`, `indirectOffset`,
+  `firstInstance`, `firstVertex`) stay. Its buffers and group 0 come from the pipeline's
   layout, as they always have.
 - **A pipeline must suit the pass it draws in** (color formats, depth, sample count). The engine cannot read a
   compiled pipeline's state, so a mismatch is WebGPU's own validation error at the first draw.
@@ -404,6 +405,154 @@ engine.setRenderPassBindGroup(batch, [
 engine.setComputePassBindGroup(computeStage, entries, 0);
 ```
 
+## The draw loop: ranges, offsets, a group 0 of your own, and bundles (1.3.6)
+
+A pass draws its batches in order, and its encoder keeps its pipeline, groups and buffers from one draw to the next.
+So `render()` makes a call only when it changes something. Batches that share a pipeline set it once, a group or buffer
+shared by consecutive batches is set once, and nothing is allocated for a batch. Each draw sees what it saw before
+1.3.6, when every batch set everything ([draw-loop-design.md](../draw-loop-design.md) §5).
+
+- A batch's custom groups are walked by index, from 0 to the device's `maxBindGroups` − 1 (4 unless your device has
+  more). `setRenderPassBindGroup`, `createTextureBindGroup`, `attachMaterial` and `setComputePassBindGroup` refuse a
+  group past that, naming the batch or stage; one written into `customBindGroups` by hand is never set.
+- A custom group 0 still replaces the batch's own. The own one is no longer set first.
+
+### Many meshes in one buffer
+
+`setBatchGeometry`'s sixth argument is where a batch's mesh starts in buffers it shares with others:
+
+```ts
+engine.setBatchGeometry(batch, vertices, indices, mesh.indexCount, 'uint32', {
+    firstIndex: mesh.firstIndex,   // the first index the draw reads
+    baseVertex: mesh.baseVertex,   // added to each index before the vertex is fetched; negative allowed
+});
+```
+
+The range must fit the index buffer, or the call is refused, naming the batch. An indirect batch refuses a range: its
+arguments carry their own. A call without a range sets both to 0. `batch.firstIndex` and `batch.baseVertex` are
+mutable, as `indexCount` is.
+
+Two config options go with it, both mutable fields after: `firstInstance`, from which `@builtin(instance_index)` counts,
+and `firstVertex`, where a batch without buffers starts its `vertexCount` vertices. Both are non-negative integers, and
+an indirect batch refuses both.
+
+### Many batches' arguments in one buffer
+
+```ts
+const args = engine.device.createBuffer({
+    size: 20 * lists, usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+});
+const batch = engine.createBatch(scene, {
+    pipeline, isIndirect: true, strideFloats: 16, maxInstances: 1024,
+    indirectBuffer: args, indirectOffset: 20 * list,   // five u32 at the offset
+});
+```
+
+The offset must be a multiple of 4, the buffer needs `INDIRECT` usage and 20 bytes past the offset; `createBatch`
+refuses each. The batch makes no arguments buffer of its own, and `clearBatch` never frees yours. One write clears
+every list's count, so the culls that fill them need no `preClearBuffers` of their own and can run in one compute pass.
+`batch.indirectOffset` is mutable. A record's own `firstInstance` must be 0 unless the device has
+`indirect-first-instance`.
+
+### A group 0 of your own
+
+`group0` replaces the group the engine makes from the camera and the batch's instance storage. Give it entries, made
+into a group from the pipeline's layout 0:
+
+```ts
+const skinned = engine.createBatch(scene, {
+    pipeline: skinnedPipeline, isIndirect: true,
+    group0: [
+        { binding: 0, resource: { buffer: engine.ctx.cameraUniformBuffer } },
+        { binding: 1, resource: { buffer: instances, offset: 256 * region, size: 256 } },
+        { binding: 2, resource: { buffer: bones } },
+    ],
+});
+```
+
+Or give it a group, taken as it is, so every batch of a pipeline can share one. It must come from that pipeline's
+layout 0: a group from an `'auto'` layout serves its own pipeline alone, and another is WebGPU's error at the first draw.
+
+- **The instances are yours.** The engine makes no instance storage for such a batch: `storageBuffer` is undefined (its
+  type stays `GPUBuffer` in 1.3.x), an indirect batch gets no source buffer, and `updateBatchData` refuses the batch.
+  Write your records yourself and set `batch.currentInstanceCount`. Until you do, a direct batch draws nothing.
+- **Refused with it:** `strideFloats` and `maxInstances`, which size the storage the engine makes (without `group0`
+  they are still required), and `cameraBuffer` and `storage`, which describe the group it makes.
+- **On a reversed engine:** a batch whose entries bind the engine's camera buffer is checked against its pass as any
+  other batch. A group, or entries binding another camera, are yours to match.
+- **A caster that draws another batch's instances** is made from that batch's buffers, allocating nothing and freeing
+  nothing of the other's: `group0: [cascade camera, main.storageBuffer]`, `indirectBuffer: main.indirectBuffer` and
+  `indirectOffset: main.indirectOffset`.
+
+### Every object of a pipeline from one buffer of each kind
+
+One group 0 over every object's records, shared by every batch of the pipeline, and each batch's `firstInstance` its
+first record: `instance_index` counts from it, so a shader's `instances[instance_index]` reads the batch's own records
+unchanged. One write updates every object's records, and the pass sets group 0 once for the pipeline. Binding each
+batch a range of the buffer instead would align every range to 256 bytes and set a group for every batch.
+
+```ts
+import type { NullGraph, RenderPassNode, RenderBatch } from 'null-graph';
+
+/** One object of a shared buffer: its index range, its vertices' start, and its records. */
+export interface Placed { name: string; firstIndex: number; indexCount: number; baseVertex: number; firstRecord: number; records: number }
+
+/** Every object of one pipeline drawn from one vertex buffer, one index buffer and one record buffer (1.3.6). */
+export function drawFromOneBuffer(
+    engine: NullGraph, scene: RenderPassNode, pipeline: GPURenderPipeline,
+    vertices: GPUBuffer, indices: GPUBuffer, records: GPUBuffer, objects: Placed[],
+): RenderBatch[] {
+    const group0 = engine.device.createBindGroup({
+        label: 'records',
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [
+            { binding: 0, resource: { buffer: engine.ctx.cameraUniformBuffer } },
+            { binding: 1, resource: { buffer: records } },
+        ],
+    });
+    return objects.map((o) => {
+        const batch = engine.createBatch(scene, { pipeline, group0, firstInstance: o.firstRecord, label: o.name });
+        engine.setBatchGeometry(batch, vertices, indices, o.indexCount, 'uint32', { firstIndex: o.firstIndex, baseVertex: o.baseVertex });
+        batch.currentInstanceCount = o.records;   // the engine writes no records for a batch whose group 0 is yours
+        return batch;
+    });
+}
+```
+
+### A pass drawn from a bundle
+
+`bundle` on a pass records its draws once into a render bundle and replays it each frame. A frame then costs a
+comparison of what the draws read, not a call for each. Each frame the engine compares every field its loop reads of
+each batch, the pass's list of batches and its targets with the last recording's, and records again when any
+differs. Whatever writes the batches need not say: `updateBatchData`, a field written by hand, a batch added or
+removed are all seen ([draw-loop-design.md](../draw-loop-design.md) §6).
+
+```ts
+// The main screen: its targets are the engine's.
+const world = engine.createPass({ name: 'world', isMainScreenPass: true, bundle: true });
+
+// A pass of your own gives its targets: a view does not say its format.
+const gbuffer = engine.createPass({
+    name: 'gbuffer', isMainScreenPass: false,
+    colorAttachments: [{ view: albedo.createView(), loadOp: 'clear', storeOp: 'store' }],
+    depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' },
+    bundle: { colorFormats: ['rgba8unorm'], depthStencilFormat: 'depth24plus' },
+});
+
+world.bundleRecords;        // how many times it was recorded: one more every frame means the bundle buys nothing here
+world.bundle = undefined;   // drawn directly from the next frame
+```
+
+- It compares fields, not what buffers hold. Instance data, a buffer you write and the arguments a cull writes are
+  read when the bundle replays, so they change without a recording: a pass whose draws are all indirect records once.
+- A pass whose batches change every frame gains nothing. `bundleRecords` shows it.
+- A bundle cannot set a viewport. `createBatch` refuses a batch with one in a bundled pass, and a viewport set by hand
+  is refused at the next frame, naming the batch.
+- The targets are checked against the pass, when it is made and at each frame: a format for each color attachment;
+  `depthStencilFormat` when it has a depth attachment, and the pass's `depthFormat` if it gave one. The depth's
+  read-only flags come from the attachment. A format the views do not have is WebGPU's error at the first frame,
+  naming the pass.
+
 ## Execution
 `render()` accepts an explicit, ordered sequence of compute stages and render passes — the modern,
 Data-Oriented path. Called with no arguments it replays every tracked pass in creation order.
@@ -450,18 +599,18 @@ Full signatures — the `Camera` methods, the WGSL camera struct, and every `Buf
 | `init(canvas, { reversedDepth: true })` | (1.3.6) A reversed depth in `depth32float`: precision far from the origin. Make the camera with `{ reversedDepth: true }` too. |
 | `init(canvas \| null, { device })` | Adopt an existing device (e.g. ONNX Runtime's) instead of requesting one. |
 | `resize(w, h)` | Reallocate the depth texture (and the headless screen texture) for a new size. |
-| `createPass(config)` | Create a render pass (screen or offscreen). |
+| `createPass(config)` | Create a render pass (screen or offscreen). With `bundle` (1.3.6), drawn from a render bundle, recorded again only when what its draws read has changed; `pass.bundleRecords` counts the recordings. |
 | `removePass(pass)` | (1.2.1) Forget a pass: `render()` without a sequence stops drawing it. Its batches stay: `clearBatch` them first. True when the engine held it. |
 | `compileRenderPipelineAsync(target, options)` | (1.3.1) Compile a render pipeline once, for any number of batches; rejects with a `NullGraphCompileError`. |
 | `compileComputePipelineAsync({ name, shaderCode })` | (1.3.1) The same for compute stages. |
-| `createBatch(pass, config)` | Create a render batch (pipeline + storage buffer). Given `pipeline` (1.3.1), it compiles nothing. |
+| `createBatch(pass, config)` | Create a render batch (pipeline + storage buffer). Given `pipeline` (1.3.1), it compiles nothing. Given `group0` (1.3.6), its group 0 is yours and it makes no storage; given `indirectBuffer` and `indirectOffset`, it draws its arguments from your buffer. |
 | `createBatchAsync(pass, config)` | (1.2.1) The same batch, its pipeline from `createRenderPipelineAsync`: frames go on while it compiles, so a world rebuilds without freezing the one on screen. Nothing is allocated and the pass is untouched until the pipeline exists. A shader that does not compile rejects, naming the batch, with the device's message about the WGSL; so does an engine destroyed during the compile. |
 | `clearBatch(pass, batch)` | Remove a batch from its pass and free the buffers the engine allocated for it (never a caller's shared buffer). |
 | `createComputeStage(config)` | Create a standalone GPU compute stage. |
 | `createComputeStageAsync(config)` | The same stage, its pipeline from `createComputePipelineAsync`: the compile does not hold the caller. A shader that does not compile rejects, naming the stage, with the device's message about the WGSL. |
 | `removeComputeStage(stage)` | (1.2.1) Forget a stage. The engine holds every stage it makes until `destroy()`; a world that replaces its stages removes the old ones so their pipelines can be collected. A sequence that still lists the stage still runs it. True when the engine held it. |
-| `setBatchGeometry(batch, vb, ib, count, format?)` | Bind vertex/index buffers to a batch. |
-| `updateBatchData(batch, data, count)` | Stream instance data into a batch (Zero-Copy). |
+| `setBatchGeometry(batch, vb, ib, count, format?, range?)` | Bind vertex/index buffers to a batch. `range` (1.3.6): `{ firstIndex, baseVertex }`, where its mesh starts in buffers shared with others; checked against the index buffer. |
+| `updateBatchData(batch, data, count)` | Stream instance data into a batch (Zero-Copy). Refused for a batch whose `group0` was given (1.3.6): its records are yours. |
 | `createTextureBindGroup(batch, views, sampler, extra?, group?)` | Build/cache a texture bind group. |
 | `setRenderPassBindGroup(batch, entries, group?)` | Bind custom resources to a batch. |
 | `setComputePassBindGroup(stage, entries, group?)` | Bind custom resources to a compute stage. |

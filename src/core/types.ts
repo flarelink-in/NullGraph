@@ -110,8 +110,54 @@ export interface PipelineConfig extends Omit<RenderPipelineOptions, 'shaderCode'
      */
     pipeline?: GPURenderPipeline;
 
-    strideFloats: number;
-    maxInstances: number;
+    /**
+     * Floats per instance record in the batch's instance storage, which the engine makes. With {@link maxInstances},
+     * required unless {@link group0} is given, and refused with it (docs/draw-loop-design.md §8.2): optional in the
+     * type since item 28, so that a batch with `group0` gives neither.
+     */
+    strideFloats?: number;
+    /** Records the batch's instance storage holds. Required, and refused, as {@link strideFloats} is. */
+    maxInstances?: number;
+
+    /**
+     * Group 0 given by the caller (Axion's NG-42; docs/draw-loop-design.md §8), in place of the one the engine makes
+     * from the camera and the batch's instance storage:
+     * - **entries**, made into a group from the pipeline's layout 0 (the batch's own pipeline, or the one given);
+     * - **a group**, taken as it is, so batches of one pipeline can share it. It must come from that pipeline's layout
+     *   (a group from an `'auto'` layout serves its own pipeline alone); another is WebGPU's error at the first draw.
+     *
+     * With it the engine makes no instance storage: `storageBuffer` is left undefined (its type stays `GPUBuffer`,
+     * to break no compile in 1.3.x), an indirect batch gets no source buffer, `updateBatchData` refuses the batch,
+     * and the caller writes its records and sets `currentInstanceCount` itself. `cameraBuffer`, `storage`,
+     * `strideFloats` and `maxInstances` describe the group the engine would make, so each is refused.
+     *
+     * Many batches' records in one buffer of the caller's (Tessel's TS-11): give every batch of a pipeline the same
+     * group over the whole buffer, and each its first record as {@link firstInstance}. `instance_index` counts from
+     * it, so `instances[instance_index]` reads the batch's own records.
+     */
+    group0?: GPUBindGroupEntry[] | GPUBindGroup;
+
+    /**
+     * The arguments an indirect batch draws from (Axion's NG-40; docs/draw-loop-design.md §7): five `u32` at
+     * {@link indirectOffset}, in a buffer of the caller's with `INDIRECT` usage, so many batches' arguments can share
+     * one buffer, cleared by one write. Given it, the batch makes no arguments buffer of its own, and `clearBatch`
+     * never frees this one. Needs `isIndirect`.
+     */
+    indirectBuffer?: GPUBuffer;
+    /** The byte offset of the arguments in {@link indirectBuffer}: a multiple of 4, with 20 bytes past it. Default 0. */
+    indirectOffset?: number;
+
+    /**
+     * The first instance a direct draw draws (docs/draw-loop-design.md §7): `@builtin(instance_index)` counts from
+     * it, so a batch reads its records from there. A non-negative integer; default 0. Refused on an indirect batch,
+     * whose arguments carry their own. The batch's {@link RenderBatch.firstInstance} after.
+     */
+    firstInstance?: number;
+    /**
+     * The first vertex of a batch drawn without index and vertex buffers (`draw`). A non-negative integer; default
+     * 0. Refused on an indirect batch.
+     */
+    firstVertex?: number;
 
     /**
      * Bind the batch's instance storage at group 0, binding 1 (1.3.1). Default `true`. `false` binds the
@@ -149,8 +195,22 @@ export interface PipelineConfig extends Omit<RenderPipelineOptions, 'shaderCode'
     sharedSourceBuffer?: GPUBuffer; // External buffer containing instance data (populated by a ComputeStage)
 }
 
+/** Where a batch's draw starts in its index and vertex buffers: `setBatchGeometry`'s sixth argument (TS-10). */
+export interface BatchGeometryRange {
+    /** The first index drawn: a non-negative integer. Default 0. */
+    firstIndex?: number;
+    /** Added to each index before the vertex is fetched: an integer, negative allowed. Default 0. */
+    baseVertex?: number;
+}
+
 export class RenderBatch {
+    /**
+     * The batch's name (item 28): its config's `label`, else `"<pass name> #<index>"`. What the engine's refusals
+     * about the batch quote.
+     */
+    public label: string = '';
     public pipeline!: GPURenderPipeline;
+    /** The instance storage the engine made. Undefined for a batch whose `group0` was given (docs/draw-loop-design.md §8.2). */
     public storageBuffer!: GPUBuffer;
     public bindGroup!: GPUBindGroup;
     public stride: number = 0;
@@ -162,6 +222,17 @@ export class RenderBatch {
     public indexFormat: GPUIndexFormat = 'uint16';
     /** Vertices per instance when the batch has no index and vertex buffers (1.3.1). Mutable. */
     public vertexCount: number = 3;
+    /**
+     * The first index a direct indexed draw reads, and what is added to each index (TS-10; docs/draw-loop-design.md
+     * §7), so a mesh can be a range of a buffer shared with others. Set by `setBatchGeometry`'s range, checked there;
+     * mutable, as `indexCount` is.
+     */
+    public firstIndex: number = 0;
+    public baseVertex: number = 0;
+    /** The first vertex of a draw without index and vertex buffers. Mutable. */
+    public firstVertex: number = 0;
+    /** The first instance of a direct draw: `@builtin(instance_index)` counts from it (§7, §8.3). Mutable. */
+    public firstInstance: number = 0;
 
     // Instancing
     public currentInstanceCount: number = 0;
@@ -170,6 +241,11 @@ export class RenderBatch {
     // Indirect Drawing
     public isIndirect: boolean = false;
     public indirectBuffer?: GPUBuffer;
+    /**
+     * The byte offset of the five `u32` an indirect batch draws from in {@link indirectBuffer} (Axion's NG-40). A
+     * multiple of 4; mutable, so a batch can be pointed at another record of the same buffer.
+     */
+    public indirectOffset: number = 0;
     public sourceStorageBuffer?: GPUBuffer;
 
     /**
@@ -179,7 +255,11 @@ export class RenderBatch {
      */
     public viewport?: [x: number, y: number, width: number, height: number];
 
-    // Render-specific Custom Data
+    /**
+     * The batch's own groups, by index. The pass walks them by index, from 0 to the device's `maxBindGroups` − 1
+     * (docs/draw-loop-design.md §5), so an object or an array serves; an index past that is never set (the engine's
+     * setters refuse one). A group at 0 replaces the batch's {@link bindGroup}.
+     */
     public customBindGroups: { [groupIndex: number]: GPUBindGroup } = {};
 }
 

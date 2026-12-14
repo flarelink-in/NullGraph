@@ -1,12 +1,37 @@
-import { ComputeStageNode } from "./types";
+import { ComputeStageNode, RenderBatch } from "./types";
 import { RenderPassNode } from "./RenderPass";
 import { WebGPUContext } from "./WebGPUContext";
+import { BundleRecord, SIGMA_FIELDS, batchName, bundleDescriptor, checkBundle, slotsOf, writeSigma, writeTargets } from "./renderBundle";
 
 export class RenderPipeline {
     /** Sequence entries that are neither kind of node, each warned about once (1.3.1). */
     private warned = new WeakSet<object>();
 
-    constructor(private ctx: WebGPUContext) {}
+    /**
+     * The groups walked on each batch and stage: 0 to the device's `maxBindGroups` − 1 (docs/draw-loop-design.md
+     * §5). A device always says; a stand-in device that does not is taken at WebGPU's floor, 4.
+     */
+    private readonly maxGroups: number;
+
+    /**
+     * The group at each index of the pass encoder being filled (§5), so a call that sets what it holds is not made.
+     * Reset at each pass, whose encoder starts with none; kept between frames, so drawing allocates nothing for it.
+     * None is null, not undefined: in Chrome 158, an array kept between calls and filled with undefined at each one
+     * kept V8 from keeping the loop compiled, and every draw call cost about twice as much (docs/draw-loop-design.md,
+     * Results: DLG7). Filled with null, the loop stays compiled.
+     */
+    private readonly boundGroups: (GPUBindGroup | null | undefined)[];
+
+    /**
+     * Each bundled pass's bundle and what it was recorded from (docs/draw-loop-design.md §6), keyed by the pass: nothing
+     * on the pass holds them, so a pass made by another copy of null-graph is bundled too, and they go with the pass.
+     */
+    private readonly bundles = new WeakMap<RenderPassNode, BundleRecord>();
+
+    constructor(private ctx: WebGPUContext) {
+        this.maxGroups = ctx.device?.limits?.maxBindGroups ?? 4;
+        this.boundGroups = new Array(this.maxGroups).fill(null);
+    }
 
     /**
      * Executes a clean sequence of compute stages and render passes linearly.
@@ -61,10 +86,14 @@ export class RenderPipeline {
 
                 activeComputePass.setPipeline(node.computePipeline);
 
-                // Bind all custom data groups mapped to this compute shader
-                for (const groupIndexStr in node.customBindGroups) {
-                    const index = parseInt(groupIndexStr, 10);
-                    activeComputePass.setBindGroup(index, node.customBindGroups[index]);
+                // Bind all custom data groups mapped to this compute shader, walked by index: `for…in` over index
+                // keys allocates for every walk (docs/draw-loop-design.md §5, DL0).
+                const stageGroups = node.customBindGroups;
+                if (stageGroups) {
+                    for (let index = 0; index < this.maxGroups; index++) {
+                        const group = stageGroups[index];
+                        if (group !== undefined) activeComputePass.setBindGroup(index, group);
+                    }
                 }
 
                 // Indirect: the workgroup count comes from a buffer a PRIOR stage wrote, so the
@@ -96,6 +125,10 @@ export class RenderPipeline {
                     activeComputePass = null;
                 }
 
+                // A bundled pass's bundle, recorded again if what its draws read has changed (1.3.6): before the
+                // pass begins and the screen is taken, so a refusal leaves neither.
+                const bundles = node.bundle ? this.bundleFor(node) : undefined;
+
                 let colorAttachments = node.colorAttachments;
                 let depthStencilAttachment = node.depthStencilAttachment;
 
@@ -125,62 +158,13 @@ export class RenderPipeline {
                     ...(node.timestampWrites ? { timestampWrites: node.timestampWrites } : {}),
                 });
 
-                // Viewport and scissor are PASS state, not per-draw state — once a batch narrows
-                // them they stay narrowed for every following batch in this pass. `narrowed`
-                // tracks that so a full-pass batch can restore them. `createBatch` guarantees the
-                // size is knowable whenever a pass actually mixes the two (BatchManager).
-                let narrowed = false;
-                const passSize: [number, number] | undefined = node.isMainScreenPass
-                    ? [this.ctx.width, this.ctx.height]
-                    : (node.size ?? [this.ctx.width, this.ctx.height]);
-
-                // Iterate through the geometric render batches assigned to this pass
-                for (const batch of node.batches) {
-                    // If it's not indirect and has no instances, bypass it entirely
-                    if (!batch.isIndirect && batch.currentInstanceCount === 0) continue;
-
-                    // If a per-batch viewport is suppressed / zero-area, skip drawing to avoid corrupting scissor/rasterizer state
-                    if (batch.viewport && (batch.viewport[2] <= 0 || batch.viewport[3] <= 0)) continue;
-
-                    passEncoder.setPipeline(batch.pipeline);
-                    passEncoder.setBindGroup(0, batch.bindGroup);
-
-                    // Per-batch viewport (shadows-atlas-design.md §12.1): scope rasterization to
-                    // the batch's tile. setScissorRect is belt-and-braces — the viewport
-                    // transform already guarantees containment — but it makes the invariant
-                    // explicit and costs nothing.
-                    if (batch.viewport) {
-                        const [vx, vy, vw, vh] = batch.viewport;
-                        passEncoder.setViewport(vx, vy, vw, vh, 0, 1);
-                        passEncoder.setScissorRect(vx, vy, vw, vh);
-                        narrowed = true;
-                    } else if (narrowed && passSize) {
-                        // Restore the full attachment, or this batch would silently inherit the
-                        // previous batch's tile.
-                        passEncoder.setViewport(0, 0, passSize[0], passSize[1], 0, 1);
-                        passEncoder.setScissorRect(0, 0, passSize[0], passSize[1]);
-                        narrowed = false;
-                    }
-
-                    if (batch.customBindGroups) {
-                        for (const groupIndexStr in batch.customBindGroups) {
-                            const index = parseInt(groupIndexStr, 10);
-                            passEncoder.setBindGroup(index, batch.customBindGroups[index]);
-                        }
-                    }
-
-                    if (batch.vertexBuffer) passEncoder.setVertexBuffer(0, batch.vertexBuffer);
-                    if (batch.indexBuffer) passEncoder.setIndexBuffer(batch.indexBuffer, batch.indexFormat);
-
-                    if (batch.isIndirect && batch.indirectBuffer) {
-                        // The pipeline blindly trusts that a prior ComputeStageNode in the sequence array
-                        // filled this indirectBuffer with data.
-                        passEncoder.drawIndexedIndirect(batch.indirectBuffer, 0);
-                    } else if (batch.vertexBuffer && batch.indexBuffer) {
-                        passEncoder.drawIndexed(batch.indexCount, batch.currentInstanceCount, 0, 0, 0);
-                    } else {
-                        passEncoder.draw(batch.vertexCount, batch.currentInstanceCount, 0, 0);
-                    }
+                if (bundles) {
+                    passEncoder.executeBundles(bundles);
+                } else {
+                    const passSize: [number, number] | undefined = node.isMainScreenPass
+                        ? [this.ctx.width, this.ctx.height]
+                        : (node.size ?? [this.ctx.width, this.ctx.height]);
+                    this.encodeBatches(passEncoder, node.batches, passSize);
                 }
 
                 passEncoder.end();
@@ -199,5 +183,128 @@ export class RenderPipeline {
 
         // Submit everything to the GPU queue in a single command buffer submission
         this.ctx.device.queue.submit([commandEncoder.finish()]);
+    }
+
+    /**
+     * A bundled pass's bundle (docs/draw-loop-design.md §6), as `[bundle]`, kept, so a replay allocates nothing. It is
+     * recorded again only when Σ, every field the loop reads of the pass's batches in order, or the pass's targets
+     * differ from the last recording's. The engine compares; whatever writes the batches need not say. A refused
+     * recording leaves nothing to replay, so the next frame records again, and refuses again while the cause stays.
+     */
+    private bundleFor(node: RenderPassNode): GPURenderBundle[] {
+        checkBundle(node);
+        let record = this.bundles.get(node);
+        if (record === undefined) {
+            record = { bundle: undefined, list: [], sigma: [], targets: [] };
+            this.bundles.set(node, record);
+        }
+        const batches = node.batches, k = this.maxGroups;
+        const slots = (SIGMA_FIELDS + k) * batches.length;
+        let changed = record.bundle === undefined ? 1 : 0;
+        if (record.sigma.length !== slots) {
+            record.sigma = slotsOf(slots);
+            changed++;
+        }
+        // Both are written whatever the other found, so they are always the pass's as it is now.
+        changed += writeSigma(record.sigma, batches, k);
+        changed += writeTargets(record.targets, node, this.ctx.format, this.ctx.depthFormat);
+        if (changed === 0) return record.list;
+
+        record.bundle = undefined;
+        // A bundle cannot set a viewport (DL2's B2). createBatch refuses one; this is one set by hand.
+        for (let at = 0; at < batches.length; at++) {
+            if (batches[at].viewport) {
+                throw new Error(`RenderPassNode "${node.name}": ${batchName(batches[at], at)} has a viewport, which a bundle cannot set; draw this pass without bundle.`);
+            }
+        }
+        // Labelled with the pass's name, so a WebGPU error about the bundle, wrong targets among them, names the pass.
+        const encoder = this.ctx.device.createRenderBundleEncoder(bundleDescriptor(node.name, record.targets));
+        this.encodeBatches(encoder, batches, undefined);
+        const bundle = encoder.finish({ label: node.name });
+        record.bundle = bundle;
+        record.list[0] = bundle;
+        node.bundleRecords = (node.bundleRecords ?? 0) + 1;
+        return record.list;
+    }
+
+    /**
+     * A pass's batches, in order, into its encoder (docs/draw-loop-design.md §5), or into a bundle's (§6), which starts
+     * with nothing set, as a pass does, and has no viewport: a bundled pass has no batch with one. The encoder keeps its pipeline,
+     * groups and buffers from one draw to the next, so a call that sets what it already holds is not made, and a
+     * custom group 0 replaces the batch's own before any draw could read it, so only the one drawn is set. At every
+     * draw the encoder holds what the loop before item 28 left there, which made every call for every batch.
+     * Nothing here allocates.
+     */
+    private encodeBatches(encoder: GPURenderPassEncoder | GPURenderBundleEncoder, batches: RenderBatch[], passSize: [number, number] | undefined): void {
+        const k = this.maxGroups, groups = this.boundGroups;
+        groups.fill(null);   // null, not undefined: see boundGroups
+        let pipeline: GPURenderPipeline | undefined;
+        let vertexBuffer: GPUBuffer | undefined, indexBuffer: GPUBuffer | undefined, indexFormat: GPUIndexFormat | undefined;
+
+        // Viewport and scissor are PASS state, not per-draw state — once a batch narrows
+        // them they stay narrowed for every following batch in this pass. `narrowed`
+        // tracks that so a full-pass batch can restore them. `createBatch` guarantees the
+        // size is knowable whenever a pass actually mixes the two (BatchManager).
+        let narrowed = false;
+
+        for (let at = 0; at < batches.length; at++) {
+            const batch = batches[at];
+            // If it's not indirect and has no instances, bypass it entirely
+            if (!batch.isIndirect && batch.currentInstanceCount === 0) continue;
+
+            // If a per-batch viewport is suppressed / zero-area, skip drawing to avoid corrupting scissor/rasterizer state
+            const viewport = batch.viewport;
+            if (viewport && (viewport[2] <= 0 || viewport[3] <= 0)) continue;
+
+            if (batch.pipeline !== pipeline) encoder.setPipeline(pipeline = batch.pipeline);
+
+            const custom = batch.customBindGroups;
+            const custom0 = custom ? custom[0] : undefined;
+            const group0 = custom0 !== undefined ? custom0 : batch.bindGroup;
+            if (group0 !== groups[0]) encoder.setBindGroup(0, groups[0] = group0);
+
+            // Per-batch viewport (shadows-atlas-design.md §12.1): scope rasterization to
+            // the batch's tile. setScissorRect is belt-and-braces — the viewport
+            // transform already guarantees containment — but it makes the invariant
+            // explicit and costs nothing.
+            // Only a pass's encoder gets here: a bundled pass has no batch with a viewport.
+            if (viewport) {
+                const pass = encoder as GPURenderPassEncoder;
+                pass.setViewport(viewport[0], viewport[1], viewport[2], viewport[3], 0, 1);
+                pass.setScissorRect(viewport[0], viewport[1], viewport[2], viewport[3]);
+                narrowed = true;
+            } else if (narrowed && passSize) {
+                // Restore the full attachment, or this batch would silently inherit the
+                // previous batch's tile.
+                const pass = encoder as GPURenderPassEncoder;
+                pass.setViewport(0, 0, passSize[0], passSize[1], 0, 1);
+                pass.setScissorRect(0, 0, passSize[0], passSize[1]);
+                narrowed = false;
+            }
+
+            // The batch's other groups, by index: `for…in` over index keys allocates for every batch (DL0).
+            if (custom) {
+                for (let index = 1; index < k; index++) {
+                    const group = custom[index];
+                    if (group !== undefined && group !== groups[index]) encoder.setBindGroup(index, groups[index] = group);
+                }
+            }
+
+            const vb = batch.vertexBuffer, ib = batch.indexBuffer;
+            if (vb && vb !== vertexBuffer) encoder.setVertexBuffer(0, vertexBuffer = vb);
+            if (ib && (ib !== indexBuffer || batch.indexFormat !== indexFormat)) {
+                encoder.setIndexBuffer(indexBuffer = ib, indexFormat = batch.indexFormat);
+            }
+
+            if (batch.isIndirect && batch.indirectBuffer) {
+                // The pipeline blindly trusts that a prior ComputeStageNode in the sequence array
+                // filled this indirectBuffer with data. A batch of a null-graph before item 28 has no offset.
+                encoder.drawIndexedIndirect(batch.indirectBuffer, batch.indirectOffset ?? 0);
+            } else if (vb && ib) {
+                encoder.drawIndexed(batch.indexCount, batch.currentInstanceCount, batch.firstIndex, batch.baseVertex, batch.firstInstance);
+            } else {
+                encoder.draw(batch.vertexCount, batch.currentInstanceCount, batch.firstVertex, batch.firstInstance);
+            }
+        }
     }
 }

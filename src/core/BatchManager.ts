@@ -1,5 +1,5 @@
 import { RenderPassNode } from "./RenderPass";
-import { Material, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStageNode, RenderPipelineOptions, PipelineTargets } from "./types";
+import { Material, PipelineConfig, RenderBatch, ComputeStageConfig, ComputeStageNode, RenderPipelineOptions, PipelineTargets, BatchGeometryRange } from "./types";
 import { WebGPUContext } from "./WebGPUContext";
 import { NullGraphCompileError, messageOf } from "./errors";
 
@@ -127,13 +127,85 @@ function validateIndirectDispatch(config: ComputeStageConfig): void {
     }
 }
 
+/** Bytes in a `drawIndexedIndirect` argument record: five `u32`. */
+export const DRAW_INDEXED_INDIRECT_BYTES = 20;
+
+/**
+ * A batch config's draw (docs/draw-loop-design.md §7, §8), checked before anything is compiled or allocated: its
+ * group 0 given or made, its instance storage, an arguments buffer given (NG-40), and its first instance and vertex.
+ * Each refusal names what would be ignored or could not work.
+ */
+function checkDraw(what: string, config: PipelineConfig): void {
+    if (config.group0 !== undefined) {
+        for (const field of ['cameraBuffer', 'storage'] as const) {
+            if (config[field] !== undefined) throw new Error(`${what}: ${field} describes the group 0 the engine makes; this batch's group0 is given.`);
+        }
+        for (const field of ['strideFloats', 'maxInstances'] as const) {
+            if (config[field] !== undefined) throw new Error(`${what}: ${field} sizes the instance storage the engine makes; this batch's group0 is given.`);
+        }
+    } else if (config.strideFloats === undefined || config.maxInstances === undefined) {
+        throw new Error(`${what}: strideFloats and maxInstances size its instance storage; give both, or group0.`);
+    }
+
+    const indirect = !!config.isIndirect, buffer = config.indirectBuffer;
+    if (!indirect && (buffer !== undefined || config.indirectOffset !== undefined)) {
+        throw new Error(`${what}: indirectBuffer and indirectOffset are an indirect batch's; give isIndirect: true.`);
+    }
+    if (buffer === undefined) {
+        if (config.indirectOffset !== undefined) throw new Error(`${what}: indirectOffset addresses a given indirectBuffer; this batch has none.`);
+    } else {
+        // As a compute stage's (validateIndirectDispatch): a draw that cannot read its arguments is dropped, and
+        // nothing says why.
+        const offset = config.indirectOffset ?? 0;
+        if (!Number.isInteger(offset) || offset < 0 || offset % 4 !== 0) {
+            throw new Error(`${what}: indirectOffset ${offset} must be a non-negative multiple of 4.`);
+        }
+        if ((buffer.usage & GPUBufferUsage.INDIRECT) === 0) {
+            throw new Error(`${what}: indirectBuffer lacks GPUBufferUsage.INDIRECT, so the draw cannot read its arguments.`);
+        }
+        if (buffer.size < offset + DRAW_INDEXED_INDIRECT_BYTES) {
+            throw new Error(`${what}: indirectBuffer is ${buffer.size} bytes; five u32 at offset ${offset} need ${offset + DRAW_INDEXED_INDIRECT_BYTES}.`);
+        }
+    }
+
+    for (const field of ['firstInstance', 'firstVertex'] as const) {
+        const value = config[field];
+        if (value === undefined) continue;
+        if (indirect) throw new Error(`${what}: ${field} is a direct draw's; an indirect batch's comes from its arguments.`);
+        if (!Number.isInteger(value) || value < 0) throw new Error(`${what}: ${field} ${value} must be a non-negative integer.`);
+    }
+}
+
+/** True when `entries` bind `buffer`, whole or as a range. */
+function binds(entries: GPUBindGroupEntry[], buffer: GPUBuffer): boolean {
+    return entries.some(e => e.resource === buffer || (e.resource as GPUBufferBinding)?.buffer === buffer);
+}
+
+/**
+ * A copy of group 0's entries as they are now, for createBatchAsync's snapshot: a range's buffer binding is copied,
+ * every GPU object is kept by reference.
+ */
+function copyEntries(group0: GPUBindGroupEntry[] | GPUBindGroup | undefined): GPUBindGroupEntry[] | GPUBindGroup | undefined {
+    if (!Array.isArray(group0)) return group0;
+    return group0.map(e => {
+        const r = e.resource as GPUBufferBinding;
+        return { ...e, resource: r !== null && typeof r === 'object' && 'buffer' in r ? { ...r } : e.resource };
+    });
+}
+
+const count = (n: number) => n.toLocaleString('en-US');
+
 /**
  * Viewport/scissor persist across draws within a render pass, so a full-pass batch that follows a
  * viewport-scoped one silently inherits its tile. RenderPipeline restores the full viewport between
  * them, but only if it knows the attachment size. Refuse the combination it cannot fix, naming the
- * pass, rather than rendering into the wrong rect.
+ * pass, rather than rendering into the wrong rect. And a bundle cannot set a viewport at all (1.3.6;
+ * docs/draw-loop-design.md §6.5), so a bundled pass takes no batch with one.
  */
-function refuseViewportMix(pass: RenderPassNode, config: PipelineConfig): void {
+function refuseViewportMix(pass: RenderPassNode, config: PipelineConfig, label: string): void {
+    if (config.viewport !== undefined && pass.bundle) {
+        throw new Error(`batch "${label}": a viewport cannot be recorded in a bundle; pass "${pass.name}" has bundle set.`);
+    }
     if (!pass.isMainScreenPass && !pass.size && pass.batches.length > 0) {
         const scoped = config.viewport !== undefined;
         if (pass.batches.some(b => (b.viewport !== undefined) !== scoped)) {
@@ -170,6 +242,7 @@ function snapshotConfig(config: PipelineConfig): PipelineConfig {
         targetBlends: config.targetBlends?.map(blend),
         multisample: config.multisample ? { ...config.multisample } : undefined,
         viewport: config.viewport ? [...config.viewport] : undefined,
+        group0: copyEntries(config.group0),
     };
 }
 
@@ -198,26 +271,49 @@ export class BatchManager {
      * compiles nothing.
      */
     public createBatch(pass: RenderPassNode, config: PipelineConfig): RenderBatch {
-        refuseViewportMix(pass, config);
         const label = batchLabel(pass, config);
+        refuseViewportMix(pass, config, label);
         this.checkBatch(pass, config, label);
-        if (config.pipeline) return this.finishBatch(pass, config, config.pipeline);
+        if (config.pipeline) return this.finishBatch(pass, config, config.pipeline, label);
         const shaderModule = this.ctx.device.createShaderModule({ label, code: config.shaderCode! });
         const pipeline = this.ctx.device.createRenderPipeline(this.pipelineDescriptor(targetInfo(pass, this.ctx), config, label, shaderModule));
-        return this.finishBatch(pass, config, pipeline);
+        return this.finishBatch(pass, config, pipeline, label);
     }
 
-    /** A batch config's source (1.3.1: shader or pipeline), its pipeline state, and its vertex count, checked. */
+    /**
+     * The groups the pass loop walks: 0 to the device's `maxBindGroups` − 1 (docs/draw-loop-design.md §5). A device
+     * always says; a stand-in device that does not is taken at WebGPU's floor, 4.
+     */
+    private get maxGroups(): number {
+        return this.ctx.device.limits?.maxBindGroups ?? 4;
+    }
+
+    /**
+     * Refuse a group the pass loop would never set (§5): it walks a batch's groups by index, up to the device's
+     * limit, where it used to set any key it found, and WebGPU refused one past the limit at the draw.
+     */
+    private checkGroupIndex(what: string, index: number): void {
+        const k = this.maxGroups;
+        if (Number.isInteger(index) && index >= k) throw new Error(`${what}: group ${index} is past this device's maxBindGroups, ${k}.`);
+        if (!Number.isInteger(index) || index < 0) throw new Error(`${what}: group ${index} must be an integer from 0 to ${k - 1}.`);
+    }
+
+    /** A batch config's source (1.3.1: shader or pipeline), its pipeline state, its draw (item 28) and its vertex count, checked. */
     private checkBatch(pass: RenderPassNode, config: PipelineConfig, label: string): void {
         const what = `batch "${label}"`;
         checkSource(what, config, PIPELINE_SHAPE);
+        checkDraw(what, config);
         const target = targetInfo(pass, this.ctx);
         if (!config.pipeline) checkPipelineState(what, config, target, colorFormats(config, this.ctx.format).length);
         // Projected by the engine's camera into a depth of the other convention (docs/reversed-depth-design.md
         // §6.4): the commonest mistake, a scene pass of the caller's own left standard on a reversed engine. A
         // compiled pipeline too, whose compare came from the pass it was compiled for. A batch through another
-        // camera (a cascade's, a probe's, the picker's) is its caller's to match.
-        const engineCamera = !config.cameraBuffer || config.cameraBuffer === this.ctx.cameraUniformBuffer;
+        // camera (a cascade's, a probe's, the picker's) is its caller's to match. So is a group 0 given as a group;
+        // given as entries, it is the engine's camera when they bind its buffer (docs/draw-loop-design.md §8.1).
+        const camera = this.ctx.cameraUniformBuffer;
+        const engineCamera = config.group0 !== undefined
+            ? Array.isArray(config.group0) && binds(config.group0, camera)
+            : !config.cameraBuffer || config.cameraBuffer === camera;
         if (target.depth && engineCamera && target.reversed !== this.ctx.reversedDepth) {
             const [camera, passDepth] = this.ctx.reversedDepth ? ['reversed', 'standard'] : ['standard', 'reversed'];
             throw new Error(`${what}: it projects with the engine's ${camera} camera into a ${passDepth} pass; give the pass reversedDepth: ${this.ctx.reversedDepth}.`);
@@ -281,19 +377,19 @@ export class BatchManager {
      */
     public async createBatchAsync(pass: RenderPassNode, given: PipelineConfig, alive: () => boolean = () => true): Promise<RenderBatch> {
         const config = snapshotConfig(given);
-        refuseViewportMix(pass, config);
         const label = batchLabel(pass, config), device = this.ctx.device;
+        refuseViewportMix(pass, config, label);
         this.checkBatch(pass, config, label);
         // Given a compiled pipeline (1.3.1), there is nothing to wait for.
-        if (config.pipeline) return this.finishBatch(pass, config, config.pipeline);
+        if (config.pipeline) return this.finishBatch(pass, config, config.pipeline, label);
         const pipeline = await this.compiled('batch', label, config.shaderCode!,
             module => device.createRenderPipelineAsync(this.pipelineDescriptor(targetInfo(pass, this.ctx), config, label, module)));
         if (!alive()) {
             throw new Error(`NullGraph: batch "${label}" compiled after the engine was destroyed; nothing was allocated.`);
         }
-        // Another batch may have joined the pass while this one compiled.
-        refuseViewportMix(pass, config);
-        return this.finishBatch(pass, config, pipeline);
+        // Another batch may have joined the pass, or bundle been set on it, while this one compiled.
+        refuseViewportMix(pass, config, label);
+        return this.finishBatch(pass, config, pipeline, label);
     }
 
     /**
@@ -353,55 +449,81 @@ export class BatchManager {
     }
 
     /** A compiled batch's buffers and bind group, then the batch added to its pass. */
-    private finishBatch(pass: RenderPassNode, config: PipelineConfig, pipeline: GPURenderPipeline): RenderBatch {
+    private finishBatch(pass: RenderPassNode, config: PipelineConfig, pipeline: GPURenderPipeline, label: string): RenderBatch {
         const batch = new RenderBatch();
-        batch.stride = config.strideFloats;
+        batch.label = label;
+        batch.stride = config.strideFloats ?? 0;
         batch.vertexCount = config.vertexCount ?? 3;
         batch.isIndirect = config.isIndirect || false;
         // Per-batch viewport (shadows-atlas-design.md §12.1) — undefined for every existing batch.
         batch.viewport = config.viewport;
         batch.pipeline = pipeline;
+        batch.firstInstance = config.firstInstance ?? 0;
+        batch.firstVertex = config.firstVertex ?? 0;
+
+        // A batch whose group 0 is given has its caller's instances (docs/draw-loop-design.md §8.2): no storage.
+        const given = config.group0 !== undefined;
+        const owned: GPUBuffer[] = [];
+        this.owned.set(batch, owned);
 
         // Allocate the standard instance storage buffer
-        batch.storageBuffer = this.ctx.device.createBuffer({
-            size: config.maxInstances * config.strideFloats * 4,
-            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
-        });
-
-        const owned = [batch.storageBuffer];
-        this.owned.set(batch, owned);
+        if (!given) {
+            batch.storageBuffer = this.ctx.device.createBuffer({
+                size: config.maxInstances! * config.strideFloats! * 4,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+            });
+            owned.push(batch.storageBuffer);
+        }
 
         // INDIRECT BREAKING CHANGE: We only create the buffers. No compute pipelines attached here.
         if (batch.isIndirect) {
-            batch.indirectBuffer = this.ctx.device.createBuffer({
-                size: 5 * 4,
-                usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-            });
-            owned.push(batch.indirectBuffer);
+            // Arguments in a buffer of the caller's (NG-40): many batches' in one, never freed here.
+            if (config.indirectBuffer) {
+                batch.indirectBuffer = config.indirectBuffer;
+                batch.indirectOffset = config.indirectOffset ?? 0;
+            } else {
+                batch.indirectBuffer = this.ctx.device.createBuffer({
+                    size: DRAW_INDEXED_INDIRECT_BYTES,
+                    usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+                });
+                owned.push(batch.indirectBuffer);
+            }
 
             if (config.sharedSourceBuffer) {
                 batch.sourceStorageBuffer = config.sharedSourceBuffer;
-            } else {
+            } else if (!given) {
                 batch.sourceStorageBuffer = this.ctx.device.createBuffer({
-                    size: config.maxInstances * config.strideFloats * 4,
+                    size: config.maxInstances! * config.strideFloats! * 4,
                     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
                 });
                 owned.push(batch.sourceStorageBuffer);
             }
         }
 
-        // Render Bind Group (Group 0). The camera buffer is overridable per batch
-        // (shadows-design.md §12.1) — a shadow cascade IS a camera, and this is the line that
-        // makes pointing the cull+draw chain at it possible. `storage: false` (1.3.1) binds the camera
-        // alone, for a shader that reads no instances.
-        const group0: GPUBindGroupEntry[] = [{ binding: 0, resource: { buffer: config.cameraBuffer || this.ctx.cameraUniformBuffer } }];
-        if (config.storage !== false) group0.push({ binding: 1, resource: { buffer: batch.storageBuffer } });
-        batch.bindGroup = this.ctx.device.createBindGroup({
-            layout: batch.pipeline.getBindGroupLayout(0),
-            entries: group0,
-        });
+        if (Array.isArray(config.group0)) {
+            // Group 0 from the caller's entries (NG-42), in place of the camera and the storage.
+            batch.bindGroup = this.ctx.device.createBindGroup({
+                label: `${label} group 0`,
+                layout: batch.pipeline.getBindGroupLayout(0),
+                entries: config.group0,
+            });
+        } else if (given) {
+            // A group of the caller's, maybe shared by every batch of this pipeline (§8.3).
+            batch.bindGroup = config.group0 as GPUBindGroup;
+        } else {
+            // Render Bind Group (Group 0). The camera buffer is overridable per batch
+            // (shadows-design.md §12.1) — a shadow cascade IS a camera, and this is the line that
+            // makes pointing the cull+draw chain at it possible. `storage: false` (1.3.1) binds the camera
+            // alone, for a shader that reads no instances.
+            const group0: GPUBindGroupEntry[] = [{ binding: 0, resource: { buffer: config.cameraBuffer || this.ctx.cameraUniformBuffer } }];
+            if (config.storage !== false) group0.push({ binding: 1, resource: { buffer: batch.storageBuffer } });
+            batch.bindGroup = this.ctx.device.createBindGroup({
+                layout: batch.pipeline.getBindGroupLayout(0),
+                entries: group0,
+            });
+        }
 
-        batch.maxInstanceCount = config.maxInstances;
+        batch.maxInstanceCount = config.maxInstances ?? 0;
         if (config.material) {
             batch.customBindGroups[1] = config.material.applyToBatch(batch);
         }
@@ -443,6 +565,7 @@ export class BatchManager {
      * NEW: Attaches a bind group to a standalone compute stage.
      */
     public setComputePassBindGroup(stage: ComputeStageNode, entries: GPUBindGroupEntry[], groupIndex: number = 0): void {
+        this.checkGroupIndex(`setComputePassBindGroup("${stage.name}")`, groupIndex);
         stage.customBindGroups[groupIndex] = this.ctx.device.createBindGroup({
             layout: stage.computePipeline.getBindGroupLayout(groupIndex),
             entries: entries
@@ -472,20 +595,45 @@ export class BatchManager {
         if (errors.length > 1) throw new AggregateError(errors, `BatchManager.destroy: ${errors.length} releases failed.`);
     }
 
-    public setBatchGeometry(batch: RenderBatch, vertexBuffer: GPUBuffer, indexBuffer: GPUBuffer, indexCount: number, format: GPUIndexFormat = 'uint16') {
+    /**
+     * A batch's index and vertex buffers. Given `range` (TS-10; docs/draw-loop-design.md §7), its direct draw reads
+     * `indexCount` indices from `firstIndex`, each added to `baseVertex`, so a mesh can be a range of a buffer it
+     * shares; checked here against the index buffer. Without it both are 0, as before, and nothing is checked.
+     */
+    public setBatchGeometry(batch: RenderBatch, vertexBuffer: GPUBuffer, indexBuffer: GPUBuffer, indexCount: number, format: GPUIndexFormat = 'uint16', range?: BatchGeometryRange) {
+        let firstIndex = 0, baseVertex = 0;
+        if (range !== undefined) {
+            const what = `setBatchGeometry("${batch.label}")`;
+            if (batch.isIndirect) throw new Error(`${what}: firstIndex and baseVertex are a direct draw's; an indirect batch's come from its arguments.`);
+            firstIndex = range.firstIndex ?? 0;
+            baseVertex = range.baseVertex ?? 0;
+            if (!Number.isInteger(firstIndex) || firstIndex < 0) throw new Error(`${what}: firstIndex ${firstIndex} must be a non-negative integer.`);
+            if (!Number.isInteger(baseVertex)) throw new Error(`${what}: baseVertex ${baseVertex} must be an integer.`);
+            const room = Math.floor(indexBuffer.size / (format === 'uint32' ? 4 : 2));
+            if (firstIndex + indexCount > room) {
+                throw new Error(`${what}: indices ${count(firstIndex)} to ${count(firstIndex + indexCount)} run past the index buffer's ${count(room)} (${format}).`);
+            }
+        }
         batch.vertexBuffer = vertexBuffer;
         batch.indexBuffer = indexBuffer;
         batch.indexCount = indexCount;
         batch.indexFormat = format;
+        batch.firstIndex = firstIndex;
+        batch.baseVertex = baseVertex;
     }
 
     public updateBatchData(batch: RenderBatch, rawData: Float32Array, instanceCount: number) {
+        // A batch whose group 0 was given has no storage of the engine's to write (docs/draw-loop-design.md §8.2).
+        if (!batch.storageBuffer) {
+            throw new Error(`batch "${batch.label}": its group0 is given, so its instances are its caller's; write them there and set currentInstanceCount.`);
+        }
         batch.currentInstanceCount = instanceCount;
         const targetBuffer = (batch.isIndirect && batch.sourceStorageBuffer) ? batch.sourceStorageBuffer : batch.storageBuffer;
         this.ctx.device.queue.writeBuffer(targetBuffer, 0, rawData.buffer, rawData.byteOffset, instanceCount * batch.stride * 4);
     }
 
     public createTextureBindGroup(batch: RenderBatch, textureView: GPUTextureView | GPUTextureView[], sampler: GPUSampler, extraEntries: GPUBindGroupEntry[] = [], groupIndex: number = 1): GPUBindGroup {
+        this.checkGroupIndex(`createTextureBindGroup("${batch.label}")`, groupIndex);
         const views = Array.isArray(textureView) ? textureView : [textureView];
         const entries: GPUBindGroupEntry[] = [{ binding: 0, resource: sampler }];
         views.forEach((view, i) => { entries.push({ binding: i + 1, resource: view }); });
@@ -500,6 +648,7 @@ export class BatchManager {
     }
 
     public setRenderPassBindGroup(batch: RenderBatch, entries: GPUBindGroupEntry[], groupIndex: number = 1): void {
+        this.checkGroupIndex(`setRenderPassBindGroup("${batch.label}")`, groupIndex);
         if (batch.pipeline) {
             batch.customBindGroups[groupIndex] = this.ctx.device.createBindGroup({
                 layout: batch.pipeline.getBindGroupLayout(groupIndex),
@@ -509,6 +658,7 @@ export class BatchManager {
     }
 
     public attachMaterial(batch: RenderBatch, material: Material, groupIndex: number = 1): GPUBindGroup {
+        this.checkGroupIndex(`attachMaterial("${batch.label}")`, groupIndex);
         const bindGroup = material.applyToBatch(batch);
         batch.customBindGroups[groupIndex] = bindGroup;
         return bindGroup;

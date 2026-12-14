@@ -1,4 +1,18 @@
 import { RenderBatch } from "./types";
+import { checkBundle } from "./renderBundle";
+
+/**
+ * The targets a bundled pass that is not the main screen records its bundle with (1.3.6; docs/draw-loop-design.md
+ * §6.5): its attachments' formats, which a view does not say.
+ */
+export interface RenderBundleTargets {
+    /** A format for each of the pass's color attachments, in order; `[]` for a pass with none. */
+    colorFormats: (GPUTextureFormat | null)[];
+    /** Its depth attachment's format: required when it has one, refused when it has none. */
+    depthStencilFormat?: GPUTextureFormat;
+    /** Its attachments' sample count. Default 1. */
+    sampleCount?: number;
+}
 
 export interface RenderPassConfig {
     name: string;
@@ -41,6 +55,17 @@ export interface RenderPassConfig {
      * then default to it, and a batch that gives another is refused. Refused as `reversedDepth` is.
      */
     depthFormat?: GPUTextureFormat;
+    /**
+     * Record this pass's draws once into a render bundle and replay it each frame (1.3.6; docs/draw-loop-design.md
+     * §6): the frame then costs a comparison of what the draws read, not a call for each. The engine compares every
+     * field its loop reads of each batch, and the pass's list, each frame, and records again when any differs, so
+     * whatever writes the batches need not say. A pass whose batches change every frame gains nothing; see
+     * {@link RenderPassNode.bundleRecords}.
+     *
+     * `true` on a main-screen pass, whose targets are the engine's; on another pass, its targets. A batch with a
+     * viewport cannot be recorded, so a bundled pass refuses one.
+     */
+    bundle?: true | RenderBundleTargets;
 }
 
 export class RenderPassNode {
@@ -77,6 +102,17 @@ export class RenderPassNode {
     /** Timestamps for this pass (1.3.1), e.g. from `GPUProfiler.track`. Mutable; needs `timestamp-query`. */
     public timestampWrites?: GPURenderPassTimestampWrites;
 
+    /**
+     * Whether this pass is drawn from a render bundle (1.3.6): see {@link RenderPassConfig.bundle}. Mutable: set it, or
+     * set it back to undefined to draw directly. Its targets are checked at each frame the pass is drawn bundled.
+     */
+    public bundle?: true | RenderBundleTargets;
+    /**
+     * How many times this pass's bundle was recorded (1.3.6). It grows by one when something the draws read changed
+     * since the last frame; a count that grows every frame says the bundle buys nothing here.
+     */
+    public bundleRecords = 0;
+
     constructor(config: RenderPassConfig) {
         if (!config.isMainScreenPass && (config.clearValue !== undefined || config.depthClearValue !== undefined)) {
             throw new Error(`RenderPassNode "${config.name}": clearValue and depthClearValue are for a main-screen pass; set them on this pass's attachments.`);
@@ -107,6 +143,8 @@ export class RenderPassNode {
         if (this.reversedDepth && depth?.depthLoadOp === 'clear' && depth.depthClearValue !== 0) {
             throw new Error(`RenderPassNode "${config.name}": a reversed depth clears to 0, its far plane, not ${depth.depthClearValue}.`);
         }
+        this.bundle = config.bundle;
+        checkBundle(this);
     }
 
     public addBatch(batch: RenderBatch): void {
