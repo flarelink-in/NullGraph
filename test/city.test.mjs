@@ -361,7 +361,8 @@ test('FH9: the entry\'s source holds no forbidden name and imports nothing of th
     const dir = join(root, 'src', 'extras', 'city');
     const forbidden = /Math\.(sin|cos|tan|asin|acos|atan2?|sinh|cosh|tanh|asinh|acosh|atanh|exp|expm1|log|log1p|log2|log10|pow|hypot|cbrt|random)\b|\*\*|\bDate\b|\bperformance\b|navigator\.gpu|\bGPU[A-Z]\w*|from '(?:\.\.\/)+core|webgpu|terrain\/draw/;
     const found = [];
-    for (const f of readdirSync(dir).filter(f => f.endsWith('.ts'))) {
+    // every folder: the district layout (docs/city-district-design.md DH9) lies in district/
+    for (const f of readdirSync(dir, { recursive: true }).filter(f => f.endsWith('.ts'))) {
         const text = readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '));
         text.split('\n').forEach((line, k) => { if (forbidden.test(line.replace(/\/\/.*$/, ''))) found.push(`${f}:${k + 1}: ${line.trim()}`); });
     }
@@ -380,12 +381,14 @@ test('FH10: the entry bundles alone with the terrain\'s generation and no GPU or
     assert.ok(!/ABRK|roadFromPolyline|caps\.props/.test(app.text), 'city code in an app that does not import it');
     const gz = gzipSync(alone.contents).length;
     console.log(`        FH10: null-graph/city ${alone.contents.length} B min, ${gz} B min+gzip`);
-    // the line: proposed at F1 (Q10: measured at F1 and approved by the user, as the terrain's were)
+    // the line: proposed at F1 (Q10: measured at F1 and approved by the user, as the terrain's were); raised at G1
+    // (docs/city-district-design.md) to 35,000 B. An app importing Layout alone still carries 1.3.5's 25,900 B
     assert.ok(gz <= CITY_LINE, `null-graph/city is ${gz} B min+gzip, above its ${CITY_LINE} B line`);
 });
 // F3's line, approved by the user on 2026-12-06 (Q10: "ok yes i approve recommendation u can proceed"): 25,687 B
 // measured at F3's build, the line about 7% above, as F1's and F2's lines were set. F2's, approved 2026-12-05, was 22,000 B (20,366 B measured); F1's 16,000 B (14,884 B measured)
-const CITY_LINE = Number(process.env.CITY_LINE ?? 27500);
+// 27,500 B at 1.3.5's F3; 35,000 B at slice 2's G1, the district layout in the entry (approved 2026-12-06)
+const CITY_LINE = Number(process.env.CITY_LINE ?? 35000);
 
 test('FH11: every cap, a game stamp in the layout\'s band or ids, a band on a missing field, stamps reaching L − L/N, a pad too high: refused by name, before work', () => {
     const fx = F.streetFixture();

@@ -1,8 +1,9 @@
 // EH2 of docs/terrain-design.md §9: null-graph/terrain in every engine the runtime promise covers (§6.1, Q5), with and
 // without its JIT, as spike S10 ran them. With --suite city, FH2 of docs/city-design.md §9: null-graph/city's FH1 answers
 // (records, stamps, bounds and covers over both fixtures' 24 columns) against test/fixtures/city-goldens.json, the same way.
+// With --suite district, DH2 of docs/city-district-design.md §9: the district layout's DH1 answers over its 24 columns.
 //
-//   node test/terrain-engines.mjs [--suite terrain|city] [--engines node,node-jitless,chrome,chrome-jitless,edge,sm,sm-interp,bun,bun-nojit,firefox]
+//   node test/terrain-engines.mjs [--suite terrain|city|district] [--engines node,node-jitless,chrome,chrome-jitless,edge,sm,sm-interp,bun,bun-nojit,firefox]
 //        [--reps 2] [--out <dir>] [--timeout 900] [--sm <js.exe>] [--bun <bun.exe>] [--chrome <path>] [--edge <path>]
 //        [--firefox <path>]
 //
@@ -70,9 +71,9 @@ for (const e of wanted) if (!ENGINES[e]) { console.error(`terrain-engines: unkno
 const REPS = Number(option('reps', 2));
 const TIMEOUT_MS = Number(option('timeout', 900)) * 1000;
 const SUITE = option('suite', 'terrain');
-if (SUITE !== 'terrain' && SUITE !== 'city') { console.error(`terrain-engines: unknown suite ${SUITE}; known: terrain, city.`); process.exit(2); }
-const TEST = SUITE === 'city' ? 'FH2' : 'EH2';
-const GOLDEN_FILE = SUITE === 'city' ? 'test/fixtures/city-goldens.json' : 'test/fixtures/terrain-goldens.json';
+if (SUITE !== 'terrain' && SUITE !== 'city' && SUITE !== 'district') { console.error(`terrain-engines: unknown suite ${SUITE}; known: terrain, city, district.`); process.exit(2); }
+const TEST = SUITE === 'city' ? 'FH2' : SUITE === 'district' ? 'DH2' : 'EH2';
+const GOLDEN_FILE = SUITE === 'city' ? 'test/fixtures/city-goldens.json' : SUITE === 'district' ? 'test/fixtures/district-goldens.json' : 'test/fixtures/terrain-goldens.json';
 const OUT = resolve(option('out', join(repo, 'test', 'out', `${SUITE}-engines`, new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19))));
 const GOLDENS = JSON.parse(readFileSync(join(repo, GOLDEN_FILE), 'utf8'));
 mkdirSync(OUT, { recursive: true });
@@ -144,7 +145,23 @@ export function run(reps) {
     return { format: city.LAYOUT_FORMAT, engine: engineName(), reps: out };
 }
 `;
-const ENTRY = SUITE === 'city' ? CITY_ENTRY : TERRAIN_ENTRY;
+// DH2 of docs/city-district-design.md §9: the district layout's DH1 answers over its 24 columns, the same way
+const DISTRICT_ENTRY = `
+import * as city from '../dist/city.js';
+import * as D from './fixtures/district-fixtures.mjs';
+import { sha256 } from './fixtures/sha256.mjs';
+${TERRAIN_ENTRY.slice(TERRAIN_ENTRY.indexOf('function engineName()'), TERRAIN_ENTRY.indexOf('export function run'))}
+export function run(reps) {
+    const out = [];
+    for (let r = 0; r < reps; r++) {
+        const t0 = Date.now(), columns = {}, lay = D.makeDistricts(city);
+        for (const c of D.COLUMNS) columns[c.x + ',' + c.z] = D.columnHash(lay, c, sha256);
+        out.push({ columns, ms: { columns: Date.now() - t0 } });
+    }
+    return { format: city.DISTRICT_FORMAT, engine: engineName(), reps: out };
+}
+`;
+const ENTRY = SUITE === 'city' ? CITY_ENTRY : SUITE === 'district' ? DISTRICT_ENTRY : TERRAIN_ENTRY;
 
 async function bundle() {
     const r = await build({
@@ -300,7 +317,7 @@ const ran = Object.values(runs).filter(r => r.status === 'equal' || r.status ===
 const bad = Object.entries(runs).filter(([, r]) => r.status === 'differs' || (r.status === 'not found' && r.asked));
 writeFileSync(join(OUT, 'results.json'), JSON.stringify({ suite: SUITE, bundleSha: b.sha, reps: REPS, goldens: GOLDEN_FILE, runs }, null, 2));
 const rows = Object.entries(runs).map(([name, r]) => `| ${name} | ${r.engine ?? ''} | ${r.status}${r.problems?.length ? ': ' + r.problems.join('; ') : ''} | ${r.ms ? (r.ms / 1000).toFixed(1) + ' s' : ''} |`);
-writeFileSync(join(OUT, 'summary.md'), [`# ${TEST}, null-graph/${SUITE} in each engine`, '', `Bundle sha256 \`${b.sha}\`, ${REPS} repetitions an engine, against \`${GOLDEN_FILE}\` (${SUITE === 'city' ? 'records, stamps, bounds and covers over both fixtures\' 24 columns' : '26 tiles, the f64 point heights, the column bounds, the surface answers'}).`, '',
+writeFileSync(join(OUT, 'summary.md'), [`# ${TEST}, null-graph/${SUITE} in each engine`, '', `Bundle sha256 \`${b.sha}\`, ${REPS} repetitions an engine, against \`${GOLDEN_FILE}\` (${SUITE === 'city' ? 'records, stamps, bounds and covers over both fixtures\' 24 columns' : SUITE === 'district' ? 'the district layout\'s records, roads, stamps, covers, bounds and districts over 24 columns' : '26 tiles, the f64 point heights, the column bounds, the surface answers'}).`, '',
     '| Run | Engine | Against the goldens | Time |', '|---|---|---|---|', ...rows, ''].join('\n'));
 if (!ran.length) { console.log(`${TEST}: no engine ran.`); process.exit(2); }
 console.log(bad.length ? `${TEST}: FAILED (${bad.map(([n]) => n).join(', ')}).` : `${TEST}: ${ran.length} of ${wanted.length} runs equal the goldens${ran.length < wanted.length ? '; the rest were not found' : ''}.`);

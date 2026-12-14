@@ -11,3 +11,12 @@ export type {
 export { Layout } from './layout';
 export { LAYOUT_FORMAT, checkLayoutRecipe } from './validate';
 export { checkRoad, roadFromPolyline } from './road';
+
+// Slice 2, G1: districts on a lattice of whole columns, their borders and arterials, grids, streets and blocks
+// (docs/city-district-design.md).
+export type {
+    Arterial, ArterialKey, Block, District, DistrictCaps, DistrictCell, DistrictChoice, DistrictChoices, DistrictKey,
+    DistrictRecipe, DistrictRoad, GridRule, Street, StreetKey,
+} from './district/types';
+export { DistrictLayout } from './district/layout';
+export { DISTRICT_FORMAT, checkDistrictRecipe } from './district/validate';
