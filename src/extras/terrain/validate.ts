@@ -52,9 +52,12 @@ export function checkRecipe(r: TerrainRecipe): TerrainRecipe {
     return r;
 }
 
-/** A stamp's reach in its anchor frame, falloff included: [minX, maxX, minZ, maxZ]. Conservative. */
+/**
+ * A stamp's reach in its anchor frame, falloff included: [minX, maxX, minZ, maxZ]. Conservative. With maxFalloff (NG-48),
+ * that in place of the falloff. A smooth corridor reaches as far as format 1's (P3).
+ */
 export function stampExtent(st: Stamp): [number, number, number, number] {
-    const sh = st.shape, f = st.falloff;
+    const sh = st.shape, f = st.maxFalloff ?? st.falloff;
     if (sh.kind === 'disc') return [sh.x - sh.radius - f, sh.x + sh.radius + f, sh.z - sh.radius - f, sh.z + sh.radius + f];
     if (sh.kind === 'rect') {
         const r = Math.sqrt(sh.half[0] * sh.half[0] + sh.half[1] * sh.half[1]) + f;   // the circumcircle, falloff added
@@ -70,6 +73,18 @@ export function stampExtent(st: Stamp): [number, number, number, number] {
     return [sh.x - f, sh.x + w + f, sh.z - f, sh.z + h + f];
 }
 
+// Q3 (decided 2026-12-11): a key format 1 does not know is refused, so a later field, or a typo, fails loudly here
+// rather than being ignored
+const STAMP_KEYS = new Set(['id', 'priority', 'anchor', 'shape', 'falloff', 'op', 'amount', 'maxGrade', 'maxFalloff']);
+const SHAPE_KEYS: Record<string, ReadonlySet<string>> = {
+    disc: new Set(['kind', 'x', 'z', 'radius']),
+    rect: new Set(['kind', 'x', 'z', 'half', 'axis']),
+    corridor: new Set(['kind', 'points', 'width', 'smooth']),
+    image: new Set(['kind', 'x', 'z', 'spacing', 'cols', 'rows', 'heights']),
+};
+/** |u_{j−1} + u_j| below this is a joint turning back on itself, about 179.9°: no bisector for a smooth corridor (§4.2). */
+const MIN_BISECTOR = 0.0009765625;              // 2^−10
+
 const PAIRS: Record<string, readonly string[]> = {
     disc: ['raise', 'lower', 'set', 'flatten', 'paint'],
     rect: ['raise', 'lower', 'set', 'flatten', 'paint'],
@@ -81,6 +96,7 @@ export function checkStamp(st: Stamp): Stamp {
     if (stampsSeen.has(st)) return st;
     const fail = (m: string): never => { throw new RangeError(`Stamp ${st.id}: ${m}`); };
     if (!isU32(st.id)) throw new RangeError(`Stamp: id ${st.id} is not a u32.`);
+    for (const key of Object.keys(st)) if (!STAMP_KEYS.has(key)) fail(`key '${key}' is not part of format 1.`);
     if (!isI32(st.priority)) fail(`priority ${st.priority} is not an i32.`);
     if (!st.anchor || typeof st.anchor.x !== 'bigint' || typeof st.anchor.z !== 'bigint') fail('anchor is not a column of bigints.');
     if (!isCellAxis(st.anchor.x) || !isCellAxis(st.anchor.z)) fail(`anchor (${st.anchor.x}, ${st.anchor.z}) is outside the signed 64-bit range of cell axes.`);
@@ -89,7 +105,21 @@ export function checkStamp(st: Stamp): Stamp {
     const sh = st.shape;
     if (st.op === 'hole') fail("'hole' is the terrain pieces' phase E5, not built.");
     if (!sh || !PAIRS[sh.kind]) fail(`shape ${String(sh && sh.kind)} is not disc, rect, corridor or image.`);
+    for (const key of Object.keys(sh)) {
+        if (key === 'smooth' && sh.kind !== 'corridor') fail('smooth applies to corridors only.');
+        if (!SHAPE_KEYS[sh.kind].has(key)) fail(`key '${key}' of its ${sh.kind} shape is not part of format 1.`);
+    }
     if (!PAIRS[sh.kind].includes(st.op)) fail(`op '${st.op}' does not apply to the ${sh.kind} shape (${PAIRS[sh.kind].join(', ')}).`);
+    // NG-48: a grade limit on a flatten, both fields or neither (Q6)
+    const G = st.maxGrade, F = st.maxFalloff;
+    if (G !== undefined && F === undefined) fail('maxGrade needs maxFalloff.');
+    if (F !== undefined && G === undefined) fail('maxFalloff needs maxGrade.');
+    if (G !== undefined && F !== undefined) {
+        if (st.op !== 'flatten') fail(`maxGrade applies to flatten only, not '${st.op}'.`);
+        if (!finite(G) || !(G > 0)) fail(`maxGrade ${G} is not a finite number > 0.`);
+        if (!finite(F)) fail(`maxFalloff ${F} is not a finite number.`);
+        if (!(F > st.falloff)) fail(`maxFalloff ${F} is not above the falloff, ${st.falloff}.`);
+    }
     if ((st.op === 'raise' || st.op === 'lower') && st.amount < 0) fail(`a ${st.op} amount, ${st.amount}, is negative; use the other op.`);
     if (st.op === 'paint' && !(Number.isInteger(st.amount) && st.amount >= 0 && st.amount <= 3)) fail(`a paint amount is a material index 0–3, not ${st.amount}.`);
     if (sh.kind === 'disc') {
@@ -107,6 +137,8 @@ export function checkStamp(st: Stamp): Stamp {
             if (!finite(p[k].x) || !finite(p[k].z) || !finite(p[k].y)) fail(`corridor point ${k} is not finite.`);
             if (k > 0 && p[k].x === p[k - 1].x && p[k].z === p[k - 1].z) fail(`corridor points ${k - 1} and ${k} are the same; remove one.`);
         }
+        if (sh.smooth !== undefined && typeof sh.smooth !== 'boolean') fail(`smooth ${String(sh.smooth)} is not a boolean.`);
+        if (sh.smooth === true) checkSmooth(sh.points, sh.width, fail);
     } else {
         if (!finite(sh.x) || !finite(sh.z) || !finite(sh.spacing) || !(sh.spacing > 0)) fail('an image needs a finite origin and a spacing > 0.');
         if (!Number.isInteger(sh.cols) || !Number.isInteger(sh.rows) || sh.cols < 2 || sh.rows < 2 || sh.cols > MAX_IMAGE_SIDE || sh.rows > MAX_IMAGE_SIDE) {
@@ -124,6 +156,25 @@ export function checkStamp(st: Stamp): Stamp {
     if (!(reach <= EXTENT_CAP)) fail(`it reaches ${grouped(reach)} m from its anchor's origin, beyond 2^20 m; anchor it at a column under its shape.`);
     stampsSeen.add(st);
     return st;
+}
+
+/**
+ * A smooth corridor's own rules (§4.2): a width > 0, and a bisector at every joint, |u_{j−1} + u_j| ≥ 2^−10 (a turn under
+ * about 179.9°), the loop's seam included when the last point equals the first.
+ */
+function checkSmooth(p: readonly { readonly x: number; readonly z: number; readonly y: number }[], width: number, fail: (m: string) => never): void {
+    if (!(width > 0)) fail('a smooth corridor needs a width > 0.');
+    const K = p.length - 1, closed = p[0].x === p[K].x && p[0].z === p[K].z && p[0].y === p[K].y;
+    const unit = (k: number): [number, number] => {
+        const ex = p[k + 1].x - p[k].x, ez = p[k + 1].z - p[k].z, l = Math.sqrt(ex * ex + ez * ez);
+        return [ex / l, ez / l];
+    };
+    for (let j = closed ? 0 : 1; j < K; j++) {
+        const [ax, az] = unit(j === 0 ? K - 1 : j - 1), [bx, bz] = unit(j), sx = ax + bx, sz = az + bz;
+        if (!(Math.sqrt(sx * sx + sz * sz) >= MIN_BISECTOR)) {
+            fail(`corridor points ${j === 0 ? K - 1 : j - 1}, ${j} and ${j + 1} turn back on themselves; a smooth corridor's joints turn by less than 179.9°.`);
+        }
+    }
 }
 
 /** The column's stamps in canonical (priority, id) order; an id given twice, whatever its priorities, is refused. */

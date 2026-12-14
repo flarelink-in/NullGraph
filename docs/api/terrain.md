@@ -155,7 +155,7 @@ The finest spacing is `L / (2^K · N)`: 0.5 m for the example.
 |---|---|---|
 | `disc` | centre and radius | raise, lower, set, flatten, paint |
 | `rect` | centre, half-extents, a unit axis | raise, lower, set, flatten, paint |
-| `corridor` | points `{ x, z, y }` (2 to 4,096) and a width | raise, lower, set, flatten, paint; `flatten` targets the line's own `y`, interpolated along its segment |
+| `corridor` | points `{ x, z, y }` (2 to 4,096), a width, and `smooth` (1.3.6; below) | raise, lower, set, flatten, paint; `flatten` targets the line's own `y`, interpolated along its segment |
 | `image` | origin, spacing, `cols × rows` heights | set, flatten |
 
 - **Weight:** 1 within the shape, falling to 0 over `falloff` metres.
@@ -164,8 +164,51 @@ The finest spacing is `L / (2^K · N)`: 0.5 m for the example.
 - **Order:** stamps apply in `(priority, id)` order, so the result does not depend on the order a source lists them.
 - **`hole`:** reserved for the companion's holes (not built), and refused.
 
+### A smooth corridor (1.3.6)
+
+`smooth: true` on a corridor blends the segments near each point, where a plain corridor takes its nearest segment.
+- **What it fixes:** a plain corridor's target jumps on the inside of every bend, between a hairpin's arms and where a
+  loop closes, and its slope creases there. A smooth corridor's height and slope are continuous everywhere.
+- **What it keeps:**
+  - Mid-segment it is the plain corridor, to the bit.
+  - It passes through each joint's height, where a joint turns by up to 120° and no other part of the corridor lies
+    near it.
+  - Past an open end it is flat at the end's height.
+  - It reaches no farther than the plain corridor, and weighs no more anywhere.
+- **A loop:** a smooth corridor whose last point equals its first (x, z and y) closes there, with no seam.
+- **Overshoot:** beside a peak its target can rise a little above its points: 5.5 mm at most on Orion Racer's tracks,
+  more at a sharp peak. `columnBounds` allows for it.
+- **Its rules:** a width > 0, and every joint turning by less than 179.9°.
+- **Its cost:** about 0.7 µs a sample within its reach, as a tile pays it.
+  - Across the tiles a road reaches, a finest tile costs about 1.5 times a plain road's.
+  - A tile under both a smooth road and a smooth valley floor 116 m wide costs about 3 times. A wide corridor blends
+    more segments at each point.
+  - Costs and the method: [`../terrain-corridor-design.md`](../terrain-corridor-design.md) (Results).
+
+### A grade limit (1.3.6)
+
+`maxGrade` and `maxFalloff` on a `flatten` widen its falloff where the target is far above or below the ground, so
+that its shoulder's grade, rise over run, stays near `maxGrade`.
+- **How:** the falloff grows with the gap between the target and the ground beneath, up to `maxFalloff` metres.
+- **What it holds:** on level ground the shoulder is no steeper than `maxGrade` while the falloff it needs fits within
+  `maxFalloff`. A deeper gap, or sloping ground, can still give a steeper shoulder.
+- **Continuous:** the height and the slope stay continuous across the widening. Near `maxFalloff` it eases into the
+  cap rather than stopping at it.
+- **The price is the ground itself:** a deep cut lowers the ground tens of metres beside the road.
+- **Its rules:** both fields or neither, on a `flatten` only. `maxGrade` > 0 and `maxFalloff` > `falloff`.
+- **Its reach:** the shape plus `maxFalloff`. Index stamps by `stampExtent` (below), which includes it.
+
+```js
+const road = { id: 40, priority: 1, anchor, op: 'flatten', amount: 0, falloff: 15, maxGrade: 0.35, maxFalloff: 60,
+    shape: { kind: 'corridor', width: 27, smooth: true, points } };   // points: { x, z, y }, the last equal to the first: a loop
+```
+
+A library before 1.3.6 ignores these fields without a word and gives a plain corridor, so a game that uses them needs
+1.3.6 or later. Since 1.3.6 a key format 1 does not know is refused, typos included.
+
 A **source** is `(column) => stamps`. It must give every stamp whose reach meets the column and its one-sample halo. A
-small world can give every stamp to every column; a large one indexes them.
+small world can give every stamp to every column; a large one indexes them, by `stampExtent(stamp)`, the reach in the
+stamp's anchor frame.
 
 ## Generation: `null-graph/terrain`
 
@@ -177,12 +220,13 @@ small world can give every stamp to every column; a large one indexes them.
 | `columnBounds(recipe, source, column)` | `[lo, hi]`: every height of the column lies within it (conservative) |
 | `cellMayHoldGround(recipe, source, column, y)` | Whether cell `y` of the column may hold ground; a cell it says no to holds none |
 | `checkRecipe`, `checkStamp` | The recipe or stamp, or a refusal that names the field |
+| `stampExtent(stamp)` | `[minX, maxX, minZ, maxZ]`, the stamp's reach in its anchor frame, falloff (or `maxFalloff`) included; conservative (1.3.6) |
 
 - **Pure:** the same inputs give the same bytes in V8, SpiderMonkey and JavaScriptCore, with and without the JIT (EH2,
   nine runs), in any order and in any worker.
 - **Seamless:** where tiles share an edge, across levels and across columns, their samples are equal, bit for bit.
 - **Cost:** with S11's recipe (four layers, 13 octaves, a route's corridors; N = 64, K = 5), a finest tile took
-  3.5 ms in V8 and a column's root tile 15 ms. Fewer layers and stamps cost less.
+  3.5 ms in V8 and a column's root tile 15 ms. Fewer layers and stamps cost less, and smooth corridors cost more (above).
 
 ## The surface query: `TerrainSurface`
 
@@ -375,8 +419,8 @@ Sizes, minified and gzipped:
 
 | Bundle | Size |
 |---|---|
-| Generation alone | 7.6 KB |
-| `null-graph/terrain`, whole | 13.2 KB |
+| Generation alone | 10.3 KB, with 1.3.6's smooth corridors and grade limits |
+| `null-graph/terrain`, whole | 16.0 KB |
 | `null-graph/terrain/draw` | 9.5 KB |
 | Selection alone | about 2 KB |
 
@@ -395,6 +439,9 @@ Everything is checked before work starts, and refused by name. Some examples:
 | A material's binding at the draw's group | `TerrainDraw: material declares @group(1); its bindings must be at group 2 (material.group).` |
 | A material's declarations and entries apart | `TerrainDraw: material.entries bind 0, 2; its declarations at group 2 are 0, 1.` |
 | A shadow system in the atlas path | `TerrainDraw.casters: this ShadowSystem uses the shadow atlas (atlasSize); …` |
+| A smooth corridor folding back | `Stamp 40: corridor points 12, 13 and 14 turn back on themselves; a smooth corridor's joints turn by less than 179.9°.` |
+| Half a grade limit | `Stamp 40: maxGrade needs maxFalloff.` |
+| A key format 1 does not know | `Stamp 40: key 'smoth' of its corridor shape is not part of format 1.` |
 
 ## Limits
 

@@ -5,6 +5,6 @@
 export type { Column, MaterialRule, NoiseLayer, Stamp, StampOp, StampShape, StampSource, TerrainRecipe, Tile, TileKey } from './types';
 export { TERRAIN_FORMAT, makeTile, sampleGradient, sampleHeight } from './ground';
 export { columnBounds, cellMayHoldGround } from './bounds';
-export { checkRecipe, checkStamp } from './validate';
+export { checkRecipe, checkStamp, stampExtent } from './validate';
 export type { SurfaceCell, SurfaceHit, SurfacePoint, SurfaceSource, TerrainSurfaceOptions } from './surface';
 export { GROUND_SOURCE, TerrainSurface, surfaceHit } from './surface';

@@ -10,6 +10,8 @@ each run's raw output stays in its own `out/` folder (git-ignored).
 | S12 | Is the drawn surface free of holes across levels, columns and streaming, and what does it cost? | `node test/spikes/terrain/s12/model.mjs`, then `node test/spikes/terrain/s12/run.mjs` | Q2 (level of detail) |
 | S13 | Does the surface query agree with brute force, and what does it cost a tick? | `node test/spikes/terrain/s13/run.mjs` | Q4 (where queries get tiles) |
 | E1 | What does format 1's slope (the finest spacing at every level) cost coarse tiles, and what would an analytic gradient cost? On the library itself, with `e1/analytic.js` as the prototype | `node test/spikes/terrain/e1/slope-cost.mjs` (after `npm run build:lib`) | Q17 (the material slope) |
+| SC0, GL0 | Can a corridor be continuous and C1 across its segments, its bends and its own near approaches (NG-47)? What does a grade-limited falloff do to the shoulders (NG-48)? On Orion Racer's four valleys, read from its checkout (`D:/orion-realms/orion-racer`, or `NG_ORION_RACER`) | `node test/spikes/terrain/corridor/run.mjs --valleys <id> --out <dir>` (after `npm run build:lib`), and the checks beside it; `tables.mjs <dir>` prints the tables | [`terrain-corridor-design.md`](../../../docs/terrain-corridor-design.md): Q1, Q4, Q5 |
+| SC1, GL1 | Does the library give the prototype's bits, and what does it cost? Do the tests catch what they are for? | `node test/spikes/terrain/corridor/port.mjs`, `libcost.mjs` (after `npm run build:lib`); `mutants.mjs` | The same design: Results, the build |
 
 `lib/` is a spike-grade evaluator, not the library (E1 writes `null-graph/terrain`):
 

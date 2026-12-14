@@ -41,7 +41,7 @@ export function source(recipe, list) {
     return column => list.filter(st => {
         const dx = column.x - st.anchor.x, dz = column.z - st.anchor.z;
         if (dx < -64n || dx > 64n || dz < -64n || dz > 64n) return false;
-        const sh = st.shape, f = st.falloff;
+        const sh = st.shape, f = st.maxFalloff ?? st.falloff;          // NG-48: a grade limit reaches to maxFalloff
         let e;
         if (sh.kind === 'disc') e = [sh.x - sh.radius - f, sh.x + sh.radius + f, sh.z - sh.radius - f, sh.z + sh.radius + f];
         else if (sh.kind === 'rect') { const r = Math.sqrt(sh.half[0] ** 2 + sh.half[1] ** 2) + f; e = [sh.x - r, sh.x + r, sh.z - r, sh.z + r]; }
@@ -61,6 +61,39 @@ export const TILES = [
     key('A', 4, 0, 3), key('C', 3, 7, 0),
 ];
 
+
+// ---------------------------------------------------------------------------------------------------------------
+// Item 26 (docs/terrain-corridor-design.md §10, SC8): smooth corridors (NG-47) and grade limits (NG-48), with goldens of
+// their own beside format 1's, which they leave as they were (P10). Coordinates are literals, so every engine starts from
+// the same bits. In column A: a hairpin tighter than its reach (r + f = 26 m about a 14 m arc, its arms 28 m apart),
+// a loop (its last point its first), an open corridor with a 4 m first segment, a peak and a grade limit, a disc
+// flattened far above the ground with a grade limit, a smooth paint and a smooth raise, and a zigzag turning 163° at each
+// joint, its legs within each other's reach, where the fallback N moves the ground (by up to 4.4 cm); across columns E and
+// E1, at 2^40 m, a smooth corridor over the column border.
+// ---------------------------------------------------------------------------------------------------------------
+const pts = list => list.map(([x, z, y]) => ({ x, z, y }));
+export const HAIRPIN = pts([[100, 600, 20], [250, 600, 26], [400, 600, 32], [407, 601.876, 32.3], [412.124, 607, 32.6], [414, 614, 32.9],
+    [412.124, 621, 33.2], [407, 626.124, 33.5], [400, 628, 33.8], [250, 628, 39.8], [100, 628, 45.8]]);
+export const LOOP = pts([[920, 750, 30], [884.853, 834.853, 33], [800, 870, 36], [715.147, 834.853, 33], [680, 750, 30],
+    [715.147, 665.147, 27], [800, 630, 24], [884.853, 665.147, 27], [920, 750, 30]]);
+export const OPEN = pts([[556, 120, 11.5], [560, 120, 12], [680, 160, 48], [684, 166, 47], [760, 260, 18]]);
+export const ZIGZAG = pts([[400, 700, 20], [440, 706, 22], [400, 712, 24], [440, 718, 26], [400, 724, 28]]);
+export const BORDER = pts([[900, 500, 40], [1150, 520, 44], [1300, 600, 41]]);
+export const SMOOTH_STAMPS = [
+    { id: 31, priority: 0, anchor: C.A, shape: { kind: 'corridor', points: HAIRPIN, width: 12, smooth: true }, falloff: 20, op: 'flatten', amount: 0 },
+    { id: 32, priority: 0, anchor: C.A, shape: { kind: 'corridor', points: LOOP, width: 14, smooth: true }, falloff: 16, op: 'flatten', amount: 0 },
+    { id: 33, priority: 1, anchor: C.A, shape: { kind: 'corridor', points: OPEN, width: 10, smooth: true }, falloff: 14, op: 'flatten', amount: 0, maxGrade: 0.5, maxFalloff: 40 },
+    { id: 34, priority: 2, anchor: C.A, shape: { kind: 'disc', x: 300, z: 300, radius: 30 }, falloff: 10, op: 'flatten', amount: 80, maxGrade: 0.4, maxFalloff: 70 },
+    { id: 35, priority: 3, anchor: C.A, shape: { kind: 'corridor', points: LOOP, width: 6, smooth: true }, falloff: 6, op: 'paint', amount: 2 },
+    { id: 36, priority: 3, anchor: C.A, shape: { kind: 'corridor', points: HAIRPIN, width: 4, smooth: true }, falloff: 10, op: 'raise', amount: 1.5 },
+    { id: 38, priority: 0, anchor: C.A, shape: { kind: 'corridor', points: ZIGZAG, width: 12, smooth: true }, falloff: 20, op: 'flatten', amount: 0 },
+    { id: 37, priority: 0, anchor: C.E, shape: { kind: 'corridor', points: BORDER, width: 10, smooth: true }, falloff: 12, op: 'flatten', amount: 0 },
+];
+export const SMOOTH_SRC = source(RECIPE, SMOOTH_STAMPS);
+export const SMOOTH_TILES = [
+    key('A', 0, 0, 0), key('A', 2, 0, 2), key('A', 2, 1, 2), key('A', 2, 2, 0), key('A', 2, 3, 2), key('A', 2, 1, 1), key('A', 3, 3, 4),
+    key('A', 3, 5, 1), key('A', 4, 6, 9), key('A', 5, 12, 18), key('A', 5, 28, 23), key('A', 4, 6, 11), key('E', 2, 3, 1), key('E1', 2, 0, 1),
+];
 
 // ---------------------------------------------------------------------------------------------------------------
 // What EH1 and EH2 hash. Little-endian through DataView, never a typed array's native byte order (§6.1).
@@ -96,6 +129,27 @@ export function pointValues(T) {
             out.push(T.sampleHeight(RECIPE, SEED, SRC, k.column, k.i * side + (a - 1) * s, k.j * side + (b - 1) * s));
         }
     }
+    return out;
+}
+
+/**
+ * The smooth fixtures' answers as bytes (SC8): every SMOOTH_TILES tile, the f64 point heights at its POINT_INDICES
+ * subset, sampleGradient at a 5 × 5 subset, and the column bounds of A, E and E1 and their neighbours.
+ */
+export function smoothValues(T) {
+    const parts = [], N = RECIPE.tileQuads, sub = [1, 17, 33, 49, 65];
+    for (const k of SMOOTH_TILES) parts.push(tileBytes(T.makeTile(RECIPE, SEED, SMOOTH_SRC, k)));
+    const v = [];
+    for (const k of SMOOTH_TILES) {
+        const side = RECIPE.cellSize / (1 << k.level), s = side / N;
+        for (const b of POINT_INDICES) for (const a of POINT_INDICES) v.push(T.sampleHeight(RECIPE, SEED, SMOOTH_SRC, k.column, k.i * side + (a - 1) * s, k.j * side + (b - 1) * s));
+        for (const b of sub) for (const a of sub) v.push(...T.sampleGradient(RECIPE, SEED, SMOOTH_SRC, k.column, k.i * side + (a - 1) * s, k.j * side + (b - 1) * s));
+    }
+    for (const c of [C.A, C.E, C.E1, { x: 1n, z: 0n }, { x: 0n, z: 1n }, { x: C.E.x, z: C.E.z + 1n }]) v.push(...T.columnBounds(RECIPE, SMOOTH_SRC, c));
+    parts.push(f64Bytes(v));
+    const out = new Uint8Array(parts.reduce((n, b) => n + b.length, 0));
+    let at = 0;
+    for (const b of parts) { out.set(b, at); at += b.length; }
     return out;
 }
 

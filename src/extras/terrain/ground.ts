@@ -9,6 +9,7 @@ import type { Column, MaterialRule, Stamp, StampSource, TerrainRecipe, Tile, Til
 import { addSmall, floorDiv, limbs128 } from './exact';
 import { finishZ, latticeValue, octaveOffset, prefixX } from './hash';
 import { canonicalStamps, checkColumn, checkRecipe, EXTENT_CAP, stampExtent } from './validate';
+import { smoothCorridor, smoothMargin } from './corridor';
 
 /** The evaluation's own format version (§6.1), distinct from the game's recipe.version. */
 export const TERRAIN_FORMAT = 1;
@@ -79,7 +80,8 @@ function stampsForBox(ordered: readonly Stamp[], column: Column, x0: number, x1:
         if (e[1] < bx0 || e[0] > bx1 || e[3] < bz0 || e[2] > bz1) continue;
         let segs: number[] | null = null;
         if (st.shape.kind === 'corridor') {
-            const reach = st.shape.width / 2 + st.falloff, p = st.shape.points;
+            // a smooth corridor's segment can weigh up to c + η beyond the reach, where another is nearer (§5.3, P8)
+            const sh = st.shape, p = sh.points, reach = sh.width / 2 + (st.maxFalloff ?? st.falloff) + (sh.smooth === true ? smoothMargin(st) : 0);
             segs = [];
             for (let k = 0; k + 1 < p.length; k++) {
                 const sx0 = Math.min(p[k].x, p[k + 1].x) - reach, sx1 = Math.max(p[k].x, p[k + 1].x) + reach;
@@ -107,16 +109,19 @@ const WT = [0, 0, 0, 0, 0, 0];   // a stamp's [w, target, ∂w/∂x, ∂w/∂z, 
  * A stamp's weight and target at a point of its anchor frame (§6.5's shapes, format version 1), and their gradients
  * (Q17). ∇w is dw/dd times the distance's gradient, a unit vector wherever dw/dd is not 0 (d > 0 there). A corridor's
  * target slopes along its nearest segment, an image's bilinearly; clamped at an end or an edge, a target is flat. On a
- * crease, the tie rules that pick the height pick the slope's side too.
+ * crease, the tie rules that pick the height pick the slope's side too. A smooth corridor (NG-47) is corridor.ts's.
+ * h, hx, hz: the height so far and its gradient (0, 0 where no slope is carried), which only a grade limit reads (NG-48).
  */
-function weighAt(st: Stamp, px: number, pz: number, segs: readonly number[] | null): number[] {
-    const sh = st.shape;
+function weighAt(st: Stamp, px: number, pz: number, segs: readonly number[] | null, h: number, hx: number, hz: number): number[] {
+    const sh = st.shape, graded = st.maxGrade !== undefined;
     let w = 0, target = st.amount, wx = 0, wz = 0, tx = 0, tz = 0;
+    let gd = 0, gr = 0, gdx = 0, gdz = 0;            // a grade limit's inputs: the weight's distance, the shape's reach, ∇d
     if (sh.kind === 'disc') {
         const dx = px - sh.x, dz = pz - sh.z, d = Math.sqrt(dx * dx + dz * dz);
         w = weight(d, sh.radius, st.falloff);
         const k = weightSlope(d, sh.radius, st.falloff);
         if (k !== 0) { wx = k * (dx / d); wz = k * (dz / d); }
+        if (graded) { gd = d; gr = sh.radius; if (d > 0) { gdx = dx / d; gdz = dz / d; } }
     } else if (sh.kind === 'rect') {
         const dx = px - sh.x, dz = pz - sh.z, ax = sh.axis[0], az = sh.axis[1];
         const lx = dx * ax + dz * az, lz = dz * ax - dx * az;
@@ -127,6 +132,18 @@ function weighAt(st: Stamp, px: number, pz: number, segs: readonly number[] | nu
             const gl = ex > 0 ? (lx > 0 ? ex : -ex) / d : 0, gm = ez > 0 ? (lz > 0 ? ez : -ez) / d : 0;   // ∂d/∂lx, ∂d/∂lz
             wx = k * (gl * ax - gm * az); wz = k * (gl * az + gm * ax);
         }
+        if (graded) {
+            gd = d;
+            if (d > 0) { const gl = ex > 0 ? (lx > 0 ? ex : -ex) / d : 0, gm = ez > 0 ? (lz > 0 ? ez : -ez) / d : 0; gdx = gl * ax - gm * az; gdz = gl * az + gm * ax; }
+        }
+    } else if (sh.kind === 'corridor' && sh.smooth === true) {
+        // NG-47: D and T blend the segments near the point, continuous and C1 (corridor.ts); the rest is format 1's
+        const r = sh.width / 2, sc = smoothCorridor(st, px, pz, segs, r + (st.maxFalloff ?? st.falloff)), d = sc[0];
+        w = weight(d, r, st.falloff);
+        const k = weightSlope(d, r, st.falloff);
+        if (k !== 0) { wx = k * sc[1]; wz = k * sc[2]; }
+        if (st.op === 'flatten') { target = sc[3]; tx = sc[4]; tz = sc[5]; }
+        if (graded) { gd = d; gr = r; gdx = sc[1]; gdz = sc[2]; }
     } else if (sh.kind === 'corridor') {
         let best = Infinity, y = 0, bt = 0, bqx = 0, bqz = 0, bk = 0;
         const pts = sh.points, n = segs ? segs.length : pts.length - 1;
@@ -142,6 +159,7 @@ function weighAt(st: Stamp, px: number, pz: number, segs: readonly number[] | nu
         w = weight(d, sh.width / 2, st.falloff);
         const k = weightSlope(d, sh.width / 2, st.falloff);
         if (k !== 0) { wx = k * (bqx / d); wz = k * (bqz / d); }
+        if (graded) { gd = d; gr = sh.width / 2; if (d > 0) { gdx = bqx / d; gdz = bqz / d; } }
         if (st.op === 'flatten') {
             target = y;
             if (bt > 0 && bt < 1) {
@@ -158,8 +176,9 @@ function weighAt(st: Stamp, px: number, pz: number, segs: readonly number[] | nu
             w = weight(d, 0, st.falloff);
             const k = weightSlope(d, 0, st.falloff);
             if (k !== 0) { wx = k * (ex > 0 ? (px < sh.x ? -ex : ex) / d : 0); wz = k * (ez > 0 ? (pz < sh.z ? -ez : ez) / d : 0); }
+            if (graded) { gd = d; if (d > 0) { gdx = ex > 0 ? (px < sh.x ? -ex : ex) / d : 0; gdz = ez > 0 ? (pz < sh.z ? -ez : ez) / d : 0; } }
         }
-        if (w > 0) {
+        if (w > 0 || graded) {
             const iu = Math.min(Math.floor(cu), cm - 1), iv = Math.min(Math.floor(cv), rm - 1), fu = cu - iu, fv = cv - iv;
             const g = sh.heights, c = sh.cols;
             const g00 = g[iv * c + iu], g10 = g[iv * c + iu + 1], g01 = g[(iv + 1) * c + iu], g11 = g[(iv + 1) * c + iu + 1];
@@ -168,6 +187,20 @@ function weighAt(st: Stamp, px: number, pz: number, segs: readonly number[] | nu
             if (cu === u && u > 0 && u < cm) tx = ((g10 - g00) + ((g11 - g01) - (g10 - g00)) * fv) / sp;
             if (cv === v && v > 0 && v < rm) tz = (b - a) / sp;
         }
+    }
+    if (graded) {
+        // NG-48 (§2.5): the falloff widened by the gap Δ = target − h, f′ = √(f² + (1.5Δ/G)²), capped at F by a C1 knee of
+        // half-width κ = (F − f)/4; then w = W(d) with f′, and ∇w = W_d·∇d + W_f·(df′/dΔ)·(∇target − ∇h), where
+        // W_f = ∂W/∂f′ = −W_d·(d − r)/f′
+        const f = st.falloff, G = st.maxGrade as number, F = st.maxFalloff as number, kn = (F - f) / 4;
+        const need = 1.5 * (target - h) / G, fh = Math.sqrt(f * f + need * need), dfh = fh > 0 ? (1.5 / G) * (need / fh) : 0;
+        let ff = fh, dff = dfh;
+        if (fh >= F + kn) { ff = F; dff = 0; }
+        else if (fh > F - kn) { const u = F + kn - fh; ff = F - u * u / (4 * kn); dff = (u / (2 * kn)) * dfh; }
+        w = weight(gd, gr, ff);
+        const wd = weightSlope(gd, gr, ff);
+        wx = 0; wz = 0;
+        if (wd !== 0) { const wf = -wd * ((gd - gr) / ff) * dff; wx = wd * gdx + wf * (tx - hx); wz = wd * gdz + wf * (tz - hz); }
     }
     WT[0] = w; WT[1] = target; WT[2] = wx; WT[3] = wz; WT[4] = tx; WT[5] = tz;
     return WT;
@@ -179,7 +212,7 @@ function stampHeight(h: number, column: Column, x: number, z: number, ordered: r
         const st = ordered[si];
         if (st.op === 'paint') continue;
         const px = Number(column.x - st.anchor.x) * L + x, pz = Number(column.z - st.anchor.z) * L + z;
-        const [w, target] = weighAt(st, px, pz, segments ? segments[si] : null);
+        const [w, target] = weighAt(st, px, pz, segments ? segments[si] : null, h, 0, 0);
         if (w === 0) continue;
         if (st.op === 'raise') h = h + w * st.amount;
         else if (st.op === 'lower') h = h - w * st.amount;
@@ -241,7 +274,7 @@ function gridHeights(r: TerrainRecipe, seed: number, ordered: readonly Stamp[], 
             const pz = offZ + (z0 + b * s);
             for (let a = 0; a < count; a++) {
                 const at = b * count + a, h = H[at];
-                const [w, target, wx, wz, tx, tz] = weighAt(st, offX + (x0 + a * s), pz, segs);
+                const [w, target, wx, wz, tx, tz] = weighAt(st, offX + (x0 + a * s), pz, segs, h, GX ? GX[at] : 0, GZ ? GZ[at] : 0);
                 if (w === 0) continue;
                 if (st.op === 'raise') {
                     H[at] = h + w * st.amount;
@@ -385,7 +418,7 @@ function weightsOf(r: TerrainRecipe, ordered: readonly Stamp[], key: TileKey, he
                 const x = ox + a * s, z = oz + b * s;
                 for (let si = 0; si < paintKept.length; si++) {
                     const st = paintKept[si];
-                    const [w] = weighAt(st, offX[si] + x, offZ[si] + z, segments[si]);
+                    const [w] = weighAt(st, offX[si] + x, offZ[si] + z, segments[si], 0, 0, 0);
                     if (w === 0) continue;
                     for (let m = 0; m < 4; m++) W[m] = W[m] * (1 - w) + (m === st.amount ? w : 0);
                 }

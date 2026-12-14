@@ -53,7 +53,14 @@ export type StampShape =
         readonly axis: readonly [number, number] }
     | { readonly kind: 'corridor'; readonly points: readonly { readonly x: number; readonly z: number; readonly y: number }[];
         /** The full width: weight 1 within width/2 of the polyline. */
-        readonly width: number }
+        readonly width: number;
+        /**
+         * NG-47 (docs/terrain-corridor-design.md §2.2): blend the segments near each point, so that the target, the weight
+         * and their slopes are continuous everywhere, bends and hairpins included. Default false: format 1's nearest
+         * segment, whose target jumps on the inner side of every bend. Needs a width > 0 and no joint turning back on
+         * itself (a turn under about 179.9°). A smooth corridor whose last point equals its first (x, z and y) is a loop.
+         */
+        readonly smooth?: boolean }
     | { readonly kind: 'image'; readonly x: number; readonly z: number; readonly spacing: number;
         readonly cols: number; readonly rows: number; readonly heights: Float32Array };
 
@@ -70,6 +77,14 @@ export interface Stamp {
     readonly op: StampOp;
     /** Metres; for `paint`, a material index 0–3. */
     readonly amount: number;
+    /**
+     * NG-48 (docs/terrain-corridor-design.md §2.5), flatten only: the steepest shoulder, a rise over run > 0. Where the
+     * target stands far from the ground, the falloff widens to keep the shoulder near this grade, up to `maxFalloff`.
+     * Needs maxFalloff.
+     */
+    readonly maxGrade?: number;
+    /** NG-48: the widest the falloff grows, metres, above `falloff`. Needs maxGrade. The stamp reaches this far past its shape. */
+    readonly maxFalloff?: number;
 }
 
 /**

@@ -6,6 +6,7 @@
 import type { Column, Stamp, StampSource, TerrainRecipe } from './types';
 import { nextDown, nextUp } from './exact';
 import { canonicalStamps, checkColumn, checkRecipe, isCellAxis } from './validate';
+import { smoothMargin } from './corridor';
 
 const REL = 9.094947017729282e-13;        // 2^−40: far above the evaluation's accumulated rounding (≤ about 2^−45 relative)
 
@@ -36,7 +37,10 @@ export function columnBounds(recipe: TerrainRecipe, stamps: StampSource, column:
         else if (st.op === 'lower') lo = nextDown(lo - st.amount);
         else if (st.op === 'set' || st.op === 'flatten') {
             let tlo = st.amount, thi = st.amount;
-            if (sh.kind === 'corridor' && st.op === 'flatten') { tlo = Infinity; thi = -Infinity; for (const p of sh.points) { tlo = Math.min(tlo, p.y); thi = Math.max(thi, p.y); } }
+            if (sh.kind === 'corridor' && st.op === 'flatten') {
+                tlo = Infinity; thi = -Infinity; for (const p of sh.points) { tlo = Math.min(tlo, p.y); thi = Math.max(thi, p.y); }
+                if (sh.smooth === true) { const o = overshoot(st); tlo = nextDown(tlo - o); thi = nextUp(thi + o); }
+            }
             if (sh.kind === 'image') { tlo = Infinity; thi = -Infinity; for (let k = 0; k < sh.heights.length; k++) { tlo = Math.min(tlo, sh.heights[k]); thi = Math.max(thi, sh.heights[k]); } }
             lo = Math.min(lo, tlo); hi = Math.max(hi, thi);
         } else return;                           // paint moves weights, not heights
@@ -50,6 +54,23 @@ export function columnBounds(recipe: TerrainRecipe, stamps: StampSource, column:
         throw new RangeError(`columnBounds: column (${column.x}, ${column.z})'s heights can leave the f32 range; lower the recipe's amplitudes or stamps.`);
     }
     return out;
+}
+
+/**
+ * P7 of docs/terrain-corridor-design.md: where its weight is above 0, a smooth corridor's target lies within
+ * O = (r + F + c + η)·max|γ_k| of its points' heights (F: maxFalloff, else the falloff; γ_k: segment k's grade). A
+ * segment the gates admit lies within the reach plus c + η, and its line, unclamped, climbs at most its grade times that
+ * distance past its ends. Rounded up, and widened by 2^−20 against the rounding of the grades themselves.
+ */
+function overshoot(st: Stamp): number {
+    const sh = st.shape as Extract<Stamp['shape'], { kind: 'corridor' }>, p = sh.points;
+    let g = 0;
+    for (let k = 0; k + 1 < p.length; k++) {
+        const ex = p[k + 1].x - p[k].x, ez = p[k + 1].z - p[k].z;
+        g = Math.max(g, Math.abs(p[k + 1].y - p[k].y) / Math.sqrt(ex * ex + ez * ez));
+    }
+    const reach = nextUp(nextUp(sh.width / 2 + (st.maxFalloff ?? st.falloff)) + smoothMargin(st));
+    return nextUp(nextUp(reach * nextUp(g * (1 + 9.5367431640625e-7))));
 }
 
 /**

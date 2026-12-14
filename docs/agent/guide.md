@@ -201,7 +201,9 @@ is not proof of multi-bounce convergence. These are integration rules, not a new
 Read [Terrain](../api/terrain.md) before adding ground. Generation and the surface query run on the CPU, in any
 worker (`null-graph/terrain`); `TerrainDraw` (`null-graph/terrain/draw`) draws the tiles relative to the camera's
 cell. The application streams: it decides which tiles to make, uploads them, and evicts them. Start from the guide's
-checked example rather than a scene graph or a mesh per tile.
+checked example rather than a scene graph or a mesh per tile. For a road that bends sharply or loops, set `smooth: true`
+on its corridor. For a flatten far above or below the ground, add `maxGrade` with `maxFalloff`. Index stamps by
+`stampExtent` (1.3.6).
 
 ### Settlements on the ground
 

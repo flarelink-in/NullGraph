@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { build } from 'esbuild';
 import * as T from '../dist/terrain.js';
-import { C, P31, P40, P62, P63, RECIPE, SEED, STAMPS, SRC, TILES, boundValues, f64Bytes, pointValues, surfaceValues, tileBytes } from './fixtures/terrain-fixtures.mjs';
+import { C, P31, P40, P62, P63, RECIPE, SEED, STAMPS, SRC, TILES, boundValues, f64Bytes, pointValues, smoothValues, surfaceValues, tileBytes } from './fixtures/terrain-fixtures.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GOLDENS = join(here, 'fixtures', 'terrain-goldens.json');
@@ -29,7 +29,7 @@ test('EH1: 26 tiles at every level, columns to ±2^63, their f64 point heights, 
     const points = sha(f64Bytes(pointValues(T))), bounds = sha(f64Bytes(boundValues(T))), surface = sha(f64Bytes(surfaceValues(T)));
     if (process.env.UPDATE_GOLDENS) {
         writeFileSync(GOLDENS, JSON.stringify({ format: T.TERRAIN_FORMAT, recipe: 'test/fixtures/terrain-fixtures.mjs RECIPE, SEED, STAMPS', tiles: got,
-            points, bounds, surface }, null, 2) + '\n');
+            points, bounds, surface, smooth: sha(smoothValues(T)) }, null, 2) + '\n');
     }
     assert.ok(existsSync(GOLDENS), 'no goldens: run with UPDATE_GOLDENS=1 once, read the diff, commit');
     const want = JSON.parse(readFileSync(GOLDENS, 'utf8'));
@@ -38,6 +38,14 @@ test('EH1: 26 tiles at every level, columns to ±2^63, their f64 point heights, 
     assert.equal(points, want.points, 'the f64 point heights (pointValues)');
     assert.equal(bounds, want.bounds, 'the column bounds (boundValues)');
     assert.equal(surface, want.surface, 'the surface query\'s answers (surfaceValues)');
+});
+
+// SC8 of docs/terrain-corridor-design.md: smooth corridors (NG-47) and grade limits (NG-48) have a golden of their own, so
+// format 1's above stay as they were (P10, SC7); test/terrain-engines.mjs compares it in every engine (EH2)
+test('EH1, its smooth half (SC8): the smooth fixtures\' tiles, point heights, slopes and column bounds equal the committed golden', () => {
+    const want = JSON.parse(readFileSync(GOLDENS, 'utf8'));
+    assert.ok(want.smooth, 'no smooth golden: run with UPDATE_GOLDENS=1 once, read the diff, commit');
+    assert.equal(sha(smoothValues(T)), want.smooth, 'the smooth fixtures (smoothValues)');
 });
 
 // EH3 compares with the goldens, not with a first pass in this thread: a cache that leaks between tiles is stable once
@@ -400,9 +408,11 @@ test('EH10: the entry bundles alone with no GPU code; an app importing neither e
     const gz = gzipSync(alone.contents).length, gzGeneration = gzipSync(generation.contents).length;
     console.log(`        EH10: null-graph/terrain ${alone.contents.length} B min, ${gz} B min+gzip; generation alone ${generation.contents.length} B min, ${gzGeneration} B min+gzip`);
     // generation's line, approved by the user on 2026-11-27 ("yes approve 8000 B size line"): 7,496 B measured with
-    // Q17's analytic slope and sampleGradient (6,497 B at E1's start), about 7% above
-    assert.ok(gzGeneration <= 8000, `null-graph/terrain's generation is ${gzGeneration} B min+gzip, above its 8,000 B line`);
+    // Q17's analytic slope and sampleGradient (6,497 B at E1's start), about 7% above. Set to 10,750 B by the user on
+    // 2026-12-14 for NG-47's smooth corridors and NG-48's grade limit: 10,338 B measured, about 4% above
+    assert.ok(gzGeneration <= 10750, `null-graph/terrain's generation is ${gzGeneration} B min+gzip, above its 10,750 B line`);
     // the whole entry's line, with E2's TerrainSurface: 13,210 B measured, 14,200 B (about 7.5% above), approved by the
-    // user on 2026-11-27 ("ok yes u can commit and continue")
-    assert.ok(gz <= 14200, `null-graph/terrain is ${gz} B min+gzip, above its 14,200 B line`);
+    // user on 2026-11-27 ("ok yes u can commit and continue"). Set to 16,600 B by the user on 2026-12-14 for NG-47 and
+    // NG-48: 15,963 B measured, about 4% above
+    assert.ok(gz <= 16600, `null-graph/terrain is ${gz} B min+gzip, above its 16,600 B line`);
 });

@@ -98,7 +98,7 @@ async function selfTests() {
 // ---------------------------------------------------------------------------------------------------------------
 const TERRAIN_ENTRY = `
 import * as T from '../dist/terrain.js';
-import { RECIPE, SEED, SRC, TILES, boundValues, f64Bytes, pointValues, surfaceValues, tileBytes } from './fixtures/terrain-fixtures.mjs';
+import { RECIPE, SEED, SRC, TILES, boundValues, f64Bytes, pointValues, smoothValues, surfaceValues, tileBytes } from './fixtures/terrain-fixtures.mjs';
 import { sha256 } from './fixtures/sha256.mjs';
 function engineName() {
     const g = globalThis;                        // process before navigator: Node 21+ has a navigator too
@@ -116,8 +116,8 @@ export function run(reps) {
         const t0 = Date.now(), tiles = {};
         for (const k of TILES) tiles[k.name] = sha256(tileBytes(T.makeTile(RECIPE, SEED, SRC, k)));
         const t1 = Date.now(), points = sha256(f64Bytes(pointValues(T))), bounds = sha256(f64Bytes(boundValues(T)));
-        const t2 = Date.now(), surface = sha256(f64Bytes(surfaceValues(T)));
-        out.push({ tiles, points, bounds, surface, ms: { tiles: t1 - t0, points: t2 - t1, surface: Date.now() - t2 } });
+        const t2 = Date.now(), surface = sha256(f64Bytes(surfaceValues(T))), smooth = sha256(smoothValues(T));   // SC8: NG-47 and NG-48
+        out.push({ tiles, points, bounds, surface, smooth, ms: { tiles: t1 - t0, points: t2 - t1, surface: Date.now() - t2 } });
     }
     return { format: T.TERRAIN_FORMAT, engine: engineName(), reps: out };
 }
@@ -283,6 +283,7 @@ function judge(result) {
         if (rep.points !== GOLDENS.points) problems.push(`repetition ${r + 1}: the f64 point heights differ`);
         if (rep.bounds !== GOLDENS.bounds) problems.push(`repetition ${r + 1}: the column bounds differ`);
         if (rep.surface !== GOLDENS.surface) problems.push(`repetition ${r + 1}: the surface query's answers differ`);
+        if (rep.smooth !== GOLDENS.smooth) problems.push(`repetition ${r + 1}: the smooth fixtures differ (SC8)`);
     });
     return problems;
 }
