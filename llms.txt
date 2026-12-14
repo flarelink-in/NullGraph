@@ -1,6 +1,6 @@
 # NullGraph
 
-> Repository-side agent kit for manifest version 1.3.5. This file is an index, not an executable module.
+> Repository-side agent kit for manifest version 1.3.6. This file is an index, not an executable module.
 > Start with the guide. Follow only the links relevant to the task.
 
 ## Start here

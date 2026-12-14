@@ -302,7 +302,9 @@ Everything is checked before work starts, and refused by name with the way out. 
 - **One round of conflicts:** a candidate blocked by an earlier one stays out even if that one falls itself. That
   keeps columns independent; it loses some lots, more where rules crowd.
 - **Lanes are walked greedily,** a step at a time, not searched for. They follow the ground but aim nowhere.
-- **No grids, districts or towers:** the dense city is a later slice.
+- **Districts are a first phase** (1.3.6): `DistrictLayout` lays out districts, their borders and arterials, and
+  street grids with blocks, but no lots or buildings in them yet, and no towers. Until this guide covers it, its
+  reference is [`city-district-design.md`](../city-district-design.md).
 - **No edits in real time:** a changed road means a new `Layout` for the columns within its reach.
 
 ## Seeing a layout

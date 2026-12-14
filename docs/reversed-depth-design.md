@@ -10,8 +10,8 @@ both GPUs (Results). R1 to R3 were built the same day, uncommitted (Results).
 | **Parent** | [`architecture-tree.md`](./architecture-tree.md):243, under Depth: "Reverse-Z ◻ v1.3, precision; touches every projection". [`terrain-streaming-requests-design.md`](./terrain-streaming-requests-design.md) §7, "NG-37 and NG-9's remainder: later, in a design of their own": this is that design for the remainder, without NG-37 (plan item 25) |
 | **Asked by** | Axion's NG-9 remainder, pulled at P1 by its C19 and raised in this plan as item 25 on 2026-12-07, at the user's word in an Axion session (its D52). It comes from Nekobin's AX-35: the boards' layers fight under Axion's follow camera, whose near plane is 0.2 m (`FOLLOW_NEAR`) |
 | **Companion** | Axion's [`depth-and-motion-design.md`](D:/orion-realms/axion-engine/docs/depth-and-motion-design.md): §3.1 is its gate G1 (raw WebGPU), §4 its half. Its C19.2 starts when this ships |
-| **Phase** | R0 to R3 done, uncommitted; the release, 1.3.6, waits on the user. R1–R3 are in §12 |
-| **Status** | **Decided 2026-12-07, Q1–Q5 as recommended** (the user: "ok yes u can accept recommendation and continue"): B, opt-in, built next and the first ready takes 1.3.6, Hi-Z refused on a reversed engine, NG-25's first half and NG-30 alongside. **R1 to R3 built 2026-12-07** (uncommitted): RD1–RD7; RZ1–RZ5 on three hosts; 21 mutants killed on both GPUs; the guides, and the release note [`release-1.3.6.md`](./release-1.3.6.md) (Results). Refinements found while building are in §6.3, §6.5, §7.3, §8.1 and §11 |
+| **Phase** | R0 to R3 done. **Committed for 1.3.6 on 2026-12-14** (Q3), with item 22's G1, item 23's H1, and items 26 and 28. R1–R3 are in §12 |
+| **Status** | **Decided 2026-12-07, Q1–Q5 as recommended** (the user: "ok yes u can accept recommendation and continue"): B, opt-in, built next and the first ready takes 1.3.6, Hi-Z refused on a reversed engine, NG-25's first half and NG-30 alongside. **R1 to R3 built 2026-12-07**, committed 2026-12-14: RD1–RD7; RZ1–RZ5 on three hosts; 21 mutants killed on both GPUs; the guides, and the release note [`release-1.3.6.md`](./release-1.3.6.md) (Results). Refinements found while building are in §6.3, §6.5, §7.3, §8.1 and §11. Q3 superseded 2026-12-14: one 1.3.6 |
 
 ---
 
@@ -612,6 +612,8 @@ asked.
      no Hi-Z (district Q3a), and Axion does not use it.
    - **(B) After Hi-Z:** this as 1.3.7.
    - **(C) One release with both.**
+   **Superseded 2026-12-14 by the user:** one 1.3.6 with every item built: this, Hi-Z's H1 (H2 and H3 later), the
+   districts' G1, NG-46 to NG-48 and the draw loop: "prepare for v1.3.6 release so tessel and others could consume".
 4. **Q4, Hi-Z on a reversed engine.**
    - **(A) Refused now; after H3, a short design of its own (recommended):** min-reduction, the test flipped, HZ checks
      both ways.
