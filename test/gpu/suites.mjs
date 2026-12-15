@@ -19,6 +19,8 @@ export const SUITES = [
     { name: 'depth', file: 'test/depth-gpu/run.js', key: '__DEPTH_RESULTS__' },
     // Item 28: the draw loop (docs/draw-loop-design.md §10). DLG1, DLG3–DLG5: L0's pictures, NG-40, TS-10, NG-42.
     { name: 'drawloop', file: 'test/drawloop-gpu/run.js', key: '__DRAWLOOP_RESULTS__' },
+    // Item 29: a prop as its file says (docs/glb-props-design.md §10). PG1–PG6: Tessel's TS-12, TS-13, TS-14; Toon's maps.
+    { name: 'props', file: 'test/props-gpu/run.js', key: '__PROPS_RESULTS__' },
     { name: 'onnx', file: 'test/onnx-gpu/run.js', key: '__ONNX_RESULTS__' },
     // Step 9: null-graph/inference's ONNX Runtime adapter on the device ONNX Runtime makes.
     { name: 'inference', file: 'test/inference-gpu/run.js', key: '__INFERENCE_RESULTS__' },

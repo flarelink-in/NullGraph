@@ -186,10 +186,12 @@ test('shared bake refactor preserves rigid output byte-for-byte against the pre-
         const options = { weld, fps: 7, clips: [{ name: 'move', loop }] };
         assert.deepEqual(bakeRigidAnimation(GLBParser.parse(bytes), options), old.bakeRigidAnimation(old.GLBParser.parse(bytes), options));
     }
+    // Both bakes are given this build's parse: the comparison is of the bake. Since 1.3.7 the parser gives a part
+    // under an uneven scale its normals by the inverse transpose (glb-props-design.md §5), as the cow's `Group`.
     const directory = process.env.NG_GLB_DIR;
     if (directory) for (const file of ['animal-cow.glb', 'animal-deer.glb', 'animal-fox.glb']) {
         const buffer = readFileSync(join(directory, file)), bytes = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
-        for (const weld of [true, false]) assert.deepEqual(bakeRigidAnimation(GLBParser.parse(bytes), { weld }), old.bakeRigidAnimation(old.GLBParser.parse(bytes), { weld }), file);
+        for (const weld of [true, false]) assert.deepEqual(bakeRigidAnimation(GLBParser.parse(bytes), { weld }), old.bakeRigidAnimation(GLBParser.parse(bytes), { weld }), file);
     }
 });
 
