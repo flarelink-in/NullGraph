@@ -459,7 +459,8 @@ before this module existed.
 | `toon` | Diffuse only |
 | `basic`, `emissive`, `matcap` | Nothing — unlit by definition |
 
-Both the normal batch path and the GPU-culled visibility path accept it:
+Both the normal batch path and the GPU-culled visibility path accept it (the builders, `buildPBRShader`,
+`buildLambertShader` and `buildToonShader`, since 1.3.7: before, a module given `indirect` did not compile):
 
 ```ts
 // visibility

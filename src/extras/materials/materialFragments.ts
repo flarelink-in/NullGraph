@@ -18,6 +18,7 @@
 // keep all three in lockstep.
 
 import type { ShaderAerialLayout, ShaderConfig, ShaderIndirectLayout, ShaderLightingLayout } from './types';
+import { TANGENT_FRAME_WGSL } from './tangentFrameWGSL';
 
 /**
  * The aerial-perspective one-liner (environment-aerial-design.md §5.3), emitted where the
@@ -109,19 +110,19 @@ export const MaterialBindings: Record<MaterialKind, (group: number) => string> =
 
     toon: (g) => `
     struct ToonMaterialParams {
-        baseColor: vec4<f32>,        // 16 bytes (offset 0)
-        rampSteps: f32,              // 4 bytes  (offset 16)
-        rimLightPower: f32,          // 4 bytes  (offset 20)
-        specularThreshold: f32,      // 4 bytes  (offset 24)
-        outlineWidth: f32,           // 4 bytes  (offset 28)
-        rimLightColor: vec3<f32>,    // 12 bytes + 4 padding (offset 32)
-        outlineColor: vec3<f32>,     // 12 bytes + 4 padding (offset 48)
-        outlineEnabled: f32,         // 4 bytes  (offset 64)
-        hasAlbedoTexture: f32,       // 4 bytes  (offset 68)
-        hasNormalTexture: f32,       // 4 bytes  (offset 72)
-        padding: vec2<f32>,          // 8 bytes  (offset 76)
+        baseColor: vec4<f32>,        // offset 0
+        rampSteps: f32,              // offset 16
+        rimLightPower: f32,          // offset 20
+        specularThreshold: f32,      // offset 24
+        outlineWidth: f32,           // offset 28
+        rimLightColor: vec3<f32>,    // offset 32, 12 bytes
+        outlineColor: vec3<f32>,     // offset 48, 12 bytes
+        outlineEnabled: f32,         // offset 60: a f32 packs into the 4 bytes after a vec3
+        hasAlbedoTexture: f32,       // offset 64
+        hasNormalTexture: f32,       // offset 68
+        padding: vec2<f32>,          // offset 72
     };
-    // Total: 84 bytes
+    // Total: 80 bytes
     @group(${g}) @binding(0) var samp: sampler;
     @group(${g}) @binding(1) var texAlbedo: texture_2d<f32>;
     @group(${g}) @binding(2) var texNormal: texture_2d<f32>;
@@ -186,8 +187,7 @@ export const PBR_MATH_WGSL = `
         let st1 = dpdx(uv);      let st2 = dpdy(uv);
         let N = normalize(worldNormal);
         let T = normalize(Q1 * st2.y - Q2 * st1.y);
-        let B = -normalize(cross(N, T));
-        let TBN = mat3x3<f32>(T, B, N);
+        let B = -normalize(cross(N, T));${TANGENT_FRAME_WGSL}
         return normalize(TBN * tangentNormal);
     }
 `;
@@ -232,8 +232,7 @@ export const TOON_MATH_WGSL = `
         let st2 = dpdy(uv);
         let N = normalize(worldNormal);
         let T = normalize(Q1 * st2.y - Q2 * st1.y);
-        let B = -normalize(cross(N, T));
-        let TBN = mat3x3<f32>(T, B, N);
+        let B = -normalize(cross(N, T));${TANGENT_FRAME_WGSL}
         return normalize(TBN * tangentNormal);
     }
 `;

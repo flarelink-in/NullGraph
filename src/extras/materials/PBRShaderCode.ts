@@ -1,3 +1,5 @@
+import { TANGENT_FRAME_WGSL } from "./tangentFrameWGSL";
+
 export const PBRShaderCode = `
     // ==========================================
     // BINDINGS & STRUCTS
@@ -117,8 +119,7 @@ export const PBRShaderCode = `
         let N = normalize(worldNormal);
         let T = normalize(Q1 * st2.y - Q2 * st1.y);
         let B = -normalize(cross(N, T)); // Gram-Schmidt process
-        
-        let TBN = mat3x3<f32>(T, B, N);
+        ${TANGENT_FRAME_WGSL}
         return normalize(TBN * tangentNormal);
     }
 

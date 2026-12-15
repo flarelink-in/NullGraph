@@ -19,6 +19,8 @@ export class StandardPBRMaterial {
 
     private uniformBuffer: GPUBuffer;
     private bindGroup: GPUBindGroup | null = null;
+    // MaterialParams.mapFormat: 1 for an MRAO packed map, 0 for ARM
+    private formatFlag: number;
 
     constructor(engine: NullGraph, options: PBRMaterialOptions) {
         this.engine = engine;
@@ -31,13 +33,13 @@ export class StandardPBRMaterial {
         const baseColor = options.baseColor || [1.0, 1.0, 1.0, 1.0];
         const metallic = options.metallicMultiplier ?? 1.0;
         const roughness = options.roughnessMultiplier ?? 1.0;
-        const formatFlag = options.packedMapFormat === 'MRAO' ? 1.0 : 0.0;
+        this.formatFlag = options.packedMapFormat === 'MRAO' ? 1.0 : 0.0;
 
         const uniformData = new Float32Array([
             ...baseColor,
             metallic,
             roughness,
-            formatFlag,
+            this.formatFlag,
             0.0 // Padding
         ]);
 
@@ -74,8 +76,9 @@ export class StandardPBRMaterial {
     }
 
     public updateUniforms(baseColor: [number, number, number, number], metallic: number, roughness: number) {
+        // The packed map's format is the material's own: kept (until 1.3.7 it was reset to ARM here).
         const uniformData = new Float32Array([
-            ...baseColor, metallic, roughness, 0.0, 0.0
+            ...baseColor, metallic, roughness, this.formatFlag, 0.0
         ]);
         this.engine.device.queue.writeBuffer(this.uniformBuffer, 0, uniformData as BufferSource);
     }

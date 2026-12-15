@@ -1,5 +1,6 @@
 import {ToonChunks} from "./ToonChunks";
 import {MaterialFragments} from "./materialFragments";
+import {indirectWGSL} from "./indirectWGSL";
 import {ShaderConfig} from "./types";
 
 export function buildToonShader(config: ShaderConfig): string {
@@ -67,7 +68,7 @@ export function buildToonShader(config: ShaderConfig): string {
         ${ToonChunks.ToonMath}
 
         ${config.lighting ? config.lighting.wgslStructs : ''}
-        ${config.lighting ? config.lighting.wgslLogic : ''}
+        ${config.lighting ? config.lighting.wgslLogic : ''}${indirectWGSL(config)}
 
         ${config.aerial ? config.aerial.wgslStructs : ''}
         ${config.aerial ? config.aerial.wgslLogic : ''}

@@ -1,6 +1,7 @@
 // PBRShaderBuilder.ts
 import { PBRChunks } from './PBRShaderChunks';
 import { MaterialFragments } from './materialFragments';
+import { indirectWGSL } from './indirectWGSL';
 import {ShaderConfig} from "./types";
 
 export function buildPBRShader(config: ShaderConfig): string {
@@ -61,13 +62,15 @@ export function buildPBRShader(config: ShaderConfig): string {
     // --- 3. Glue it all together ---
     // Notice how we safely inject the dynamic WGSL structs and logic
     // right before the fragment shader so they are available in scope.
+    // The layouts in buildMaterialFragment's order: lighting, indirect, aerial. `indirect` rides on the lighting
+    // line, so that a module without it keeps its text (glb-props-design.md §8).
     return `
         ${PBRChunks.CommonBindings}
         ${config.useSkinning ? PBRChunks.SkinningBindings : ''}
         ${PBRChunks.PBRMath}
 
         ${config.lighting ? config.lighting.wgslStructs : ''}
-        ${config.lighting ? config.lighting.wgslLogic : ''}
+        ${config.lighting ? config.lighting.wgslLogic : ''}${indirectWGSL(config)}
 
         ${config.aerial ? config.aerial.wgslStructs : ''}
         ${config.aerial ? config.aerial.wgslLogic : ''}

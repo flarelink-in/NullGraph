@@ -357,5 +357,20 @@ Checked in 1.2.1's shader sources (`CommonChunks`, `materialFragments`, `PBRShad
   target that mixes PBR with the others holds two encodings.
 - **Lit or not.** Only Lambert, Toon and PBR read a `LightSystem`. Built with no `lighting` layout, each lights itself
   with one fixed key light from `(1, 1, 0.5)`. Basic, Emissive and Matcap ignore lights.
-- **Faces.** Batches set no cull mode (`PipelineConfig` has none), so both faces of every triangle are drawn. A lit
-  material shades a back face with its normal pointing away, so it draws dark.
+- **Faces.** A batch culls nothing unless it is made with `cullMode` (since 1.3.1, [`core.md`](./core.md)), so both
+  faces of every triangle are drawn. A lit material shades a back face with its normal pointing away, so it draws dark.
+  A GLB's mirrored nodes keep their front faces front since 1.3.7 ([`loaders.md`](./loaders.md)), so culling back
+  faces is safe on them.
+- **The normal where the UVs give no tangent** (1.3.7). PBR's and Toon's normal helpers build their tangent from the
+  UVs' screen derivatives. Where v does not change across a pixel (a triangle whose UVs have no area, a strip of zero
+  width, a mesh with no UVs) there is none, and the frame there is built from the normal alone; every other pixel draws
+  as it did. Before 1.3.7 the normal there was NaN, with or without a normal map: under the environment's image-based
+  light it drew black; under the built-in light it lost its direct light (`max(NaN, 0)` gave 0 on the GPUs tried).
+- **Toon's maps** (1.3.7). `ToonMaterial` writes its texture flags where the shader reads them: an albedo map shows,
+  and a normal map applies on its own. Before, an albedo map never showed and a normal map applied only alongside one.
+  `updateUniforms` keeps the base colour when it is not given again.
+- **`StandardPBRMaterial.updateUniforms`** keeps the packed map's format; before 1.3.7 it reset `'MRAO'` to `'ARM'`.
+- **The builders and `indirect`** (1.3.7). `buildPBRShader`, `buildLambertShader` and `buildToonShader` write the
+  `indirect` layout's WGSL when given one, between `lighting`'s and `aerial`'s, as `buildMaterialFragment` does
+  ([`environment.md`](./environment.md) §6). Before 1.3.7 a module given `indirect` did not compile. Give the
+  environment's layout as `indirect` only: inside `lighting` as well, it is declared twice and does not compile.

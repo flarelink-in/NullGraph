@@ -4,7 +4,8 @@
 //
 // A description is glTF's own JSON with the binary data inline:
 //   nodes       glTF nodes as they are (name, children, mesh, matrix, translation, rotation, scale, skin)
-//   meshes      [{ primitives: [{ positions, normals?, uvs?, indices, joints?, weights? }] }], flat arrays
+//   meshes      [{ primitives: [{ positions, normals?, uvs?, indices, joints?, weights?, material? }] }], flat arrays;
+//               `material` is the primitive's index into `extra.materials`, glTF's own
 //   animations  [{ name?, samplers: [{ times, values, interpolation? }], channels: [{ sampler, node, path }] }]
 //   skins       [{ joints, inverseBindMatrices }] (16 floats per joint)
 //   scene       the root nodes of the scene (default [0])
@@ -49,6 +50,7 @@ export function glb({ nodes, meshes = [], animations = [], skins, scene = [0], e
                     ...(p.weights1 ? { WEIGHTS_1: accessor(p.weights1, 4) } : {}),
                 },
                 indices: accessor(p.indices, 1, p.indexType ?? 'u16'),
+                ...(p.material !== undefined ? { material: p.material } : {}),
             })),
         })),
         ...(animations.length ? {

@@ -6,6 +6,7 @@
 
 import {CommonChunks, buildStandardVertexShader} from "./CommonChunks";
 import {MaterialBindings, MaterialFragments} from "./materialFragments";
+import {indirectWGSL} from "./indirectWGSL";
 import {ShaderConfig} from "./types";
 
 // Bindings and fragment live in materialFragments.ts so `null-graph/visibility` can reuse the
@@ -25,7 +26,7 @@ export function buildLambertShader(config: ShaderConfig): string {
         ${config.useSkinning ? CommonChunks.SkinningBindings : ''}
 
         ${config.lighting ? config.lighting.wgslStructs : ''}
-        ${config.lighting ? config.lighting.wgslLogic : ''}
+        ${config.lighting ? config.lighting.wgslLogic : ''}${indirectWGSL(config)}
 
         ${config.aerial ? config.aerial.wgslStructs : ''}
         ${config.aerial ? config.aerial.wgslLogic : ''}
