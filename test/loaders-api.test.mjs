@@ -21,7 +21,9 @@ test('bake size lines and tree-shaking: parser-only apps carry no bake', async (
     const skinned = await bundle(`export { bakeSkinnedAnimation } from '${entry}';`);
     const all = await bundle(`export * from '${entry}';`);
     const palette = await bundle(`export { BAKED_POSE_WGSL, BAKED_SAMPLE_WGSL, BAKED_PALETTE_WRITE_WGSL, BAKED_PALETTE_READ_WGSL } from '${entry}';`);
-    for (const [name, output, ceiling] of [['parser', parser, 3500], ['bake', bake, 3600], ['skinned', skinned, 4800], ['palette', palette, 1100], ['entry', all, 9300]]) {
+    // The parser's and the entry's lines set by the user on 2026-12-15 for item 29 (TS-9's materials, TS-13's bake):
+    // 3,869 B and 9,594 B measured then, about 3 to 4 % of room (glb-props-design.md §15, Q5).
+    for (const [name, output, ceiling] of [['parser', parser, 4000], ['bake', bake, 3600], ['skinned', skinned, 4800], ['palette', palette, 1100], ['entry', all, 10000]]) {
         const bytes = gzipSync(output.contents).length;
         assert.ok(bytes <= ceiling, `${name}: ${bytes} B min+gzip exceeds ${ceiling} B`);
         console.log(`loaders ${name}: ${output.contents.length} B min, ${bytes} B min+gzip (line ${ceiling} B)`);

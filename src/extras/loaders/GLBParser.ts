@@ -1,6 +1,24 @@
 // --- TINY MATH HELPER FOR PARSING ---
-import {GLB_MAGIC, GLBAnimation, GLBData, GLBSkin, RawGeometryData} from "./types";
+import {GLB_MAGIC, GLBAnimation, GLBData, GLBMaterial, GLBSkin, RawGeometryData} from "./types";
 import { MathUtils } from "./MathUtils";
+
+const cross = (u: number[], v: number[]) => [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+const dot = (u: number[], v: number[]) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+
+/** A glTF material's factors, glTF's defaults filled in (glb-props-design.md §6, Tessel's TS-9). */
+function readMaterial(m: any): GLBMaterial {
+    const pbr = m.pbrMetallicRoughness ?? {};
+    return {
+        ...(m.name !== undefined ? { name: m.name } : {}),
+        baseColorFactor: pbr.baseColorFactor ?? [1, 1, 1, 1],
+        metallicFactor: pbr.metallicFactor ?? 1,
+        roughnessFactor: pbr.roughnessFactor ?? 1,
+        emissiveFactor: m.emissiveFactor ?? [0, 0, 0],
+        doubleSided: m.doubleSided ?? false,
+        alphaMode: m.alphaMode ?? 'OPAQUE',
+        alphaCutoff: m.alphaCutoff ?? 0.5,
+    };
+}
 
 export class GLBParser {
     static async load(url: string): Promise<GLBData> {
@@ -48,6 +66,7 @@ export class GLBParser {
             animations: animations,
             imageUrls: imageUrls,
             nodes: gltf.nodes,
+            materials: (gltf.materials ?? []).map(readMaterial),
             ...(gltf.skins?.length > 1 ? { skinCount: gltf.skins.length } : {})
         };
     }
@@ -81,6 +100,7 @@ export class GLBParser {
                     this.bakeTransform(geom, worldMatrix);
                 }
                 geom.node = nodeIndex;
+                if (primitive.material !== undefined) geom.material = primitive.material;
                 if (Object.keys(primitive.attributes).some(name => /^(JOINTS|WEIGHTS)_[1-9]\d*$/.test(name))) geom.hasAdditionalInfluences = true;
                 geometries.push(geom);
             }
@@ -96,16 +116,44 @@ export class GLBParser {
     private static bakeTransform(geom: RawGeometryData, matrix: Float32Array) {
         // Safe to hardcode 8 here, because we ONLY call this if !isSkinned
         const stride = 8;
+        // The linear part's columns a, b, c (glb-props-design.md §5, Tessel's TS-13). glTF: where its determinant is
+        // negative the front faces are clockwise, so each triangle's last two corners swap. Normals go by the inverse
+        // transpose, whose columns are b×c, c×a, a×b over the determinant. Where the part is conformal (a rotation and
+        // one scale, a mirror allowed) that is parallel to the part itself, so 1.3.6's product is kept to the byte; so
+        // it is where the part is singular, which has no inverse.
+        const a = [matrix[0], matrix[1], matrix[2]], b = [matrix[4], matrix[5], matrix[6]], c = [matrix[8], matrix[9], matrix[10]];
+        const bc = cross(b, c), ca = cross(c, a), ab = cross(a, b);
+        const det = dot(a, bc), mean = (dot(a, a) + dot(b, b) + dot(c, c)) / 3, tolerance = 1e-5 * mean;
+        const singular = Math.abs(det) <= 1e-12 * mean * Math.sqrt(mean);
+        const conformal = [dot(a, a) - mean, dot(b, b) - mean, dot(c, c) - mean, dot(a, b), dot(b, c), dot(c, a)]
+            .every(x => Math.abs(x) <= tolerance);
+        const byInverse = !conformal && !singular, sign = det < 0 ? -1 : 1;
         for (let i = 0; i < geom.vertexCount; i++) {
             const base = i * stride;
             const px = geom.vertices[base], py = geom.vertices[base + 1], pz = geom.vertices[base + 2];
             const nx = geom.vertices[base + 3], ny = geom.vertices[base + 4], nz = geom.vertices[base + 5];
 
             const newPos = MathUtils.transformPos([px, py, pz], matrix);
-            const newNorm = MathUtils.transformNorm([nx, ny, nz], matrix);
+            let newNorm: number[];
+            if (byInverse) {
+                const n = [0, 1, 2].map(k => bc[k] * nx + ca[k] * ny + ab[k] * nz);
+                const scale = sign / (Math.sqrt(dot(n, n)) || 1);
+                newNorm = n.map(x => x * scale);
+            } else {
+                newNorm = MathUtils.transformNorm([nx, ny, nz], matrix);
+            }
 
             geom.vertices[base] = newPos[0]; geom.vertices[base + 1] = newPos[1]; geom.vertices[base + 2] = newPos[2];
             geom.vertices[base + 3] = newNorm[0]; geom.vertices[base + 4] = newNorm[1]; geom.vertices[base + 5] = newNorm[2];
+        }
+        if (det < 0 && !singular) {
+            // The primitive's own copy of the file's indices (extractPrimitive), so a mesh two nodes share swaps once each.
+            const indices = geom.indices;
+            for (let t = 0; t + 2 < geom.indexCount; t += 3) {
+                const second = indices[t + 1];
+                indices[t + 1] = indices[t + 2];
+                indices[t + 2] = second;
+            }
         }
     }
 

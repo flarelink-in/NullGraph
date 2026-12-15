@@ -2,8 +2,8 @@
 
 ## First-Class GLTF / GLB Parsing
 NullGraph includes a native `GLBParser` to ingest binary GLB assets. It unpacks vertex layouts,
-indices, texture URLs, animation channels and skeletal data into engine-ready formats. It does
-not currently preserve material colour factors or vertex colours.
+indices, texture URLs, material factors, animation channels and skeletal data into engine-ready
+formats. It does not keep vertex colours.
 
 ```ts
 import { GLBParser } from 'null-graph/loaders';
@@ -16,6 +16,45 @@ if (!glbData.meshes) throw new Error("No meshes found!");
 // Easily map parsed mesh data to engine buffers
 const vertexBuffer = engine.bufferManager.createVertexBuffer(glbData.meshes[0].vertices);
 const indexBuffer = engine.bufferManager.createIndexBuffer(glbData.meshes[0].indices);
+```
+
+### How a node is baked
+
+Each primitive becomes one mesh. Unless it is skinned, its vertices are baked into model space at its node's rest
+transform, the way glTF reads it (since 1.3.7):
+
+- **A mirrored node** (its transform's determinant is negative) has each triangle's last two corners swapped, so its
+  front faces stay front, with back faces culled too.
+- **A node whose scale differs by axis, or that shears,** has its normals transformed by the inverse transpose and
+  normalized, so they stay perpendicular to their faces.
+- **Every other node** bakes as it did before 1.3.7, to the byte: normals by the node's 3×3 part as they come out (a
+  node scaled by 2 gives normals of length 2; every stock fragment normalizes). So does a node scaled to nothing on an
+  axis, which has no inverse.
+
+Positions and uvs are the same in every case. A skinned primitive is not baked: its joints place it.
+
+### Materials
+
+`materials` holds the file's materials in its order, glTF's defaults filled in where the file leaves them out:
+`baseColorFactor` (linear RGBA, default `[1, 1, 1, 1]`), `metallicFactor` and `roughnessFactor` (1), `emissiveFactor`
+(`[0, 0, 0]`), `doubleSided` (false), `alphaMode` (`'OPAQUE'`) and `alphaCutoff` (0.5), and `name` when the file has
+one. Each mesh's `material` is its index there; a mesh without one is drawn with glTF's default material,
+`GLB_DEFAULT_MATERIAL`. The textures stay on the mesh (`albedoUrl`, `normalUrl` and the rest). `loadMerged`, which
+merges meshes of different materials into one, keeps neither (a file of one mesh it returns as `parse` does).
+
+`StandardPBRMaterial` multiplies its maps by its factors as glTF does (base colour times the albedo map, roughness and
+metallic times the packed map's green and blue), so the factors carry straight across. It has no emissive term:
+`emissiveFactor` is for a page that draws one. This example is type-checked and run by `npm run test:loaders`:
+
+```ts
+import { GLB_DEFAULT_MATERIAL, type GLBData, type RawGeometryData } from 'null-graph/loaders';
+import type { PBRMaterialOptions } from 'null-graph/materials';
+
+/** A mesh's factors as StandardPBRMaterial's options; its maps are the mesh's URLs, which the page loads. */
+export function pbrFactorsOf(data: GLBData, mesh: RawGeometryData): PBRMaterialOptions {
+    const m = mesh.material !== undefined ? data.materials![mesh.material] : GLB_DEFAULT_MATERIAL;
+    return { baseColor: m.baseColorFactor, metallicMultiplier: m.metallicFactor, roughnessMultiplier: m.roughnessFactor };
+}
 ```
 
 ## Baked rigid animation (many instances, one shared table)
@@ -72,8 +111,10 @@ closer motion, with a proportionally larger table.
 Welding merges exact position, uv and part matches and averages/normalizes their normals; it
 never joins different moving parts. Use `weld: false` to keep split face normals. A welded
 flat-shaded model needs a fragment shader that reconstructs face normals from world-position
-derivatives; otherwise it appears smooth. Under non-uniform scale, correct normal deformation
-needs an inverse transpose: `GLBParser`'s existing rest-normal transform does not provide that.
+derivatives; otherwise it appears smooth. The rest normals are the parser's: since 1.3.7 a part
+under a scale that differs by axis has them by the inverse transpose (How a node is baked). The
+bake's per-frame transforms move them by their 3×3 part: an animated non-uniform scale needs
+normals the application corrects, or face normals from derivatives.
 
 The bake evaluates `LINEAR`, `STEP` and `CUBICSPLINE` channels and animated parents. It rejects
 skinned meshes, missing mesh nodes or clips, empty clip selections, invalid fps, animated nodes

@@ -23,6 +23,12 @@ export interface RawGeometryData {
      * `loadMerged`, which merges the meshes.
      */
     node?: number;
+    /**
+     * The primitive's material, an index into `GLBData.materials`; absent when the file names none, and then glTF's
+     * default material applies (`GLB_DEFAULT_MATERIAL`). Set by `GLBParser.parse` and `load`, not by `loadMerged`
+     * when it merges meshes.
+     */
+    material?: number;
     /** Additional joint/weight sets were present; the crowd bake refuses to drop them. */
     hasAdditionalInfluences?: boolean;
 }
@@ -54,6 +60,38 @@ export interface GLBAnimation {
     maxTime: number;
 }
 
+/**
+ * A glTF material's factors, glTF's defaults filled in where the file leaves them out. Its textures stay where they
+ * were: each mesh's `albedoUrl`, `normalUrl` and the rest.
+ */
+export interface GLBMaterial {
+    name?: string;
+    /** Linear RGBA. */
+    baseColorFactor: [number, number, number, number];
+    metallicFactor: number;
+    roughnessFactor: number;
+    /** Linear RGB. */
+    emissiveFactor: [number, number, number];
+    doubleSided: boolean;
+    alphaMode: 'OPAQUE' | 'MASK' | 'BLEND';
+    /** Read where `alphaMode` is `'MASK'`. */
+    alphaCutoff: number;
+}
+
+/**
+ * glTF's default material: what a primitive without `material` is drawn with. Frozen, its colours too. The freezes
+ * are marked pure, so that a bundle which does not read it carries none of it (loaders-api's size lines).
+ */
+export const GLB_DEFAULT_MATERIAL: Readonly<GLBMaterial> = /* @__PURE__ */ Object.freeze({
+    baseColorFactor: /* @__PURE__ */ Object.freeze([1, 1, 1, 1]) as [number, number, number, number],
+    metallicFactor: 1,
+    roughnessFactor: 1,
+    emissiveFactor: /* @__PURE__ */ Object.freeze([0, 0, 0]) as [number, number, number],
+    doubleSided: false,
+    alphaMode: 'OPAQUE',
+    alphaCutoff: 0.5,
+});
+
 export interface GLBData{
     meshes:RawGeometryData[] | null,
     skin:GLBSkin | null,
@@ -61,6 +99,11 @@ export interface GLBData{
     imageUrls?: string[];
     /** Every node of the file, in its order: the parts and parents an animation moves. */
     nodes?: GLBNode[];
+    /**
+     * The file's materials, in its order (`RawGeometryData.material` indexes it); empty when it has none. Set by
+     * `GLBParser.parse` and `load`; `loadMerged` keeps them only for a file of one mesh, which it returns as it is.
+     */
+    materials?: GLBMaterial[];
     /** Recorded when more than one skin is present; the crowd bake supports one skin only. */
     skinCount?: number;
 }
