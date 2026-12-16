@@ -297,14 +297,16 @@ Everything is checked before work starts, and refused by name with the way out. 
 
 ## Limits
 
-- **Buildings are boxes,** one to a lot, facing one road. Corner lots, lots that bend with a road, terraces and
-  interiors are not built.
+- **Buildings are boxes,** one to a lot, facing one road. Along roads, corner lots, lots that bend with a road,
+  terraces and interiors are not built; districts build corner lots and terraces (below), and no interiors.
 - **One round of conflicts:** a candidate blocked by an earlier one stays out even if that one falls itself. That
   keeps columns independent; it loses some lots, more where rules crowd.
 - **Lanes are walked greedily,** a step at a time, not searched for. They follow the ground but aim nowhere.
-- **Districts are a first phase** (1.3.6): `DistrictLayout` lays out districts, their borders and arterials, and
-  street grids with blocks, but no lots or buildings in them yet, and no towers. Until this guide covers it, its
-  reference is [`city-district-design.md`](../city-district-design.md).
+- **Districts are a second phase** (1.3.8): `DistrictLayout` lays out districts, their borders and arterials,
+  street grids with blocks and, in a format 2 recipe, each block's lots and corner lots, with buildings as boxes (a
+  podium, a tower stepping in, a crown) on terraces stamped into the ground. Nothing draws them yet: that is a later
+  phase. Until this guide covers it, its reference is [`city-district-design.md`](../city-district-design.md), §6.10
+  and its "As built" rows.
 - **No edits in real time:** a changed road means a new `Layout` for the columns within its reach.
 
 ## Seeing a layout
