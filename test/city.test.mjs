@@ -361,8 +361,9 @@ test('FH9: the entry\'s source holds no forbidden name and imports nothing of th
     const dir = join(root, 'src', 'extras', 'city');
     const forbidden = /Math\.(sin|cos|tan|asin|acos|atan2?|sinh|cosh|tanh|asinh|acosh|atanh|exp|expm1|log|log1p|log2|log10|pow|hypot|cbrt|random)\b|\*\*|\bDate\b|\bperformance\b|navigator\.gpu|\bGPU[A-Z]\w*|from '(?:\.\.\/)+core|webgpu|terrain\/draw/;
     const found = [];
-    // every folder: the district layout (docs/city-district-design.md DH9) lies in district/
-    for (const f of readdirSync(dir, { recursive: true }).filter(f => f.endsWith('.ts'))) {
+    // every folder: the district layout (docs/city-district-design.md DH9) lies in district/; but draw/, the GPU half
+    // (null-graph/city/draw, G3), whose own DH9 is in city-draw.test.mjs
+    for (const f of readdirSync(dir, { recursive: true }).filter(f => f.endsWith('.ts') && !/^draw[\\/]/.test(f))) {
         const text = readFileSync(join(dir, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '));
         text.split('\n').forEach((line, k) => { if (forbidden.test(line.replace(/\/\/.*$/, ''))) found.push(`${f}:${k + 1}: ${line.trim()}`); });
     }

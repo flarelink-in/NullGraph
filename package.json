@@ -99,6 +99,10 @@
     "./city": {
       "types": "./dist/extras/city/index.d.ts",
       "import": "./dist/city.js"
+    },
+    "./city/draw": {
+      "types": "./dist/extras/city/draw/index.d.ts",
+      "import": "./dist/city-draw.js"
     }
   },
   "scripts": {
@@ -157,8 +161,9 @@
     "test:physics": "node --test test/physics.test.mjs test/physics-api-example.test.mjs",
     "test:terrain": "node --test --test-timeout=900000 test/terrain.test.mjs test/terrain-surface.test.mjs test/terrain-draw.test.mjs test/terrain-eh22.test.mjs test/terrain-guide.test.mjs test/terrain-material.test.mjs test/terrain-streaming.test.mjs test/terrain-corridor.test.mjs",
     "test:terrain:engines": "node test/terrain-engines.mjs",
-    "test:city": "node --test --test-timeout=900000 test/city.test.mjs test/city-frontage.test.mjs test/city-lanes.test.mjs test/city-guide.test.mjs test/city-district.test.mjs test/city-district-lots.test.mjs",
-    "test:city:mutants": "node test/city-mutants.mjs && node test/city-district-mutants.mjs",
+    "test:city": "node --test --test-timeout=900000 test/city.test.mjs test/city-frontage.test.mjs test/city-lanes.test.mjs test/city-guide.test.mjs test/city-district.test.mjs test/city-district-lots.test.mjs test/city-draw.test.mjs",
+    "test:city:mutants": "node test/city-mutants.mjs && node test/city-district-mutants.mjs && node test/city-draw-mutants.mjs",
+    "test:city:gpu-mutants": "node test/city-gpu-mutants.mjs",
     "test:terrain:ride": "node test/terrain-ride/run.mjs",
     "test:sky": "node test/environment-sky.test.mjs",
     "test:tod": "node test/environment-timeofday.test.mjs",

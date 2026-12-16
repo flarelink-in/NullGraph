@@ -38,6 +38,8 @@ export const SUITES = [
     // D2.1: the film tool (tools/film). `node` says why a suite runs under Node only; the Chrome runner skips it.
     // Cycle E, E3: null-graph/terrain/draw (EG1 no cracks while streaming, EG2 one surface).
     { name: 'terrain', file: 'test/terrain-gpu/run.js', key: '__TERRAIN_RESULTS__', timeout: 600 },
+    // Slice 2, G3: null-graph/city/draw (docs/city-district-design.md §6.11; DH17's device half, CG1–CG6).
+    { name: 'city', file: 'test/city-gpu/run.js', key: '__CITY_RESULTS__', timeout: 600 },
     { name: 'film', file: 'test/film-gpu/run.js', key: '__FILM_RESULTS__', node: 'it runs ffmpeg and reads the test site\'s files' },
 ];
 

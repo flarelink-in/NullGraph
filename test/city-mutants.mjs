@@ -21,7 +21,7 @@ const MUTANTS = [
     { test: 'FH1', why: 'a tag changed', file: DIST, edits: [['tag("ABRK")', 'tag("ABRL")']] },
     { test: 'FH3', why: 'a cache keyed by x alone: a cell leaking into another column', file: DIST, edits: [['var colKey = (c) => `${c.x},${c.z}`;', 'var colKey = (c) => `${c.x}`;']] },
     { test: 'FH4', why: 'every kept prop near the column emitted, not only its own', file: DIST, edits: [['if (o.column.x !== column.x || o.column.z !== column.z) continue;', '']] },
-    { test: 'FH8', why: 'bounds without the tallest prop (a layout without frontage)', file: DIST, edits: [['else b = [lo, hi + d.propHeight];', 'else b = [lo, hi];']] },
+    { test: 'FH8', why: 'bounds without the tallest prop (a layout without frontage)', file: DIST, edits: [[' + d.propHeight];', '];']] },
     { test: 'FH9', why: 'a Math.sin in the source', file: LATTICE, edits: [['    /** u_k, in [0, 1). */', '    readonly wobble = Math.sin(1);\n    /** u_k, in [0, 1). */']] },
     { test: 'FH11', why: 'the props cap not checked', file: DIST, edits: [['if (counted > this.#d.caps.props) {', 'if (false) {']] },
     { test: 'FH14', why: 'the index correction removed', file: LATTICE, edits: [['        if (s < this.b(k0)) return k0 - 1;\n        if (s >= this.b(k0 + 1)) return k0 + 1;\n', '']] },
@@ -30,7 +30,7 @@ const MUTANTS = [
     { test: 'FH1', why: 'a frontage tag changed', file: DIST, edits: [['tag("FKND")', 'tag("FKNE")']] },
     { test: 'FH4', why: 'every kept building near the column emitted, not only its own', file: DIST, edits: [['if (owner.x !== column.x || owner.z !== column.z) continue;', '']] },
     { test: 'FH4', why: 'K3\'s limit at L, not L − L/N: the halo fixture\'s pads reach a column two out', file: DIST, edits: [['sK = L / ((1 << ground.finestLevel) * N), halo = L / N, limit = L - halo;', 'sK = L / ((1 << ground.finestLevel) * N), halo = L / N, limit = L;']] },
-    { test: 'FH4', why: 'stamps(κ) against the column\'s square, its halo forgotten', file: DIST, edits: [['if (e[0] + sx <= L + h && e[1] + sx >= -h && e[2] + sz <= L + h && e[3] + sz >= -h) out.push(st);', 'if (e[0] + sx <= L && e[1] + sx >= 0 && e[2] + sz <= L && e[3] + sz >= 0) out.push(st);']] },
+    { test: 'FH4', why: 'stamps(κ) against the column\'s square, its halo forgotten', file: DIST, edits: [['            if (e[0] + sx <= L + h && e[1] + sx >= -h && e[2] + sz <= L + h && e[3] + sz >= -h) out.push(st);', '            if (e[0] + sx <= L && e[1] + sx >= 0 && e[2] + sz <= L && e[3] + sz >= 0) out.push(st);']] },
     { test: 'FH5', why: 'a projection cut short in the separating axes', file: DIST, edits: [['const ra = A.hx * Math.abs(A.ax * ux + A.az * uz) + A.hz * Math.abs(-A.az * ux + A.ax * uz);', 'const ra = A.hx * Math.abs(A.ax * ux + A.az * uz);']] },
     { test: 'FH5', why: 'a separating axis dropped (the source\'s geometry, against clipping)', file: GEOMETRY, edits: [['        || separates(B.ax, B.az, dx, dz, A, B) || separates(-B.az, B.ax, dx, dz, A, B));', '        || separates(B.ax, B.az, dx, dz, A, B));']] },
     { test: 'FH5', why: 'a second round of conflicts: a lot whose blocker fell admitted again', file: DIST, edits: [
@@ -68,9 +68,7 @@ const MUTANTS = [
     { test: 'FH15', why: 'a lane\'s heights unsmoothed', file: DIST, edits: [['i === 0 || i === m ? A[3 * i + 1] : 0.25 * A[3 * i - 2] + 0.5 * A[3 * i + 1] + 0.25 * A[3 * i + 4]', 'A[3 * i + 1]']] },
     { test: 'FH15', why: 'least ignored (Q11): lanes shorter than it kept', file: DIST, edits: [['m < 2 || m * a.rule.step < (a.rule.least ?? 0)', 'm < 2']] },
     { test: 'FH15', why: 'least as a stop: a lane shorter than it dropped before the cut, so it no longer cuts later walks', file: DIST, edits: [['const own = starts.filter((a) => a.walk.steps >= 2);', 'const own = starts.filter((a) => a.walk.steps >= 2 && a.walk.steps * a.rule.step >= (a.rule.least ?? 0));']] },
-    { test: 'FH16', why: 'the API drifts from the guide: a lane rule's least renamed in the declarations', file: TYPES, edits: [['    readonly least?: number;
-}', '    readonly shortest?: number;
-}']] },
+    { test: 'FH16', why: 'the API drifts from the guide: a lane rule\'s least renamed in the declarations', file: TYPES, edits: [['    readonly least?: number;\n}', '    readonly shortest?: number;\n}']] },
     { test: 'FH11', why: 'least not checked', file: DIST, edits: [['if (l.least !== void 0 && (', 'if (false && (']] },
     { test: 'FH15', why: 'walks kept by a key without the side: the left lane reuses the right one\'s', file: DIST, edits: [['const key = `${a.group.id}:${a.li}:${a.side}:${a.j}`;', 'const key = `${a.group.id}:${a.li}:${a.j}`;']] },
 ];

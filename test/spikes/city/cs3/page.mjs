@@ -3,6 +3,8 @@
 //   plain    CS0's batch: 36 vertices from the vertex index, 48-byte rows, no culling but the GPU's
 //   frustum  the visibility system's instance tier: 96-byte rows, a unit box mesh, frustum culling on the GPU
 //   hiz      the same, with Hi-Z occlusion from the last frame's depth
+//   city     null-graph/city/draw (G3, §6.11): 32-byte rows in pages per column, its own frustum culls, the same dusk
+//            facade written for it (the box's own frame, as plain); added 2026-12-16 for G3's Results
 // The facade is the same arithmetic in both shaders (the visibility one reads world position and normal, so its
 // windows are laid out in the world rather than in each box). Rows are relative to the camera's cell and rewritten on a
 // rebase: the 48-byte rows through updateBatchData, the 96-byte ones by one writeBuffer (setInstanceCount).
@@ -15,6 +17,7 @@ import { TerrainDraw, selectTiles, terrainRanges } from '../../../../dist/terrai
 import { GPUProfiler } from '../../../../dist/profiler.js';
 import { Primitives, StandardLayout, MegabufferBuilder } from '../../../../dist/geometry.js';
 import { VisibilitySystem } from '../../../../dist/visibility.js';
+import { CityDraw } from '../../../../dist/city-draw.js';
 import { makeCity, stampSource, L } from '../cs0/district.mjs';
 import { CAPACITY, FLOATS, FOG, DUSK, TERRAIN, BOXES } from '../cs0/page.mjs';
 
@@ -57,6 +60,43 @@ fn h3(a: u32, b: u32, c: u32) -> f32 {
     let lightIn = SUN_COLOUR * max(dot(nw, normalize(SUN)), 0.0) * 0.8 + skyLight(nw);
     let col = mix(wall * lightIn, vec3f(0.07, 0.085, 0.11) + skyLight(reflect(-nw, nw)) * 0.15, glass * 0.85) + emit;
     return vec4f(fogged(col, distance(p, camera.eyePos)), 1.0);   // the visibility shader's name for it
+}`;
+
+// the plain path's facade for CityDraw: the same arithmetic on what CityFacadeIn gives (its local, face, style, seed)
+const CITY_FACADE = /* wgsl */`${DUSK}
+fn cityFacade(f: CityFacadeIn) -> vec3f {
+    var normals = array<vec3f, 6>(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), vec3f(-1.0, 0.0, 0.0), vec3f(0.0, -1.0, 0.0), vec3f(0.0, 0.0, -1.0));
+    let nl = normals[f.face];
+    let nw = f.n;
+    var walls = array<vec3f, 4>(vec3f(0.50, 0.48, 0.45), vec3f(0.42, 0.24, 0.17), vec3f(0.16, 0.20, 0.26), vec3f(0.66, 0.61, 0.52));
+    var wall = walls[f.style % 4u] * (0.85 + 0.3 * cityHash(f.seed, 7u, 3u));
+    var emit = vec3f(0.0);
+    var glass = 0.0;
+    if (abs(nl.y) < 0.5) {
+        let s = select(f.local.x, f.local.z, abs(nl.x) > 0.5);
+        let bayW = select(3.2, 1.6, f.style == 2u);
+        let fs = fract(s / bayW);
+        let fy = fract(f.local.y / 3.5);
+        let bay = u32(i32(floor(s / bayW)) + 4096);
+        let floor_ = u32(floor(f.local.y / 3.5));
+        let face = u32(nl.x * 2.0 + nl.z * 3.0 + 5.0);
+        let plain = (fs > 0.16) && (fs < 0.84) && (fy > 0.28) && (fy < 0.86);
+        let curtain = (fy > 0.12) && (fy < 0.94);
+        let win = select(plain, curtain, f.style == 2u);
+        if (win) {
+            glass = 1.0;
+            let lit = cityHash(f.seed + face * 131u, bay, floor_);
+            if (lit < 0.32) {
+                let warm = mix(vec3f(1.0, 0.74, 0.42), vec3f(0.85, 0.9, 1.0), cityHash(f.seed, bay, floor_ + 99u));
+                emit = warm * (0.9 + 0.8 * lit);
+            }
+        }
+    } else {
+        wall = vec3f(0.17, 0.17, 0.18) * (0.8 + 0.4 * cityHash(f.seed, 1u, 1u));
+    }
+    let lightIn = SUN_COLOUR * max(dot(nw, normalize(SUN)), 0.0) * 0.8 + skyLight(nw);
+    let col = mix(wall * lightIn, vec3f(0.07, 0.085, 0.11) + skyLight(reflect(-nw, nw)) * 0.15, glass * 0.85) + emit;
+    return fogged(col, distance(f.p, camera.eye));
 }`;
 
 function toCell(p) {
@@ -114,10 +154,38 @@ export async function measure({ radius = 6500, fps = 60, warmup = 120, paths = [
     const vis = { frustum: visOf(false, frustumPass), hiz: visOf(true, hizPass) };
     const rows96 = new Float32Array(n * 24), u96 = new Uint32Array(rows96.buffer);
 
+    // city: CS0's rows as Box records in their owner columns' frames, set once (untimed); a rebase is view(cell). A draw
+    // holds 256 columns at most: past that (281 at 9,000 m), the columns sorted by x are split between draws in one pass
+    const cityDraws = [];
+    let cityPass = null, cityColumns = 0, citySetMs = 0;
+    if (paths.includes('city')) {
+        const byColumn = new Map();
+        for (let k = 0; k < n; k++) {
+            const b = k * FLOATS, B = city.boxes, cx = Math.floor(B[b] / L), cz = Math.floor(B[b + 2] / L), name = `${cx},${cz}`;
+            if (!byColumn.has(name)) byColumn.set(name, { column: { x: BigInt(cx), z: BigInt(cz) }, boxes: [] });
+            byColumn.get(name).boxes.push({ key: { district: { i: 0n, j: 0n }, n: k, l: 0, side: 0, s: 0, part: B[b + 10] }, x: B[b] - cx * L, y: B[b + 1], z: B[b + 2] - cz * L,
+                half: [B[b + 3], B[b + 5], B[b + 4] / 2], axis: [B[b + 6], B[b + 7]], style: B[b + 8], seed: B[b + 9] });
+        }
+        const list = [...byColumn.values()].sort((a, b) => Number(a.column.x - b.column.x) || Number(a.column.z - b.column.z));
+        const groups = Math.ceil(list.length / 256), per = Math.ceil(list.length / groups);
+        cityColumns = list.length;
+        cityPass = boxPass('city');
+        for (let g = 0; g < groups; g++) {
+            const part = list.slice(g * per, (g + 1) * per), pages = part.reduce((a, c) => a + Math.ceil(c.boxes.length / 256), 0);
+            const d = await CityDraw.create(engine, cityPass, { cellSize: L, maxBoxes: pages * 256, maxColumns: part.length, facade: { wgsl: CITY_FACADE }, targetFormat: FORMAT, depthFormat: DEPTH });
+            const s0 = performance.now();
+            for (const c of part) d.setColumn(c.column, c.boxes);
+            citySetMs += performance.now() - s0;
+            cityDraws.push(d);
+        }
+    }
+
     let cellKey = null, rebaseMs = [];
     const rebase = (o, path) => {
         const r0 = performance.now();
-        if (path === 'plain') {
+        if (path === 'city') {
+            for (const d of cityDraws) d.view({ x: BigInt(Math.round(o[0] / L)), y: BigInt(Math.round(o[1] / L)), z: BigInt(Math.round(o[2] / L)) });
+        } else if (path === 'plain') {
             for (let b = 0; b < city.boxes.length; b += FLOATS) {
                 rows48.set(city.boxes.subarray(b, b + FLOATS), b);
                 rows48[b] = city.boxes[b] - o[0]; rows48[b + 1] = city.boxes[b + 1] - o[1]; rows48[b + 2] = city.boxes[b + 2] - o[2];
@@ -227,8 +295,8 @@ export async function measure({ radius = 6500, fps = 60, warmup = 120, paths = [
     // each path twice, in turn; the second round is kept (clocks settle over the first)
     const runs = [], kept = new Map();
     for (const [round, path] of [...paths.map(p => [0, p]), ...paths.map(p => [1, p])]) {
-        const boxes = path === 'plain' ? plainPass : path === 'frustum' ? frustumPass : hizPass;
-        const stages = path === 'plain' ? [] : vis[path].getComputeStages();
+        const boxes = path === 'plain' ? plainPass : path === 'frustum' ? frustumPass : path === 'city' ? cityPass : hizPass;
+        const stages = path === 'plain' ? [] : path === 'city' ? cityDraws.flatMap(d => [...d.stages]) : vis[path].getComputeStages();
         profiler.track(ground, 'ground'); profiler.track(boxes, 'boxes');
         stages.forEach((s, k) => profiler.track(s, `stage ${k}`));
         cellKey = null; rebaseMs = [];
@@ -236,7 +304,7 @@ export async function measure({ radius = 6500, fps = 60, warmup = 120, paths = [
         for (let f = -warmup; f < frames; f++) {
             const p = pose(Math.max(0, f) / fps);
             const c0 = frame(p.eye, p.look, f, path);
-            if (path !== 'plain') vis[path].upload();
+            if (path !== 'plain' && path !== 'city') vis[path].upload();
             profiler.begin();
             engine.render(path === 'plain' ? [ground, boxes] : [...stages, ground, boxes]);
             const read = new Promise(res => profiler.end(() => {}, t => res(t)));
@@ -251,9 +319,9 @@ export async function measure({ radius = 6500, fps = 60, warmup = 120, paths = [
         if (round === 0) continue;
         // the picture check: one view over the towers, three frames (Hi-Z reads the last one's depth), read back
         const look = pose(22 * flight);
-        for (let k = 0; k < SETTLE; k++) { frame(look.eye, look.look, 1e6 + k, path); if (path !== 'plain') vis[path].upload(); engine.render(path === 'plain' ? [ground, boxes] : [...stages, ground, boxes]); }
+        for (let k = 0; k < SETTLE; k++) { frame(look.eye, look.look, 1e6 + k, path); if (path !== 'plain' && path !== 'city') vis[path].upload(); engine.render(path === 'plain' ? [ground, boxes] : [...stages, ground, boxes]); }
         const picture = await readBack();
-        runs.push({ path, picture, rowBytes: path === 'plain' ? FLOATS * 4 : 96, gpu: stat(G), boxesPass: stat(B), culls: stat(S), cpu: stat(C), rebase: stat(rebaseMs),
+        runs.push({ path, picture, rowBytes: path === 'plain' ? FLOATS * 4 : path === 'city' ? 32 : 96, ...(path === 'city' ? { columns: cityColumns, draws: cityDraws.length, setMs: Math.round(citySetMs), drawn: (await Promise.all(cityDraws.map(d => d.drawn()))).reduce((a, d) => a + d.color, 0), pages: cityDraws.reduce((a, d) => a + d.stats.pages, 0) } : {}), gpu: stat(G), boxesPass: stat(B), culls: stat(S), cpu: stat(C), rebase: stat(rebaseMs),
             byTime: Array.from({ length: Math.ceil(duration / 2) }, (_, k) => ({ t: k * 2, p50: stat(G.slice(k * 2 * fps, (k + 1) * 2 * fps)).p50 })) });
     }
     await device.queue.onSubmittedWorkDone();

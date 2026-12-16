@@ -1,6 +1,7 @@
 // CS3, drawing (docs/city-district-design.md §12): bundles page.mjs and times it in headless Chrome on each GPU.
 //
 //   node test/spikes/city/cs3/run.mjs [--radii 6500,9000] [--gpus amd,nvidia] [--flight 1] [--paths plain,frustum,hiz]
+//   (and city: null-graph/city/draw, G3's path, added 2026-12-16: --paths plain,frustum,city)
 //
 // Each radius is a city of that many metres (CS0's generator): about 120,000 boxes at 6,500 m and 230,000 at 9,000 m.
 // Run `npm run build:lib` first. Output: cs3/out/<time>/ (git-ignored). A measurement: exits 0 unless a page failed.
@@ -40,6 +41,7 @@ for (const radius of option('radii', '6500,9000').split(',').map(Number)) for (c
     }
     results.push({ gpu, ...r });
     console.log(`${Math.round(res.ms / 1000)} s on ${r.adapter}: ${r.boxes} boxes (made in ${r.madeMs} ms), ${r.tiles.made} tiles`);
+    for (const run of r.runs) if (run.path === 'city') console.log(`  city: ${run.columns} columns in ${run.draws} draw(s), ${run.pages} pages, set in ${run.setMs} ms; ${run.drawn} boxes drawn in the picture's frame`);
     for (const run of r.runs) console.log(`  ${run.path.padEnd(8)} GPU ${run.gpu.p50} / ${run.gpu.p99} / ${run.gpu.max} ms (boxes pass ${run.boxesPass.p50} / ${run.boxesPass.p99}, culls ${run.culls.p50} / ${run.culls.p99}); main thread ${run.cpu.p50} / ${run.cpu.p99} / ${run.cpu.max}; rebase ${run.rebase.p50} / ${run.rebase.max} ms (${run.rebase.frames}); picture mean ${run.picture.mean}, ${(run.picture.differFromPlain * 100).toFixed(2)} % of pixels differ from plain`);
     if (r.gpuErrors.length) { console.log(`  WebGPU errors: ${r.gpuErrors.slice(0, 3).join(' | ')}`); failed++; }
 }

@@ -13,7 +13,7 @@ q1-q4 and start CS0". Q5–Q9 are open.
 | **Parent** | [`city-design.md`](./city-design.md), slice 1, released as 1.3.5. This design keeps all its contracts (its K1–K13) and reuses its roads, frontage, pads, conflicts and keys |
 | **Pulled by** | CS0, a showcase district in null-graph's demo site (`npm run dev`): the study's own first pull (its §11, §13). No game asks for a city yet: Nekobin's villages were slice 1's pull, and Axion's V4 is far off |
 | **Phase** | G0, this design. Its phases G1–G5 are in §12 |
-| **Status** | **Open:** Q8 (CS0's look; it blocks the site's page, not G2). Decided 2026-12-06: Q1–Q4; Q3a, Q4a, Q10, Q11; Q7, Q12–Q14 (G1's gate closed). Decided 2026-12-16: Q5, Q6, Q15–Q17 (G2's gate closed, §6.10). CS0, CS1, CS3, CS4 run. **G1 built 2026-12-06**, committed for 1.3.6 on 2026-12-14 (Q9), every city test passing; its size line, 35,000 B, approved the same day. **G2 built 2026-12-16** and committed for 1.3.8 the same day, ahead of G3–G5, at the user's word ("u can bump to v1.3.8 and proceed for commits and push"): every district test passing, 37 mutants failing their tests, DH2 equal in five V8 runs; the city's line 44,000 B (42,192 B measured), set by the user the same day |
+| **Status** | **Open:** none. Decided 2026-12-06: Q1–Q4; Q3a, Q4a, Q10, Q11; Q7, Q12–Q14 (G1's gate closed). Decided 2026-12-16: Q5, Q6, Q15–Q17 (G2's gate closed, §6.10); Q8, after 1.3.8 reached npm; Q18 and Q19 (G3's gate closed, §6.11); Q20 and the draw's size line, after G3's build. CS0, CS1, CS3, CS4 run. **G1 built 2026-12-06**, committed for 1.3.6 on 2026-12-14 (Q9), every city test passing; its size line, 35,000 B, approved the same day. **G2 built 2026-12-16** and committed for 1.3.8 the same day, ahead of G3–G5, at the user's word ("u can bump to v1.3.8 and proceed for commits and push"): every district test passing, 37 mutants failing their tests, DH2 equal in five V8 runs; the city's line 44,000 B (42,192 B measured), set by the user the same day. **G3 built 2026-12-16** (`null-graph/city/draw`) and committed for 1.3.9 the same day, with Q20's scan stage: every city test passing, 40 headless and 15 GPU mutants failing their tests, the GPU suite passing on Dawn (AMD iGPU, GTX 1650) and in Chrome; frame times at CS3's scale in the Results; its size line 12,000 B (11,165 B measured), set by the user the same day. Next: G5, the guide |
 
 **What this designs.**
 - **Districts:** regions of 1–2 km, each with a frame (an origin and a unit direction), a street spacing and a
@@ -435,6 +435,80 @@ recorded in the rows after them, marked as found at the build.
 | **Records** | A whole block of a grid with lots carries its terrace `y` and `open`; blocks of grids without lots keep G1's fields alone. A lot carries its gate, the side it faces, its street, and its rule, style and seed |
 | **The tags** | Pure calls, so an app importing `Layout` alone carries none of the district's tags (found at the size check: G1's already leaked) |
 
+### 6.11 The draw's gate (G3)
+
+**Drafted and closed 2026-12-16,** after 1.3.8 reached npm; the user decided Q18 and Q19 as recommended. It is §8 made
+exact, with Q3a's three decisions: a draw entry of its own, rows of about 32 bytes relative to their own column with
+the camera's offset in a uniform, and a frustum cull on the GPU with no Hi-Z. As the gates before it, these rows say
+what the code computes, before the code; a change found while building is recorded after the rows, marked as found at
+the build.
+
+**The entry.** `src/extras/city/draw/` → `null-graph/city/draw` (`dist/city-draw.js`). It holds `CityDraw`,
+`packBoxes` and their types. It imports no district layout and no terrain generation: it draws `Box` records, the
+layout's or a game's. FH9's scan of `src/extras/city` skips `draw/`, as the terrain's scan skips the terrain's draw.
+
+```ts
+export interface CityDrawOptions {
+    readonly cellSize: number;           // L: the boxes' columns are the terrain's
+    readonly maxBoxes?: number;          // rows held: a multiple of 256, 256 to 4,194,304 (262,144: 8 MiB of rows)
+    readonly maxColumns?: number;        // columns held at once, 1 to 256 (64)
+    readonly storey?: number;            // metres a floor, for the facade: the recipe's storey (3.5)
+    readonly facade?: CityFacade;        // the game's look: WGSL defining cityFacade, and its own bindings
+    readonly shadows?: ShadowSystem;     // receive its cascades: cityShadow(p)
+    readonly cull?: boolean;             // false: every box held is drawn, to check the culls (true)
+    readonly targetFormat?: GPUTextureFormat;
+    readonly depthFormat?: GPUTextureFormat;
+    readonly debug?: 'position';         // each pixel's cell-relative position and its row, to rgba32float
+}
+export class CityDraw {
+    static create(engine: NullGraph, pass: RenderPassNode, options: CityDrawOptions): Promise<CityDraw>;
+    readonly batch: RenderBatch;                     // the colour batch, in its pass
+    readonly stages: readonly ComputeStageNode[];    // the cull, then the scatter: run before the passes, each frame
+    setColumn(column: Column, boxes: readonly Box[] | CityRows): void;
+    removeColumn(column: Column): void;
+    view(cameraCell: { readonly x: bigint; readonly y: bigint; readonly z: bigint }): void;
+    casters(shadows: ShadowSystem, depthBias?: number, slopeScale?: number): Promise<void>;
+    drawn(): Promise<{ color: number; casters: number[] }>;   // each view's count at the last frame done
+    readonly stats: { columns: number; boxes: number; pages: number; highWater: number };
+    destroy(): void;
+}
+/** Pure, no GPU: a data worker packs a column's boxes and posts the two buffers. */
+export function packBoxes(boxes: readonly Box[]): CityRows;   // { count, rows: ArrayBuffer, pages: ArrayBuffer }
+```
+
+| Item | Rule |
+|---|---|
+| **A row** | 32 bytes, eight words, little-endian. `x`, `y`, `z`: f32, the box's base middle (`x` and `z` in its column's frame, `y` as the record's). `h = 2·half[2]`, `hu = half[0]`, `hv = half[1]`: f32. `axis`: `pack2x16snorm`, each component `round(clamp(a, −1, 1)·32767)`, as WGSL's. `meta`: `style` in bits 0–7, `min(part, 255)` in 8–15, `seed & 0xffff` in 16–31. A row names no column: its page does |
+| **A page** | 256 rows, one workgroup of the cull. A column's rows fill whole pages from the first, in the order given; the last page's tail is dead. Each page has a 32-byte entry: its box in its column's frame (`lo` and `hi`, f32), its column's slot, and its live rows (0 for a free page) |
+| **A page's box** | Over its live rows, in f64, from each row's packed values, the axis unpacked as WGSL does (`max(i/32767, −1)`): `x ± (|d_x|·hu + |d_z|·hv)`, `z ± (|d_z|·hu + |d_x|·hv)`, `y` to `y + h`. Widened on every side by `δ = 2^−6 m + 2^−20·(|x| + |y| + |z| + hu + hv + h)`, the row's largest, then rounded outward to f32 |
+| **Packing's refusals** | Each names the box by its key: a value not finite; a `half` below 0; `|axis|` not within 2^−10 of 1; `x` or `z` outside `[−L, 2L)`; `|y|` or `|y + h|` beyond 2^20 m |
+| **Columns** | Up to `maxColumns` slots. `view(cell)` writes each held column's offset, `((c.x − cell.x)·L, −cell.y·L, (c.z − cell.z)·L)`, to a uniform, as f32: exact while each product is within ±2^24 m. A column farther than that is skipped that frame, its pages culled. A rebase rewrites the slots alone, never a row |
+| **Pages held** | Free pages are kept in order, and a column takes the lowest. `setColumn` on a held column replaces it, its pages freed first. The cull covers the pages below the high water mark: the highest page held, plus 1 |
+| **`setColumn`'s refusals** | A column that is not two bigints; a draw out of columns or rows. Each names the column and the way out (`maxColumns`, `maxBoxes`, or `removeColumn`) |
+| **The cull** (stage 1) | One workgroup a page, for each view `v`: 0 is the main camera, 1–4 the cascades when casting. A view's six planes `P` are its `viewProj`'s rows (Gribb–Hartmann, WebGPU's `0 ≤ z ≤ w`), unnormalized. The page is out of a view when its box, offset by its column, lies behind one plane: `P·c + P_w < −(e_x·|P_x| + e_y·|P_y| + e_z·|P_z|)`, with `c` and `e` the box's middle and half extents. A page out of every view reads no row. Otherwise a live row is out of a view when, for one plane, `P·c + P_w < −(hu·|P·d| + hv·|P·e| + (h/2)·|P_y| + δ·(|P_x| + |P_y| + |P_z|))`. Here `c` is the row's middle relative to the camera's cell, `d = (d_x, 0, d_z)` its axis unpacked, `e = (−d_z, 0, d_x)`, and `δ` the row's, as above. With `cull: false`, every live row survives in every view. Each workgroup writes a view's survivors as eight words of bits and a count, as the visibility system's instance cull does: no atomic across pages |
+| **The scatter** (stage 2) | One workgroup for each page and view. Its offset is the sum of the counts of the pages before it in that view, summed in parallel, as the visibility system's scatter. Each survivor writes its row's index into the view's list, at the offset plus its rank among the page's survivors. So a list is in row order, the same every frame and run. The last page writes the view's count into the view's indirect arguments |
+| **The draw** | One unit cube, drawn indexed and indirect: 36 vertices from an index buffer holding `0…35` (u16). The vertex index picks the face and the corner, as CS0's shader does. The colour batch reads arguments 0; cascade `k`'s caster reads arguments at `20·(k + 1)`. Group 0 holds the camera, the rows, the pages and the view's list. A vertex is at `p = (x + o_x, y + o_y, z + o_z) + d·(s_u·hu) + (0, t·h, 0) + e·(s_v·hv)`, with `s_u, s_v ∈ {−1, 1}` and `t ∈ {0, 1}`, each axis evaluated left to right. A row past its page's live count draws nothing (a list left stale by a frame without the stages) |
+| **The facade** | The game's WGSL defines `fn cityFacade(f: CityFacadeIn) -> vec3f`. `CityFacadeIn` holds: the fragment's position, relative to the camera's cell; its face's outward normal; its box-local metres (along the axis from the box's middle, up from its base, across); the box's half extents (up: half its height); its face (0 +u, 1 up, 2 +v, 3 −u, 4 down, 5 −v); its style, part and seed (16 bits); and `storey`. It is a struct, so that a later release can add fields without breaking a game's facade. The facade may call `cityShadow(p)` (1 lit, 0 shadowed; always 1 without a receiver) and `cityHash(a, b, c)` (a value in [0, 1)). Its own bindings work as `TerrainMaterial`'s do (NG-28): at group 2 by default, checked before anything compiles |
+| **The default facade** | Walls by style and seed; windows in bays and floors, `storey` apart from the box's base, as dark glass tinted by the sky; grey roofs; lit by a fixed sun and `cityShadow`. It gives no light of its own: lit windows are the game's facade (Q18) |
+| **Shadows** | Receiving: `options.shadows` binds its receiver at group 1, as the terrain's draw does. Casting: `casters(shadows)` compiles one depth-only pipeline (no facade, cull none, `depthBias` 8 and `slopeScale` 3, as the terrain's) and adds a batch to each cascade's pass, with that cascade's camera. The cull's views grow to `1 + cascades`, the cascades' camera buffers bound into it. Calling it again is idempotent; another system, or the atlas path, is refused |
+| **The stages** | Each frame, the app runs `draw.stages` before the passes that draw the boxes, and after the cameras are written (`shadows.update(camera)` included) |
+| **Stats and counts** | `stats`: the columns and boxes held, the pages held, and the high water mark. `drawn()`: each view's count, read back from the arguments |
+| **Not in G3** | Hi-Z (Q3a); size bands (Q19); interior mapping and lit windows in the default facade (Q18); picking; kits near the camera; the skyline at distance |
+| **Tests** | **DH9:** the draw imports no district layout, and FH9 skips `draw/`. **DH10:** `city/draw` alone carries no layout and no terrain generation; `packBoxes` alone carries no GPU code; an app importing neither carries none; the size line is set at the build. **DH17** on a mock device: the pipelines compiled once, the groups bound, the rows and pages against an independent reference, every refusal before any allocation, `destroy` freeing only the draw's own buffers, and the facade's bindings. **DH17** in the GPU matrix: positions on the boxes within 1 mm (`debug: 'position'`); the culls changing no pixel (`cull: false`, byte for byte, with shadows); a rebase moving no box; columns streamed in and out; the facade's bindings; shadows and the casters' lifecycle. Frame times at CS3's scale on both GPUs go in the Results |
+
+**As built (2026-12-16).** Found at the build, each changing or adding to a row above:
+
+| Item | As built |
+|---|---|
+| **`packBoxes`** | `packBoxes(boxes, cellSize)`: the `[−L, 2L)` check needs `L`. `CityRows` carries `cellSize`, and `setColumn` refuses rows packed for another `L` |
+| **Packing's refusals** | Besides the row's: a width beyond 2^20 m; a style not a u8; a part not a whole number ≥ 0; a seed not a u32; a `cellSize` not a power of two from 64 to 65,536 |
+| **The row's last word** | `tag`, not `meta`: WGSL reserves `meta` (the first GPU run's compile error) |
+| **An empty column** | `setColumn(column, [])` holds nothing: the column's pages and slot are freed |
+| **`removeColumn`** | Returns whether the column was held |
+| **Before `view`** | The camera's cell is (0, 0, 0) |
+| **`destroy`** | Also disables the stages and removes them from the engine. A `casters` call still compiling then rejects ("it was destroyed") and adds nothing |
+| **The scan (Q20)** | A stage between the cull and the scatter, one workgroup a view. Each lane sums the counts of a run of the pages below the high water mark; the lanes' sums are scanned in workgroup memory; each lane rewrites its run's counts, in place, as offsets. Lane 255 writes the view's total into its indirect arguments (0 with no page). The scatter reads its page's offset, and no longer sums counts or writes the arguments. `stages` holds the cull, the scan and the scatter |
+
 ## 7. The surface query
 
 At street level the street is the terrain itself; terraces are in it (K18). Buildings are boxes:
@@ -446,6 +520,8 @@ At street level the street is the terrain itself; terraces are in it (K18). Buil
 Q5 chooses. A walker on roofs and in canyons is CS0's showcase, not a game's need yet: recommended A now, B with decks.
 
 ## 8. Drawing: `null-graph/city/draw` (G3, if Q3)
+
+Q3a decided the path after CS3, and §6.11 holds G3's rows: they refine this section.
 
 - **One unit cube, instanced:** each box record becomes an instance: centre, half-extents, the district's axis, style,
   seed, relative to the camera's cell. A rebase writes uniforms only, as `TerrainDraw`.
@@ -562,6 +638,9 @@ slice's districts, grids and boxes.
    key in 1.3.5. **Against:** a reserved id range.
 8. **Q8, CS0's look.** *Recommended:* one deck on the ground, towers and avenues at dusk, lit windows, fog: what this
    slice builds. **Against:** the study's Coruscant-like stack of decks, which needs slice 3 first.
+   **Decided 2026-12-16: as recommended.** The user, after 1.3.8 reached npm: "ok 1.3.8 is published u can proceed with
+   grid districts work etc", answering "take Q8 as recommended and let me start G3". The page's place (this
+   repository's harness, as CS0's, or a site) is asked when it is built, after G3.
 9. **Q9, the version.** As 1.3.5: one release after G5, the number the user's. Not blocking.
    **Decided 2026-12-14 by the user:** G1 ships in 1.3.6, ahead of G2–G5, with every other item built: "prepare for
    v1.3.6 release so tessel and others could consume".
@@ -625,6 +704,40 @@ Q7 (streets' ids) now blocks G1 too. Its recommendation is in §6.9's rows:
     narrowest street's half-width, so blocks meet streets as a kerb. **Against:** terraces below the beds: streets
     cut into the blocks' falloff, and a steep block shows a slope at its edge.
     **Decided 2026-12-16: as recommended** (Q5's words).
+
+18. **Q18, what the default facade draws** (§6.11). *Recommended:* walls, windows in bays and floors as dark glass,
+    roofs, lit by a fixed sun and `cityShadow`. A game's facade gets what it needs to do more: the box-local metres, the
+    face, the style, part and seed, `storey`, and `cityHash`. Lit windows at dusk are then the game's facade, and the
+    guide's example and the showcase page show them (CS0's look, Q8). Interior mapping waits until a page or a game
+    asks for it.
+    - **Against:** lit windows by the clock in the default, which would have to guess the time of day (the
+      environment system's); or interior mapping in G3, a few dozen lines of WGSL whose look needs tuning, with nothing
+      pulling it.
+    - **Blocks:** G3.
+    - **Decided 2026-12-16: as recommended.** The user chose "Daylight default (Recommended)" when asked.
+19. **Q19, size bands** (§8 says "frustum and size bands always"). *Recommended:* the frustum alone in G3, as Q3a
+    says. A band of on-screen size comes later, if a city's far boxes cost: slice 5's skyline takes over at distance.
+    - **Against:** a `minPixels` band now. It needs each view's height in pixels, and it drops boxes that still cover
+      pixels, so the culls would change pixels.
+    - **Blocks:** G3.
+    - **Decided 2026-12-16: as recommended.** The user chose "Frustum only now (Recommended)" when asked.
+
+**G3's gate closed** 2026-12-16 with Q18 and Q19.
+
+**Found at G3's build:**
+
+20. **Q20, the scatter at many pages** (G3's Results). Each page's offset in a view's list sums the counts of the
+    pages before it (§6.11, as the visibility system's scatter), so the scatter's work grows with the pages squared and
+    the views. Measured with four cascades cast: 0.33 ms at the default 262,144 boxes and 1.8 ms at 1,048,576 on the
+    AMD iGPU, but 15.7 ms at the cap, 4,194,304 boxes (the GTX 1650: 0.20, 0.85 and 6.9 ms). *Recommended:* a scan
+    stage between the cull and the scatter: one workgroup a view turns its pages' counts into offsets, in work that
+    grows with the pages alone, and the scatter reads its offset. The lists, their order and the counts are unchanged;
+    `stages` holds three; the cap stays.
+    - **Against:** lowering the cap to 1,048,576 boxes (4,096 pages), with no stage added; or keeping both, the cost
+      written in the guide.
+    - **Blocks:** G5 (the guide names the cap and its cost).
+    - **Decided 2026-12-16: as recommended.** The user chose "Add a scan stage (Recommended)" when asked. Built the
+      same day (§6.11's as-built rows; at the cap with four cascades, the scan and the scatter take 1.1 ms on either GPU).
 
 **Blocking the spikes:** Q1–Q4. Q5–Q8 block G2 and later. After the spikes, Q3a and Q4a block G1's shape and G3.
 
@@ -885,3 +998,121 @@ Building G2 also found two faults, both fixed:
 
 Cost, cold, one thread: 9 columns of the hills' lots take 1.5 s (G1's recipe 0.6 s); 9 of the hill town, with 32,617
 lots, 2.8 s. DH6 makes 548 finest tiles over the joined stamps, with its layouts and queries, in 12.8 s.
+
+### G3, the draw (2026-12-16)
+
+`null-graph/city/draw` draws `Box` records (§6.11 and its as-built rows, Q20's scan stage among them):
+`src/extras/city/draw/` (`pack.ts`, `shaders.ts`, `draw.ts`, `index.ts`), an entry of its own in `build.js` and
+`package.json`. Its headless tests are in
+`test/city-draw.test.mjs` (in `npm run test:city`). Its device half is `test/city-gpu/run.js`, the suite `city` in
+`npm run test:gpu` and `npm run test:gpu:browser`. Not committed.
+
+| Test | Result |
+|---|---|
+| DH9 | The draw's files import no district layout and no terrain generation: their values come from themselves, the shadows' WGSL chunks and the camera's. FH9 skips `draw/` |
+| DH10 | `null-graph/city/draw` alone: 31,371 B min, **11,165 B min+gzip** (11,030 B before the scan stage), with no layout and no terrain generation; `packBoxes` alone 2,078 B, with no GPU code; an app importing `NullGraph` or `DistrictLayout` alone carries none of the draw. The line **12,000 B**, set by the user 2026-12-16 ("12,000 B (Recommended)", when asked) |
+| PK1 | Each row byte for byte against one written from §6.11's words; each page's box the least f32 box holding its rows' boxes widened by δ; the same bytes packed in a worker |
+| PK2 | Each refusal names the box by its key: §6.11's and the as-built rows'; a `cellSize` refused by name |
+| DH17a–g | On a mock device: the pipelines compiled once (four at `create`, the caster once however many `casters` calls overlap); the groups, the indirect arguments, the cube and the three stages' dispatches, in order; each column's rows at its pages, the lowest free first, through sets, replaces, empties and removes, rows from a worker, a rebase writing the uniform alone; every refusal before anything is compiled, allocated or written; `destroy` freeing the draw's own buffers and no other, also during the casters' compile; the facade's bindings; each shader parsing, its structs where `packBoxes` and the draw write them |
+| CG1 | `debug: 'position'`, 7 views of the towers and of the hills' lots, near column 0 and at columns 2^40 and −2^62: every covered pixel (682,106) on its row's box, within 1 mm of a face's plane (worst 0.808 mm on the GTX 1650, 0.449 mm on the AMD iGPU) and inside the face within 1 mm (0.267 mm) |
+| CG2 | 8 poses over 27,829 boxes, two cascades cast and received: each frame with the culls equal byte for byte to the frame with `cull: false`; with `cull: false`, all 27,829 counted in colour and in each cascade (the scan's totals). The culls drew 12,309 boxes a frame in colour, and cast 564 and 12,541 (cascades 0 and 1) |
+| CG3 | One pose on each border (x, z, a corner, y), drawn from the cells either side: 880,232 points on their rows' boxes (worst 0.482 mm); 121 pixels of 440,116 with another row and none covered from one side only, the raster's snapping. A pixel's point slid along a grazing face by up to 327 mm (recorded) |
+| CG4 | A 60-frame flight over 5 × 5 columns: 19 arriving 0–10 frames late in random order, 9 replaced by the other layout's boxes, 15 removed. Each frame's coverage equals a draw holding the same columns set afresh, and all 6,058,600 covered pixels lie on a held box |
+| CG5 | A facade writing what it is given: style, part and seed at all 339,959 pixels; face, normal and height in the box at all 338,257. Its own uniform rewritten between frames beside an unread binding and the receiver, at group 2 and at group 3, with no WebGPU error. Two draws in one pass in either order, `destroy` removing one |
+| CG6 | A tower on a slab, with no receiver bias: 220,219 slab pixels, 2,497 of them in the shadow, all where a ray toward the sun says, beyond `pcfRadius + 1.5` of the cascade's texels of the shadow's edge (0.55–2.39 m). No acne: 217,722 lit slab pixels and the 777 on the tower's sunward faces bright. One caster batch a cascade, once however calls overlap, removed by `destroy` (also during the compile), and then no shadow; another system and the atlas refused by name |
+
+The GPU suite passed its 15 checks, with no WebGPU error, on Dawn on both GPUs (D3D12) and in Chrome on the AMD iGPU,
+before and after the scan stage (14 checks before it; the scan's totals added with it).
+
+Each test was seen failing. `node test/city-draw-mutants.mjs` (in `npm run test:city:mutants`) runs 40 mutants of the
+built draw, and each failed its test. `npm run test:city:gpu-mutants` (`test/city-gpu-mutants.mjs`, run with
+`NG_DAWN_FLAGS=adapter=AMD`, then `NVIDIA`) runs 15 against CG1–CG6, each failing its checks on both GPUs, from a
+green baseline: a vertex 2 mm off; a column's offset made from rounded Numbers; the rebase's y sign flipped; a row's
+radius without its `hv` term; the culls keeping every box; every view culled by the main camera; the scan's offsets
+inclusive; the scan's total from one lane's run; a page let go left live; the style read from the part; the face one
+off; the facade's group bound empty; the casters without their bias; every cascade's casters drawn with cascade 0's
+camera; `destroy` leaving the casters' batches.
+
+**The checks' bounds, as measured:**
+- **Snapping.** The raster snaps each vertex to 1/256 of a pixel, so near a face's edge a pixel's point may lie past the
+  edge, carried onto the face by its foreshortening. The checks allow four such steps over |n · v|; no pixel needed any.
+- **Slivers.** A face seen within 1° of edge-on is a sliver on screen, where the GPU's interpolation is ill-conditioned.
+  When CG4's camera flew within centimetres of a wall's plane, the GTX 1650 put 8 of 6 million points up to 4.83 mm off
+  it, the same in the draw made afresh (the AMD iGPU: 0.41 mm). Such pixels are counted (3,124 in CG4) and held to
+  10 cm, which no wrong box meets.
+- **Shadows.** CG6's margin follows the cascade the pixel's depth selects. Its taps reach `pcfRadius + ½` texels, the
+  tower's silhouette is rasterized at texel centres, and half a texel is spare; all of it is stretched along the slab
+  by 1/sin of the sun's elevation.
+
+**Frame times at CS3's scale.** `node test/spikes/city/cs3/run.mjs --paths plain,frustum,city`, with a city path added
+to CS3's page: CS3's two cities, its ground and flight, at 2048 × 1152 in Chrome, the second round kept. The city path
+draws CS0's rows as `Box` records in their columns, with CS0's dusk facade written as a `cityFacade`. At 9,000 m its
+281 columns are split by x between two draws in one pass, since a draw holds 256. Plain and frustum are from the first
+run; the city's rows are from a second, with the scan stage (`--paths plain,city`; plain's within 0.15 ms of the first
+at p50 and p99).
+
+| GPU | Boxes | Path | GPU ms p50 / p99 | Boxes' pass p50 / p99 | Culls p50 / p99 | Rebase ms p50 / max |
+|---|---|---|---|---|---|---|
+| AMD iGPU | 98,454 | plain | 3.89 / 4.90 | 2.93 / 3.78 | — | 8.8 / 10.9 |
+| | | frustum | 2.56 / 3.78 | 1.28 / 2.50 | 0.43 / 0.73 | 2.0 / 7.9 |
+| | | **city** | **2.14 / 3.48** | 1.17 / 2.36 | 0.07 / 0.28 | 0.06 / 0.07 |
+| AMD iGPU | 172,515 | plain | 5.44 / 6.55 | 4.56 / 5.42 | — | 14.9 / 16.8 |
+| | | frustum | 3.02 / 4.24 | 1.52 / 2.73 | 0.72 / 1.09 | 5.8 / 11.2 |
+| | | **city** | **2.58 / 3.91** | 1.53 / 2.75 | 0.11 / 0.46 | 0.09 / 0.11 |
+| GTX 1650 | 98,454 | plain | 1.38 / 1.66 | 1.15 / 1.40 | — | 8.8 / 11.6 |
+| | | frustum | 1.24 / 2.32 | 0.76 / 1.70 | 0.15 / 0.19 | 2.0 / 7.6 |
+| | | **city** | **1.30 / 2.28** | 0.97 / 1.91 | 0.06 / 0.07 | 0.07 / 0.08 |
+| GTX 1650 | 172,515 | plain | 1.90 / 2.27 | 1.69 / 2.02 | — | 16.7 / 18.3 |
+| | | frustum | 1.32 / 1.98 | 0.83 / 1.44 | 0.20 / 0.23 | 5.7 / 16.3 |
+| | | **city** | **1.37 / 2.40** | 1.00 / 2.00 | 0.09 / 0.11 | 0.09 / 0.11 |
+
+- **The picture:** the city's differs from plain's on 0.01 % of pixels (frustum's on 21 %, its windows laid out in the
+  world), and the means agree (73.95–73.99 of 255).
+- **The culls** cost a fifth to a half of the visibility system's. A rebase writes one uniform: under 0.11 ms, against
+  2–18 ms of rows rewritten. The main thread's worst frame is 1.3 ms. No WebGPU error.
+- **The GTX 1650's boxes' pass** is about 0.2 ms behind the frustum path's. The city draws 36 vertices a box from
+  `0…35`, where an indexed box shares each face's corners (24). D17 does not need the change; it can come later if a
+  game does.
+- **D17:** the city's worst p99 is 3.91 ms on the iGPU (12 % of 33 ms) and 2.40 ms on the GTX 1650 (14 % of 16.7 ms).
+
+**The scatter at many pages (Q20).** A scratch timing on Dawn: 256 columns of full pages, the camera over the middle,
+medians of 40 frames; 5 views are the main camera and four cascades cast.
+
+| Pages (boxes) | Views | AMD iGPU cull / scatter ms | GTX 1650 cull / scatter ms |
+|---|---|---|---|
+| 1,024 (262,144, the default) | 1 | 0.13 / 0.07 | 0.07 / 0.07 |
+| | 5 | 0.13 / 0.33 | 0.07 / 0.20 |
+| 4,096 (1,048,576) | 1 | 0.46 / 0.39 | 0.20 / 0.20 |
+| | 5 | 0.59 / 1.84 | 0.20 / 0.85 |
+| 16,384 (4,194,304, the cap) | 1 | 1.90 / 3.28 | 0.59 / 1.44 |
+| | 5 | 2.43 / 15.73 | 0.79 / 6.88 |
+
+Each page's offset sums the counts of the pages before it, so the scatter's cost grows with the pages squared and the
+views: fine to a million boxes, but half the iGPU's frame at the cap with four cascades. Q20 asked what to do; the user
+chose the scan stage. With it (the same timing; timestamps come in steps of 65.5 µs, so 0 is under one step):
+
+| Pages (boxes) | Views | AMD iGPU cull / scan / scatter ms | GTX 1650 cull / scan / scatter ms |
+|---|---|---|---|
+| 1,024 (262,144, the default) | 1 | 0.13 / 0 / 0 | 0.07 / 0 / 0 |
+| | 5 | 0.13 / 0 / 0.07 | 0.07 / 0 / 0.07 |
+| 4,096 (1,048,576) | 1 | 0.46 / 0 / 0.07 | 0.20 / 0 / 0.07 |
+| | 5 | 0.59 / 0 / 0.26 | 0.20 / 0 / 0.26 |
+| 16,384 (4,194,304, the cap) | 1 | 1.90 / 0.07 / 0.33 | 0.59 / 0.07 / 0.26 |
+| | 5 | 2.49 / 0.07 / 1.05 | 0.79 / 0.07 / 1.05 |
+
+At the cap with four cascades the scan and the scatter take 1.1 ms on either GPU, where the scatter alone took 15.7 ms
+on the iGPU and 6.9 ms on the GTX 1650; the cull, 2.5 ms on the iGPU, is now the larger part.
+
+Five first versions of the GPU checks were wrong, not the code, and were fixed before their final runs:
+- CG3 compared each pixel's world point between the two cells. At a grazing face, the raster's snapping slides it along
+  the face (327 mm), so each frame's points are now checked against their rows' boxes.
+- CG1, CG3 and CG4 held every point to 1 mm of a face. Snapping past an edge, and slivers, now have the bounds above.
+- CG4's floor expected more than 20 arrivals; the seeded flight brings 19.
+- CG5 counted pixels with a draw it had destroyed.
+- CG6's margin was a fixed 0.75 m, short of cascade 1's texels (0.48 m) stretched along the slab.
+
+Building G3 also found a fault outside it, now fixed: `test/city-mutants.mjs` (the settlements' mutants) has not parsed
+since 1.3.5. FH16's entry held an unescaped apostrophe and line breaks inside quotes, so `npm run test:city:mutants`
+stopped at its first file. Escaped, the file runs. Two targets had drifted with the bundle and were retargeted: FH8's
+`lo` and `hi`, renamed by esbuild, and FH4's line, which the district's layout now also holds. All 44 mutants fail
+their tests again, and with G2's 37 and G3's 38 the script passes.
