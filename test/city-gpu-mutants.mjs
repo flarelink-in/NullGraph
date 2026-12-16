@@ -61,6 +61,9 @@ const MUTANTS = [
     { id: 'F3', why: 'the facade\'s own group bound empty', fails: ['CG5: the facade\'s own uniform'], edits: [
         ['engine.setRenderPassBindGroup(batch, [...own.entries], own.group);', 'engine.setRenderPassBindGroup(batch, [], own.group);'],
     ] },
+    { id: 'F4', why: 'the facade given a storey of 0', fails: ['CG7'], edits: [
+        ['f.storey = U.storey;', 'f.storey = 0.0;'],
+    ] },
     // shadows
     { id: 'H1', why: 'the casters without their bias', fails: ['CG6: no acne'], edits: [
         ['async casters(shadows, depthBias = 8, slopeScale = 3) {', 'async casters(shadows, depthBias = 0, slopeScale = 0) {'],

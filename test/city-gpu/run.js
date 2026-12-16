@@ -15,6 +15,8 @@
 //   CG6  shadows: a tower's shadow on a slab where a ray toward the sun says, beyond a margin of its edge, with no receiver
 //        bias; no acne; the casters' lifecycle (a batch a cascade, once however calls overlap, removed by destroy, also
 //        during the compile; another system and the atlas refused);
+//   CG7  the guide's facade (DH16's device half): docs/api/city.md's DUSK, read from the guide, compiles and draws here,
+//        receiving the shadows, its own uniform read: windows lit at dusk and none by day.
 // Two hosts, one file: `npm run test:gpu -- --only city`, `npm run test:gpu:browser -- --only city`.
 
 import { NullGraph, Camera } from '../../dist/index.js';
@@ -24,6 +26,7 @@ import { ShadowSystem } from '../../dist/shadows.js';
 import { harnessEnv } from '../gpu/harness-env.mjs';
 import { readTextureRGBA8 } from '../gpu/readback.mjs';
 import * as F from '../fixtures/district-fixtures.mjs';
+import { duskFromGuide, guideText } from './guide.mjs';
 
 const { log, check, fatal, finish, saveImage } = harnessEnv('__CITY_RESULTS__');
 const W = 480, H = 270, L = 1024, MM = 0.001;
@@ -659,6 +662,43 @@ const around = (o, r) => { const out = []; for (let dx = -r; dx <= r; dx++) for 
     check('CG6: another ShadowSystem, and one in the atlas path (casting or receiving), are refused by name',
         /already casts into another ShadowSystem/.test(refusedOther) && /^CityDraw\.casters: this ShadowSystem uses the shadow atlas/.test(refusedAtlasCast) && /^CityDraw: options\.shadows uses the shadow atlas/.test(refusedAtlasReceive),
         [refusedOther, refusedAtlasCast, refusedAtlasReceive].join(' | '));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// CG7: the guide's facade, as the guide writes it
+// ---------------------------------------------------------------------------------------------------------------
+{
+    const DUSK = duskFromGuide(await guideText());
+    const origin = { x: 0n, z: 0n }, col = target('city guide');
+    const shadows = new ShadowSystem(engine, { cascades: 2, resolution: 1024, shadowDistance: 500 });
+    shadows.setLight([0.6, -0.25, -0.4]);                                    // the facade's sun, low in the west
+    const evening = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    device.pushErrorScope('validation');
+    const draw = await CityDraw.create(engine, col.pass, { cellSize: L, targetFormat: 'rgba8unorm', storey: 3.75, shadows, facade: { wgsl: DUSK, entries: [{ binding: 0, resource: { buffer: evening } }] } });
+    await draw.casters(shadows);
+    for (const column of around(origin, 1)) draw.setColumn(column, boxesOf(towers, column));
+    const { cell } = place(origin, [512, 50, -200], [512, 60, 500]);
+    draw.view(cell);
+    const shoot = async dark => {
+        device.queue.writeBuffer(evening, 0, new Float32Array([dark, 0, 0, 0]));
+        shadows.update(camera);
+        engine.render([...draw.stages, ...shadows.getPasses(), col.pass]);
+        return readColor(col);
+    };
+    const day = await shoot(0), dusk = await shoot(0.8);
+    const error = await device.popErrorScope();
+    let covered = 0, lit = 0;
+    for (let q = 0; q < W * H; q++) {
+        if (dusk[q * 4] === 255 && dusk[q * 4 + 1] === 0 && dusk[q * 4 + 2] === 255) continue;
+        covered++;
+        if (dusk[q * 4] + dusk[q * 4 + 1] + dusk[q * 4 + 2] > day[q * 4] + day[q * 4 + 1] + day[q * 4 + 2] + 60) lit++;
+    }
+    await saveImage('city-guide-dusk', dusk, W, H);
+    await saveImage('city-guide-day', day, W, H);
+    draw.destroy(); shadows.destroy(); evening.destroy(); col.destroy();
+    log(`CG7: the guide's facade (${DUSK.split('\n').length} lines) over ${covered} pixels; ${lit} brighter at dusk than by day, the lit windows${error ? `; ${error.message.split('\n')[0]}` : ''}`);
+    check('CG7: the guide\'s dusk facade, read from docs/api/city.md, compiles and draws, receiving the shadows; its uniform read: windows lit at dusk, none by day; no WebGPU error',
+        !error && covered > 20000 && lit > 300, `${lit} lit of ${covered}${error ? `; ${error.message}` : ''}`);
 }
 
 finish();

@@ -2,7 +2,8 @@
 // rule of null-graph/city/draw in the built dist/city-draw.js (or, for DH9, its source); the test that guards the rule
 // must then fail. The file is restored after each, whatever happens. The GPU half's mutants are test/city-gpu's.
 //
-//   node test/city-draw-mutants.mjs       (after npm run build:lib; the tests: node --test test/city-draw.test.mjs)
+//   node test/city-draw-mutants.mjs       (after npm run build:lib; the tests: node --test test/city-draw.test.mjs, and
+//                                          test/city-guide.test.mjs for DH16, the guide's districts example)
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,10 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(root, 'dist', 'city-draw.js');
 const INDEX = join(root, 'src', 'extras', 'city', 'draw', 'index.ts');
+// DH16, the guide's districts example (test/city-guide.test.mjs): the declarations it is checked against, and the layout
+const DRAW_TYPES = join(root, 'dist', 'extras', 'city', 'draw', 'draw.d.ts');
+const CITY = join(root, 'dist', 'city.js');
+const GUIDE = new Set(['DH16']);
 
 const MUTANTS = [
     // DH9, DH10: what the entry carries
@@ -62,6 +67,11 @@ const MUTANTS = [
     // DH17g: the structs
     { test: 'DH17g', why: 'a page\'s slot after its hi', edits: [['var PAGE_WGSL = "struct Page { lo: vec3f, slot: u32, hi: vec3f, live: u32 };";', 'var PAGE_WGSL = "struct Page { lo: vec3f, hi: vec3f, slot: u32, live: u32 };";']] },
     { test: 'DH17g', why: 'a row\'s hu and hv swapped', edits: [['h: f32, hu: f32, hv: f32, axis: u32', 'h: f32, hv: f32, hu: f32, axis: u32']] },
+    // DH16: the guide's districts example
+    { test: 'DH16', target: DRAW_TYPES, why: 'the API drifts from the guide: the draw\'s storey renamed in its declarations', edits: [['readonly storey?: number;', 'readonly floor?: number;']] },
+    { test: 'DH16', target: CITY, why: 'every terrace stamped 0.25 m above its blocks\' lots', edits: [['amount: t.y,', 'amount: t.y + 0.25,']] },
+    { test: 'DH16', why: 'a column let go still counted in the boxes held', edits: [['this.freeSlots.push(held.slot);\n    this.stats.columns--;\n    this.stats.boxes -= held.count;', 'this.freeSlots.push(held.slot);\n    this.stats.columns--;']] },
+    { test: 'DH16', why: 'the game\'s facade emitted with its comments stripped, as its bindings are checked', edits: [['shaderCode: colorWGSL(maxColumns, facade, receiver,', 'shaderCode: colorWGSL(maxColumns, facade.replace(/\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\n]*/g, " "), receiver,']] },
 ];
 
 const rows = [];
@@ -72,7 +82,8 @@ for (const m of MUTANTS) {
     if (missing) { rows.push(`| ${m.test} | ${m.why} | the target text is not found once: rebuild, or update the mutant |`); bad++; continue; }
     try {
         writeFileSync(target, m.edits.reduce((text, [from, to]) => text.replace(from, () => to), original));
-        const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-timeout=900000', `--test-name-pattern=^${m.test}:`, join(root, 'test', 'city-draw.test.mjs')], { encoding: 'utf8', cwd: root });
+        const file = GUIDE.has(m.test) ? 'city-guide.test.mjs' : 'city-draw.test.mjs';
+        const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-timeout=900000', `--test-name-pattern=^${m.test}:`, join(root, 'test', file)], { encoding: 'utf8', cwd: root });
         const failed = /^# fail [1-9]/m.test(r.stdout);
         const ran = /^# (pass|fail) [1-9]/m.test(r.stdout);
         rows.push(`| ${m.test} | ${m.why} | ${!ran ? 'did not run' : failed ? 'fails, as it should' : '**passes: the mutant survives**'} |`);

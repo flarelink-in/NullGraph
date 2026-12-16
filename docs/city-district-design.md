@@ -13,7 +13,7 @@ q1-q4 and start CS0". Q5–Q9 are open.
 | **Parent** | [`city-design.md`](./city-design.md), slice 1, released as 1.3.5. This design keeps all its contracts (its K1–K13) and reuses its roads, frontage, pads, conflicts and keys |
 | **Pulled by** | CS0, a showcase district in null-graph's demo site (`npm run dev`): the study's own first pull (its §11, §13). No game asks for a city yet: Nekobin's villages were slice 1's pull, and Axion's V4 is far off |
 | **Phase** | G0, this design. Its phases G1–G5 are in §12 |
-| **Status** | **Open:** none. Decided 2026-12-06: Q1–Q4; Q3a, Q4a, Q10, Q11; Q7, Q12–Q14 (G1's gate closed). Decided 2026-12-16: Q5, Q6, Q15–Q17 (G2's gate closed, §6.10); Q8, after 1.3.8 reached npm; Q18 and Q19 (G3's gate closed, §6.11); Q20 and the draw's size line, after G3's build. CS0, CS1, CS3, CS4 run. **G1 built 2026-12-06**, committed for 1.3.6 on 2026-12-14 (Q9), every city test passing; its size line, 35,000 B, approved the same day. **G2 built 2026-12-16** and committed for 1.3.8 the same day, ahead of G3–G5, at the user's word ("u can bump to v1.3.8 and proceed for commits and push"): every district test passing, 37 mutants failing their tests, DH2 equal in five V8 runs; the city's line 44,000 B (42,192 B measured), set by the user the same day. **G3 built 2026-12-16** (`null-graph/city/draw`) and committed for 1.3.9 the same day, with Q20's scan stage: every city test passing, 40 headless and 15 GPU mutants failing their tests, the GPU suite passing on Dawn (AMD iGPU, GTX 1650) and in Chrome; frame times at CS3's scale in the Results; its size line 12,000 B (11,165 B measured), set by the user the same day. Next: G5, the guide |
+| **Status** | **Open:** none. Decided 2026-12-06: Q1–Q4; Q3a, Q4a, Q10, Q11; Q7, Q12–Q14 (G1's gate closed). Decided 2026-12-16: Q5, Q6, Q15–Q17 (G2's gate closed, §6.10); Q8, after 1.3.8 reached npm; Q18 and Q19 (G3's gate closed, §6.11); Q20 and the draw's size line, after G3's build; Q9 (1.3.9) and the showcase page's place (Q8), after G5's build. CS0, CS1, CS3, CS4 run. **G1 built 2026-12-06**, committed for 1.3.6 on 2026-12-14 (Q9), every city test passing; its size line, 35,000 B, approved the same day. **G2 built 2026-12-16** and committed for 1.3.8 the same day, ahead of G3–G5, at the user's word ("u can bump to v1.3.8 and proceed for commits and push"): every district test passing, 37 mutants failing their tests, DH2 equal in five V8 runs; the city's line 44,000 B (42,192 B measured), set by the user the same day. **G3 built 2026-12-16** (`null-graph/city/draw`) and committed for 1.3.9 the same day, with Q20's scan stage: every city test passing, 40 headless and 15 GPU mutants failing their tests, the GPU suite passing on Dawn (AMD iGPU, GTX 1650) and in Chrome; frame times at CS3's scale in the Results; its size line 12,000 B (11,165 B measured), set by the user the same day. **G5 built 2026-12-16** and committed for 1.3.9 the same day, at the user's word ("Release as 1.3.9 (Recommended)"): the guide grown, DH16 and CG7 with their mutants (44 headless, 16 GPU, each failing its test). Next: the showcase page, in this repository's harness (Q8) |
 
 **What this designs.**
 - **Districts:** regions of 1–2 km, each with a frame (an origin and a unit direction), a street spacing and a
@@ -641,9 +641,15 @@ slice's districts, grids and boxes.
    **Decided 2026-12-16: as recommended.** The user, after 1.3.8 reached npm: "ok 1.3.8 is published u can proceed with
    grid districts work etc", answering "take Q8 as recommended and let me start G3". The page's place (this
    repository's harness, as CS0's, or a site) is asked when it is built, after G3.
+   **The place, decided 2026-12-16:** the user chose "This repo's harness (Recommended)" when asked: a page under
+   `test/spikes/city`, as CS0's, drawn with `null-graph/city/draw` and the guide's dusk facade; the demo site can take
+   it later.
 9. **Q9, the version.** As 1.3.5: one release after G5, the number the user's. Not blocking.
    **Decided 2026-12-14 by the user:** G1 ships in 1.3.6, ahead of G2–G5, with every other item built: "prepare for
    v1.3.6 release so tessel and others could consume".
+   **Decided 2026-12-16 for G3 and G5:** the user chose "Release as 1.3.9 (Recommended)" when asked, whose terms were:
+   only if the full matrix passes; G3 and G5 committed each alone, checked in a worktree; then a release commit
+   (version, agent kit, README, `docs/release-1.3.9.md`), tagged `v1.3.9` and pushed; npm's publish the user's.
 
 3a. **Q3 after CS3:** **Decided 2026-12-06 as recommended:** "yes proceed with recommendations". *Recommended:* `null-graph/city/draw` of its own.
    - **Rows:** about 32 bytes, relative to their own column, with the camera's offset in a uniform, so a rebase
@@ -1116,3 +1122,32 @@ since 1.3.5. FH16's entry held an unescaped apostrophe and line breaks inside qu
 stopped at its first file. Escaped, the file runs. Two targets had drifted with the bundle and were retargeted: FH8's
 `lo` and `hi`, renamed by esbuild, and FH4's line, which the district's layout now also holds. All 44 mutants fail
 their tests again, and with G2's 37 and G3's 38 the script passes.
+
+### G5, the guide (2026-12-16)
+
+`docs/api/city.md` grew two parts. **Districts:** how a district is made, the recipe, the records, the ground, roads
+and `covers`, choices, fields and the reach, the caps, costs, columns from a worker, and refusals. **Drawing
+districts:** the options, columns and the camera, the frame, the facade, shadows, teardown, costs and limits. The
+districts part opens with a second complete example: a district at dusk. Its facade, `DUSK`, gives lit windows as
+Q18 says the guide's example would. The first example, the village, is unchanged.
+
+| Test | Result |
+|---|---|
+| DH16 | `test/city-guide.test.mjs`, beside FH16: the example type-checks against `dist`'s declarations (with WebGPU's types), bundles, and runs. The origin's district is the game's downtown. The 25 columns about the origin hold 44,884 boxes, the tallest reaching 202.5 m. Every podium of the inner 3 × 3 (8,723) stands on its terrace: the ground under its middle is its `y`, bit for bit, and `covers` is 6 there. On a mock device: the columns about a camera moving over three cells held (25), the facade in the colour pipeline as written and parsing, a caster batch in each of two cascades, `destroy` freeing the draw's buffers and the example's own |
+| CG7 | The city GPU suite reads `DUSK` from the guide itself (`test/city-gpu/guide.mjs`; DH16 checks it is the example's own) and draws it over the towers, receiving the shadows: 127,032 pixels covered, 14,226 of them brighter at dusk than by day (the lit windows). 16 of 16 on Dawn (AMD iGPU, GTX 1650) and in Chrome on the AMD iGPU, with no WebGPU error; in Chrome the suite fetches the guide |
+
+**Mutants:**
+- **DH16**, four in `test/city-draw-mutants.mjs` (44 in all), each failing it: the draw's `storey` renamed in its
+  declarations; every terrace stamped 0.25 m above its lots; a column let go still counted in the boxes held; the
+  facade emitted with its comments stripped.
+- **A first version of the last one survived.** It trimmed the facade instead, but the colour stage's template already
+  puts a newline before the facade, so trimming the facade's own leading newline changed nothing the check could see.
+- **CG7**, one in `test/city-gpu-mutants.mjs` (16 in all): the facade given a storey of 0, so that its windows are
+  never lit. Caught on both GPUs, as all 16 were.
+
+**Found when first drawn:** by day, the walls that faced away from the low sun were nearly black. The facade's ambient
+light was raised from (0.10, 0.12, 0.18) to (0.20, 0.22, 0.30) before the runs above. Pictures:
+`test/out/city-gpu-g5/{amd,nvidia}/city-guide-{dusk,day}.png` (git-ignored).
+
+**The example's costs, for the guide** (Node 24): the first column took 0.46 s cold, making most of the 81 districts the
+25 columns meet; the 25 took 0.9 s. A root tile took 120–130 ms over 290–395 stamps.
