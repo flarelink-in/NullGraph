@@ -1,6 +1,7 @@
-// The district layout's data (docs/city-district-design.md §5 and its schema gate, §6.9, format version 1). G1:
+// The district layout's data (docs/city-district-design.md §5 and its schema gates, §6.9 and §6.10). G1 (format 1):
 // districts on a lattice of whole columns, their borders and arterials, each district's grid, its streets and blocks.
-// Positions are metres in a column's frame, as null-graph/city's other records.
+// G2 (format 2): lots around each block, corners, buildings as boxes, terraces. Positions are metres in a column's
+// frame, as null-graph/city's other records.
 
 import type { Column } from '../../terrain/types';
 import type { Band, LayoutNoise, Road } from '../types';
@@ -26,10 +27,61 @@ export interface GridRule {
     readonly least?: number;
     /** ≥ 0: its share among the grids, chosen by the `character` field. */
     readonly weight: number;
+    /** G2 (format 2): its blocks' lots and buildings. Absent, its blocks hold none, as G1's. */
+    readonly lots?: LotRule;
+}
+
+/** G2. A grid's lots (§6.10, Q15): each block's corners first, then even runs along each side, keyed by the block. */
+export interface LotRule {
+    /** Metres a lot reaches back from its street: at most half the block's shorter side. */
+    readonly depth: number;
+    /** Metres of frontage a lot aims for; each run is divided evenly. */
+    readonly width: number;
+    /** [0, 1): each run's width varies by this share. */
+    readonly jitter: number;
+    /** Metres: a run shorter than this holds no lots. */
+    readonly least: number;
+    /** Metres between buildings: a footprint is its lot inset by half of it on every side. */
+    readonly gap: number;
+    /** [0, 1): the share of whole blocks left open, as plazas (0). */
+    readonly open?: number;
+    /** A block's corners: one lot each, facing the street of lower rank (Q6), or none. */
+    readonly corners: 'one' | 'skip';
+    /** The massing rules its lots take, by weight (Q16): indices into the recipe's `massing`. */
+    readonly massing: readonly { readonly rule: number; readonly weight: number }[];
+}
+
+/** G2. A building as boxes (§6.10): a podium filling its footprint, a tower in sections that step in, a crown. */
+export interface MassingRule {
+    /** The podium's storeys, lo to hi by density: integers, 0 ≤ lo ≤ hi ≤ 400. */
+    readonly podium: readonly [number, number];
+    readonly tower?: {
+        /** [0, 1]: the chance of a tower at density 1. */
+        readonly share: number;
+        /** ≥ 0: the chance's factor on a corner lot (1). */
+        readonly corner?: number;
+        /** Its storeys, lo to hi by density: integers, 0 ≤ lo ≤ hi ≤ 400. */
+        readonly storeys: readonly [number, number];
+        /** Storeys a section: an integer from 1 to 400. */
+        readonly every: number;
+        /** Metres from the footprint to the first section, ≥ 0. */
+        readonly inset: number;
+        /** Metres each later section steps in more, ≥ 0. */
+        readonly setback: number;
+    };
+    /** Atop the last part built: its storeys (an integer from 1 to 400), inset metres more than that part. */
+    readonly crown?: { readonly storeys: number; readonly inset: number };
+    /**
+     * Metres > 0: a part whose shorter side would be narrower is not built. A narrow podium ends the building; a narrow
+     * section ends the tower, and the crown goes on the last part built.
+     */
+    readonly least: number;
+    /** The game's styles (u8s) by weight: one a building. */
+    readonly styles: readonly { readonly style: number; readonly weight: number }[];
 }
 
 export interface DistrictRecipe {
-    /** DISTRICT_FORMAT, 1. */
+    /** DISTRICT_FORMAT, 2; 1 is G1's (1.3.6), read as it was, with none of G2's fields. */
     readonly format: number;
     /** An i32: the beds take this priority; the game's stamps lie below. */
     readonly priority: number;
@@ -59,11 +111,23 @@ export interface DistrictRecipe {
     readonly falloff: number;
     /** A power of two from 2^−6 to 8 m: crossings and beds stand on its multiples. */
     readonly step: number;
+    /** G2: the buildings' rules (1–64), named by each grid's `lots`. */
+    readonly massing?: readonly MassingRule[];
+    /** G2: the field that raises buildings, read at each lot's middle and held to [0, 1); absent, 1. */
+    readonly density?: string;
+    /** G2: metres a storey, a multiple of 2^−6 from 2^−6 to 64: floors and terraces stand on its multiples. */
+    readonly storey?: number;
+    /**
+     * G2: each terrace's falloff into its streets (metres ≥ 0, at most the narrowest half-street and the arterial's
+     * half-width plus its gap), and its curb: metres added to its crossings' heights, between which the terrace is held
+     * (a multiple of 2^−6 from 0 to 64).
+     */
+    readonly terrace?: { readonly falloff: number; readonly curb: number };
     readonly caps?: Partial<DistrictCaps>;
 }
 
-/** Defaults: districts 64 a column; streets and blocks 8,192 a district. */
-export interface DistrictCaps { districts: number; streets: number; blocks: number }
+/** Defaults: districts 64 a column; streets and blocks 8,192 a district; lots 1,024 a block; boxes 65,536 a column. */
+export interface DistrictCaps { districts: number; streets: number; blocks: number; lots: number; boxes: number }
 
 /** The game's choice for one lattice site (Q13): any of the three; the rest as the recipe says. */
 export interface DistrictChoice {
@@ -128,6 +192,62 @@ export interface Block {
     readonly axis: readonly [number, number];
     /** Half its extent along u, and along v. */
     readonly half: readonly [number, number];
+    /** G2: a whole block's terrace, metres, when its grid has lots: its lots stand on it. */
+    readonly y?: number;
+    /** G2: a whole block left open, a plaza with no lots. */
+    readonly open?: boolean;
+}
+
+/**
+ * G2. A lot's key: its block's, its place on the block, and its index along its side's run (0 at a corner). Sides 0–3
+ * are the runs along the block's edges at u₀, u₁, v₀ and v₁; 4–7 the corners (u₀, v₀), (u₁, v₀), (u₀, v₁), (u₁, v₁).
+ */
+export interface DistrictLotKey { readonly district: DistrictKey; readonly n: number; readonly l: number; readonly side: number; readonly s: number }
+
+/** G2. A lot: a rectangle in its district's frame, facing one street (K17). */
+export interface DistrictLot {
+    readonly key: DistrictLotKey;
+    /** Its middle, in its owner column's frame. */
+    readonly x: number;
+    readonly z: number;
+    /** The terrace it stands on: its block's when the block is whole, else its own. */
+    readonly y: number;
+    readonly axis: readonly [number, number];
+    /** Half its extent along u, and along v. */
+    readonly half: readonly [number, number];
+    /** Its block is whole, so it stands on the block's terrace; else its own terrace is stamped. */
+    readonly whole: boolean;
+    /** The block edge it fronts: 0 toward −u, 1 +u, 2 −v, 3 +v. */
+    readonly faces: 0 | 1 | 2 | 3;
+    /** The street it fronts. */
+    readonly street: StreetKey;
+    /** The middle of its front, on its street's edge, in its owner's frame. */
+    readonly gate: readonly [number, number];
+    /** Its massing rule: an index into the recipe's `massing`. */
+    readonly rule: number;
+    /** Its building's style (from the rule's styles) and a u32 for the game's variation. */
+    readonly style: number;
+    readonly seed: number;
+}
+
+export interface BoxKey extends DistrictLotKey {
+    /** 0 the podium, then the tower's sections from 1, the crown last. */
+    readonly part: number;
+}
+
+/** G2. One part of a building, as a box (§5). */
+export interface Box {
+    readonly key: BoxKey;
+    /** Its base's middle, in its owner column's frame: its lot's middle, and the terrace plus the storeys below it. */
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+    /** Half its extent along u, along v, and up. */
+    readonly half: readonly [number, number, number];
+    /** Its district's u axis. */
+    readonly axis: readonly [number, number];
+    readonly style: number;
+    readonly seed: number;
 }
 
 /** A column's records, each owned by the column holding its middle, in key order. */
@@ -135,6 +255,9 @@ export interface DistrictCell {
     readonly arterials: readonly Arterial[];
     readonly streets: readonly Street[];
     readonly blocks: readonly Block[];
+    /** G2: empty when no grid has lots. */
+    readonly lots: readonly DistrictLot[];
+    readonly boxes: readonly Box[];
 }
 
 /**

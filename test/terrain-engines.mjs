@@ -1,7 +1,8 @@
 // EH2 of docs/terrain-design.md §9: null-graph/terrain in every engine the runtime promise covers (§6.1, Q5), with and
 // without its JIT, as spike S10 ran them. With --suite city, FH2 of docs/city-design.md §9: null-graph/city's FH1 answers
 // (records, stamps, bounds and covers over both fixtures' 24 columns) against test/fixtures/city-goldens.json, the same way.
-// With --suite district, DH2 of docs/city-district-design.md §9: the district layout's DH1 answers over its 24 columns.
+// With --suite district, DH2 of docs/city-district-design.md §9: the district layout's DH1 answers over its 24 columns,
+// and G2's lots, buildings and terraces over 12 of them.
 //
 //   node test/terrain-engines.mjs [--suite terrain|city|district] [--engines node,node-jitless,chrome,chrome-jitless,edge,sm,sm-interp,bun,bun-nojit,firefox]
 //        [--reps 2] [--out <dir>] [--timeout 900] [--sm <js.exe>] [--bun <bun.exe>] [--chrome <path>] [--edge <path>]
@@ -145,7 +146,8 @@ export function run(reps) {
     return { format: city.LAYOUT_FORMAT, engine: engineName(), reps: out };
 }
 `;
-// DH2 of docs/city-district-design.md §9: the district layout's DH1 answers over its 24 columns, the same way
+// DH2 of docs/city-district-design.md §9: the district layout's DH1 answers over its 24 columns, and G2's lots, buildings
+// and terraces over 12 of them, the same way
 const DISTRICT_ENTRY = `
 import * as city from '../dist/city.js';
 import * as D from './fixtures/district-fixtures.mjs';
@@ -154,8 +156,9 @@ ${TERRAIN_ENTRY.slice(TERRAIN_ENTRY.indexOf('function engineName()'), TERRAIN_EN
 export function run(reps) {
     const out = [];
     for (let r = 0; r < reps; r++) {
-        const t0 = Date.now(), columns = {}, lay = D.makeDistricts(city);
+        const t0 = Date.now(), columns = {}, lay = D.makeDistricts(city), lots = D.makeDistricts(city, D.lotsRecipe());
         for (const c of D.COLUMNS) columns[c.x + ',' + c.z] = D.columnHash(lay, c, sha256);
+        for (const c of D.LOTS_COLUMNS) columns['lots/' + c.x + ',' + c.z] = D.columnHash(lots, c, sha256);
         out.push({ columns, ms: { columns: Date.now() - t0 } });
     }
     return { format: city.DISTRICT_FORMAT, engine: engineName(), reps: out };
@@ -318,7 +321,7 @@ const ran = Object.values(runs).filter(r => r.status === 'equal' || r.status ===
 const bad = Object.entries(runs).filter(([, r]) => r.status === 'differs' || (r.status === 'not found' && r.asked));
 writeFileSync(join(OUT, 'results.json'), JSON.stringify({ suite: SUITE, bundleSha: b.sha, reps: REPS, goldens: GOLDEN_FILE, runs }, null, 2));
 const rows = Object.entries(runs).map(([name, r]) => `| ${name} | ${r.engine ?? ''} | ${r.status}${r.problems?.length ? ': ' + r.problems.join('; ') : ''} | ${r.ms ? (r.ms / 1000).toFixed(1) + ' s' : ''} |`);
-writeFileSync(join(OUT, 'summary.md'), [`# ${TEST}, null-graph/${SUITE} in each engine`, '', `Bundle sha256 \`${b.sha}\`, ${REPS} repetitions an engine, against \`${GOLDEN_FILE}\` (${SUITE === 'city' ? 'records, stamps, bounds and covers over both fixtures\' 24 columns' : SUITE === 'district' ? 'the district layout\'s records, roads, stamps, covers, bounds and districts over 24 columns' : '26 tiles, the f64 point heights, the column bounds, the surface answers'}).`, '',
+writeFileSync(join(OUT, 'summary.md'), [`# ${TEST}, null-graph/${SUITE} in each engine`, '', `Bundle sha256 \`${b.sha}\`, ${REPS} repetitions an engine, against \`${GOLDEN_FILE}\` (${SUITE === 'city' ? 'records, stamps, bounds and covers over both fixtures\' 24 columns' : SUITE === 'district' ? 'the district layout\'s records, roads, stamps, covers, bounds and districts over 24 columns, and G2\'s lots, buildings and terraces over 12 of them' : '26 tiles, the f64 point heights, the column bounds, the surface answers'}).`, '',
     '| Run | Engine | Against the goldens | Time |', '|---|---|---|---|', ...rows, ''].join('\n'));
 if (!ran.length) { console.log(`${TEST}: no engine ran.`); process.exit(2); }
 console.log(bad.length ? `${TEST}: FAILED (${bad.map(([n]) => n).join(', ')}).` : `${TEST}: ${ran.length} of ${wanted.length} runs equal the goldens${ran.length < wanted.length ? '; the rest were not found' : ''}.`);

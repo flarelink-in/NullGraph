@@ -25,6 +25,69 @@ export function districtRecipe(over = {}) {
 /** A flat ground in 1,024 m columns: cheap heights, for DH5's thousand districts. */
 export const FLAT = { recipe: { ...HILLS, layers: [] }, stamps: () => [] };
 
+/** G2's buildings: towers stepping in under a crown; mid-rise blocks with a crown; low houses. */
+export const MASSING = [
+    { podium: [2, 6], tower: { share: 0.6, corner: 1.5, storeys: [6, 40], every: 8, inset: 3, setback: 2 }, crown: { storeys: 2, inset: 2 }, least: 6, styles: [{ style: 0, weight: 2 }, { style: 1, weight: 1 }] },
+    { podium: [3, 10], crown: { storeys: 1, inset: 3 }, least: 4, styles: [{ style: 2, weight: 1 }] },
+    { podium: [1, 3], least: 3, styles: [{ style: 3, weight: 1 }, { style: 4, weight: 1 }] },
+];
+
+/**
+ * G2's fixture (format 2): the same districts and grids with lots in both, the first with corners and plazas, the second
+ * (superblocks) skipping corners; three massing rules; density from the layout's own noise.
+ */
+export function lotsRecipe(over = {}) {
+    const base = districtRecipe();
+    return {
+        ...base, format: 2,
+        noises: [{ lattice: 2048, octaves: 2, gain: 0.5, salt: 0x10751 }],
+        grids: [
+            { ...base.grids[0], lots: { depth: 30, width: 18, jitter: 0.4, least: 10, gap: 5, open: 0.08, corners: 'one', massing: [{ rule: 0, weight: 3 }, { rule: 1, weight: 1 }] } },
+            { ...base.grids[1], lots: { depth: 40, width: 24, jitter: 0.3, least: 12, gap: 4.5, corners: 'skip', massing: [{ rule: 1, weight: 1 }, { rule: 2, weight: 1 }] } },
+        ],
+        massing: MASSING,
+        density: 'noise:0',
+        storey: 3.5,
+        terrace: { falloff: 1.5, curb: 0.25 },
+        ...over,
+    };
+}
+
+/** DH13's first fixture: a flat grid of towers, Manhattan's long blocks on a plain (§1's contrasting fixtures). */
+export function towersRecipe() {
+    return {
+        format: 2, priority: 1000,
+        lattice: { columns: 2, jitter: 0.5 },
+        directions: [[1, 0], [0.6, 0.8]],
+        grids: [{ gu: 260, gv: 80, jitter: 0.05, avenue: { every: 3, width: 30 }, street: { width: 18 }, weight: 1,
+            lots: { depth: 30, width: 20, jitter: 0.2, least: 12, gap: 4, open: 0.05, corners: 'one', massing: [{ rule: 0, weight: 1 }] } }],
+        arterial: { width: 40, gap: 8, kind: 1, rank: 1 },
+        falloff: 6, step: 0.25,
+        massing: [{ podium: [3, 8], tower: { share: 0.9, storeys: [20, 80], every: 10, inset: 2, setback: 1.5 }, crown: { storeys: 3, inset: 2 }, least: 8, styles: [{ style: 0, weight: 1 }, { style: 1, weight: 1 }] }],
+        storey: 3.75,
+        terrace: { falloff: 1, curb: 0.25 },
+    };
+}
+
+/** DH13's second fixture: a hill town, small blocks of low houses whose terraces step down the hills. */
+export function hillTownRecipe() {
+    return {
+        format: 2, priority: 1000,
+        lattice: { columns: 1, jitter: 0.7 },
+        directions: [[1, 0], [0.8, 0.6], [0.6, -0.8], [0, 1]],
+        grids: [{ gu: 70, gv: 46, jitter: 0.25, avenue: { every: 5, width: 12 }, street: { width: 8 }, weight: 1,
+            lots: { depth: 14, width: 11, jitter: 0.5, least: 6, gap: 3.5, corners: 'one', massing: [{ rule: 0, weight: 3 }, { rule: 1, weight: 1 }] } }],
+        arterial: { width: 16, gap: 4, kind: 1, rank: 1 },
+        falloff: 4, step: 0.25,
+        massing: [
+            { podium: [1, 2], least: 3, styles: [{ style: 5, weight: 1 }] },
+            { podium: [2, 3], crown: { storeys: 1, inset: 1.5 }, least: 3, styles: [{ style: 6, weight: 1 }, { style: 7, weight: 1 }] },
+        ],
+        storey: 3,
+        terrace: { falloff: 1, curb: 0.125 },
+    };
+}
+
 /** The fixture's six sites (as the terrain's goldens) and four columns at each: 24 columns to the ends of i64. */
 export { C };
 
@@ -37,21 +100,32 @@ export const makeDistricts = (city, recipe = districtRecipe(), ground = GROUND, 
 
 /**
  * Everything a column gives, as text with every float written by its bits: its records, roads and stamps, `covers` at
- * 64 points, its bounds, and the district of its own square. Hashed for DH1, DH3 and DH4.
+ * 64 points, its bounds, and the district of its own square. Hashed for DH1, DH3 and DH4. G1's records print as they
+ * did in 1.3.6; G2's (a block's terrace, lots, boxes, terraces' rect stamps) only where a recipe lays lots.
  */
 export function columnText(lay, column, L = 1024) {
     const dv = new DataView(new ArrayBuffer(8));
     const f = v => { dv.setFloat64(0, v); return dv.getBigUint64(0).toString(16); };
     const fs = a => Array.from(a, f).join(',');
     const k = q => `${q.i}:${q.j}`;
+    const sk = s => `${k(s.district)}/${s.axis}/${s.line}/${s.segment}`;
     const cell = lay.cell(column), out = [];
     for (const a of cell.arterials) out.push(`A ${k(a.key.a)} ${k(a.key.b)} ${a.key.piece} ${f(a.width)} ${fs(a.points)}`);
     for (const s of cell.streets) out.push(`S ${k(s.key.district)} ${s.key.axis} ${s.key.line} ${s.key.segment} ${s.avenue} ${f(s.width)} ${fs(s.points)}`);
-    for (const b of cell.blocks) out.push(`B ${k(b.key.district)} ${b.key.n} ${b.key.l} ${b.rows} ${b.whole} ${f(b.x)} ${f(b.z)} ${fs(b.axis)} ${fs(b.half)}`);
+    for (const b of cell.blocks) out.push(`B ${k(b.key.district)} ${b.key.n} ${b.key.l} ${b.rows} ${b.whole} ${f(b.x)} ${f(b.z)} ${fs(b.axis)} ${fs(b.half)}${b.y !== undefined ? ` y${f(b.y)}` : ''}${b.open !== undefined ? ` o${b.open}` : ''}`);
+    for (const t of cell.lots ?? []) {
+        const q = t.key;
+        out.push(`L ${k(q.district)} ${q.n} ${q.l} ${q.side} ${q.s} ${f(t.x)} ${f(t.z)} ${f(t.y)} ${fs(t.axis)} ${fs(t.half)} ${t.whole} ${t.faces} ${sk(t.street)} ${fs(t.gate)} ${t.rule} ${t.style} ${t.seed}`);
+    }
+    for (const x of cell.boxes ?? []) {
+        const q = x.key;
+        out.push(`X ${k(q.district)} ${q.n} ${q.l} ${q.side} ${q.s} ${q.part} ${f(x.x)} ${f(x.y)} ${f(x.z)} ${fs(x.half)} ${fs(x.axis)} ${x.style} ${x.seed}`);
+    }
     for (const r of lay.roads(column)) out.push(`R ${r.id} ${r.rank} ${r.kind} ${r.anchor.x},${r.anchor.z} ${f(r.from)} ${f(r.step)} ${fs(r.span)} ${f(r.width)} ${r.words.join(',')}`);
     for (const s of lay.stamps(column)) {
         const sh = s.shape;
-        out.push(`T ${s.id} ${s.priority} ${s.anchor.x},${s.anchor.z} ${f(s.falloff)} ${s.op} ${f(sh.width)} ${sh.points.map(p => `${f(p.x)}/${f(p.y)}/${f(p.z)}`).join(',')}`);
+        if (sh.kind === 'rect') out.push(`T ${s.id} ${s.priority} ${s.anchor.x},${s.anchor.z} ${f(s.falloff)} ${s.op} rect ${f(sh.x)} ${f(sh.z)} ${fs(sh.half)} ${fs(sh.axis)} ${f(s.amount)}`);
+        else out.push(`T ${s.id} ${s.priority} ${s.anchor.x},${s.anchor.z} ${f(s.falloff)} ${s.op} ${f(sh.width)} ${sh.points.map(p => `${f(p.x)}/${f(p.y)}/${f(p.z)}`).join(',')}`);
     }
     const cov = [];
     for (let q = 0; q < 64; q++) cov.push(lay.covers(column, ((q * 37) % 64) * (L / 64) + 3.5, q * (L / 64) + 7.25));
@@ -79,6 +153,9 @@ export const COLUMNS = (() => {
     const offsets = [[0n, 0n], [1n, 0n], [1n, -1n], [2n, -1n]];
     return [C.A, C.C, C.E, C.F, C.G, C.M].flatMap(s => offsets.map(([dx, dz]) => ({ x: s.x + dx, z: s.z + dz })));
 })();
+
+/** DH1's columns of G2's fixture (lots, buildings, terraces): two at each of the six sites, near 0 to the ends of i64. */
+export const LOTS_COLUMNS = [C.A, C.C, C.E, C.F, C.G, C.M].flatMap(s => [[0n, 0n], [1n, -1n]].map(([dx, dz]) => ({ x: s.x + dx, z: s.z + dz })));
 
 /** A column's hash: its text and its square's district's, ASCII bytes (no TextEncoder: every engine has this). */
 export function columnHash(lay, column, sha256) {

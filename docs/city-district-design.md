@@ -13,7 +13,7 @@ q1-q4 and start CS0". Q5–Q9 are open.
 | **Parent** | [`city-design.md`](./city-design.md), slice 1, released as 1.3.5. This design keeps all its contracts (its K1–K13) and reuses its roads, frontage, pads, conflicts and keys |
 | **Pulled by** | CS0, a showcase district in null-graph's demo site (`npm run dev`): the study's own first pull (its §11, §13). No game asks for a city yet: Nekobin's villages were slice 1's pull, and Axion's V4 is far off |
 | **Phase** | G0, this design. Its phases G1–G5 are in §12 |
-| **Status** | **Open:** Q5, Q6, Q8, Q15–Q17 (Q5, Q6 and Q15–Q17 close G2's gate, §6.10 draft 1). Decided 2026-12-06: Q1–Q4; Q3a, Q4a, Q10, Q11; Q7, Q12–Q14 (G1's gate closed). CS0, CS1, CS3, CS4 run. **G1 built 2026-12-06**, committed for 1.3.6 on 2026-12-14 (Q9), every city test passing; its size line, 35,000 B, approved the same day |
+| **Status** | **Open:** Q8 (CS0's look; it blocks the site's page, not G2). Decided 2026-12-06: Q1–Q4; Q3a, Q4a, Q10, Q11; Q7, Q12–Q14 (G1's gate closed). Decided 2026-12-16: Q5, Q6, Q15–Q17 (G2's gate closed, §6.10). CS0, CS1, CS3, CS4 run. **G1 built 2026-12-06**, committed for 1.3.6 on 2026-12-14 (Q9), every city test passing; its size line, 35,000 B, approved the same day. **G2 built 2026-12-16** and committed for 1.3.8 the same day, ahead of G3–G5, at the user's word ("u can bump to v1.3.8 and proceed for commits and push"): every district test passing, 37 mutants failing their tests, DH2 equal in five V8 runs; the city's line 44,000 B (42,192 B measured), set by the user the same day |
 
 **What this designs.**
 - **Districts:** regions of 1–2 km, each with a frame (an origin and a unit direction), a street spacing and a
@@ -375,10 +375,12 @@ tighter, and these rows now stand beside the gate's:
 | **Caps** | `caps.districts` is counted over the districts whose cells reach the column. Then each of those districts' grids is planned against `caps.streets` and `caps.blocks`. Only after that is any height read (DH11) |
 | **Streets as roads** | `roads(column)`: 1.3.5's `Road` pieces, two points a street, the anchor the owner, `width` the bed's plus `2·falloff`, `id` 0xffffffff. Words `[DSTR(i, j), axis, line, segment, 0xfffffffe]` for a street, `[DSTR(a), 2, DSTR(b), piece, 0xfffffffe]` for an arterial. Kinds and ranks: the grid's `avenue.kind`/`rank` and `street.kind`/`rank`, by default 2 and 3; arterials take the recipe's |
 
-### 6.10 The schema gate (G2), draft 1
+### 6.10 The schema gate (G2)
 
-**Draft 1, 2026-12-06. Open until Q5, Q6 and Q15–Q17 are decided (§14).** G2 adds lots, corners, massing and
-terraces to G1's blocks. As G1's gate (§6.9), these rows say what the code computes, before the code.
+**Drafted 2026-12-06; closed 2026-12-16,** when the user decided Q5, Q6 and Q15–Q17 as recommended: "ok yes so v1.3.7
+is released u can proceed for city requests with recommendations". G2 adds lots, corners, massing and terraces to G1's
+blocks. As G1's gate (§6.9), these rows say what the code computes, before the code; a change found while building is
+recorded in the rows after them, marked as found at the build.
 
 **What the recipe gains** (format stays 1: G1 is unreleased):
 - **Each grid gets `lots`:**
@@ -416,6 +418,22 @@ terraces to G1's blocks. As G1's gate (§6.9), these rows say what the code comp
 | **The reach** | G1's `ϱ`: lots and boxes lie within their blocks |
 | **Caps** | `caps.lots` against a block's lot candidates before any is massed; `caps.boxes` against a column's boxes |
 | **Recipe checks (G2)** | Each grid's `lots`: `depth`, `width`, `least`, `gap` > 0; `jitter` in [0, 1); `open` in [0, 1); `corners` one of the two words; massing indices valid, weights ≥ 0 with a positive sum. Each massing rule: storeys ranges as integers `0 ≤ lo ≤ hi ≤ 400`, `share` in [0, 1], `corner` ≥ 0, `every` ≥ 1, insets ≥ 0, `least` > 0. `storey` > 0; `density` a known field; K3 as above |
+
+**As built (2026-12-16).** Found at the build, each changing or adding to a row above:
+
+| Item | As built |
+|---|---|
+| **Format 2** | G1 shipped in 1.3.6 as format 1, so "format stays 1" no longer held. `DISTRICT_FORMAT` is 2. A format 1 recipe is read as 1.3.6 read it, and its G2 fields are refused by name. A format 2 recipe with no lots gives format 1's bytes (DH1). 1.3.6 and 1.3.7 refuse format 2 rather than drop its lots unseen |
+| **The game's stamps** | In format 2, each game stamp lies below the layout's priority, with an id outside the layout's range. A column's stamps are checked when the layout first reads them, and refused by id and column (§6.7's strata; K18 needs no game stamp after a terrace) |
+| **K18 in the recipe** | `storey` and `terrace.curb` are multiples of 2⁻⁶ m; with `step` already a power of two ≥ 2⁻⁶, every terrace is an f32. Half the gap holds a neighbour's kerb: `gap/2 ≥ terrace.falloff + √2·s_K + 1 mm`, `s_K` the finest sample spacing, so no other terrace reaches a sample of a triangle under a footprint. The kerb, `terrace.falloff`, is at most the narrowest of the avenue's and the street's half-widths and the arterial's half-width plus its gap |
+| **K18 at the build** | A terrace's `|y|` < 2^17 m, and the ground under its rectangle within ±2^17 m (the columns' bounds, cached), as 1.3.5's pads; else refused, naming the block or lot |
+| **The gate** | A lot is kept only if its gate, its front's middle, lies along its street's kept stretch. A street clipped short at an oblique border, or never kept, holds no lot (DH7) |
+| **A corner's street** | A corner facing a line of constant `u` fronts the segment its gate lies along: in a merged block, the dropped street's line decides, as for a run's lots |
+| **The tower** | Section `k` is inset `inset + k·setback` (the row's `step` is the tower's `setback`). A podium narrower than `least` ends the building. The crown stands on the last part built, podium or section. Parts: the podium 0 when it has storeys, sections 1…, the crown last |
+| **`covers`** | 2 within a bed's half-width, first; then 6 within a lot's first box (every later part steps in from it), 7 in an open block, 5 in a whole block (its courtyard included) or a cut block's lot; else 0. An index of 16 m buckets over the 3 × 3 owners' records, as 1.3.5's. G1's answers are unchanged |
+| **Caps** | `caps.lots` (default 1,024) against each block's lot candidates, every block of the district counted before any lot is massed; `caps.boxes` (default 65,536) against the boxes a column owns. `stats.lots` counts the lots massed (DH11) |
+| **Records** | A whole block of a grid with lots carries its terrace `y` and `open`; blocks of grids without lots keep G1's fields alone. A lot carries its gate, the side it faces, its street, and its rule, style and seed |
+| **The tags** | Pure calls, so an app importing `Layout` alone carries none of the district's tags (found at the size check: G1's already leaked) |
 
 ## 7. The surface query
 
@@ -534,8 +552,11 @@ slice's districts, grids and boxes.
    **Decided 2026-12-06: as recommended.** The user: "ok go with recommendations for q1-q4 and start CS0".
 5. **Q5, the query.** *Recommended:* colliders from the records now (A, §7); the city's own query with decks.
    **Against:** B now, for roofs in CS0.
+   **Decided 2026-12-16: as recommended.** The user: "ok yes so v1.3.7 is released u can proceed for city requests with
+   recommendations". So G4 is not built in this slice.
 6. **Q6, corners.** *Recommended:* `one`: a corner lot facing the higher-ranked street. **Against:** `skip`; or lots
    that wrap a corner (L-shaped), deferred.
+   **Decided 2026-12-16: as recommended** (Q5's words); `skip` stays a recipe's choice.
 7. **Q7, streets' ids.** **Decided 2026-12-06 as recommended:** "yes u can proceed with with recommendations". Streets made by the layout need road ids that cannot meet the game's u32 ids.
    *Recommended:* a `RoadKey` variant for generated streets, `{ district, axis, line, segment }`, as lanes have their own
    key in 1.3.5. **Against:** a reserved id range.
@@ -595,12 +616,15 @@ Q7 (streets' ids) now blocks G1 too. Its recommendation is in §6.9's rows:
     frontage walk along each street as a road (§6.4's first plan). That reuses F2's code, but a block's lots would then
     come from four roads' lattices that never meet at its corners, and a superblock's dropped street would need a road
     that isn't there.
+    **Decided 2026-12-16: as recommended** (Q5's words).
 16. **Q16, where massing is chosen.** *Recommended:* each grid names its massing rules by weight. A district's
     character then picks its street grid and its buildings together, a field away from both. **Against:** one list
     for the whole recipe, by density alone.
+    **Decided 2026-12-16: as recommended** (Q5's words).
 17. **Q17, terraces' place.** *Recommended:* terraces above the beds (`p + 1`), their falloff no wider than the
     narrowest street's half-width, so blocks meet streets as a kerb. **Against:** terraces below the beds: streets
     cut into the blocks' falloff, and a steep block shows a slope at its edge.
+    **Decided 2026-12-16: as recommended** (Q5's words).
 
 **Blocking the spikes:** Q1–Q4. Q5–Q8 block G2 and later. After the spikes, Q3a and Q4a block G1's shape and G3.
 
@@ -817,3 +841,47 @@ The tests and the mutants were changed until each fails. Building G1 also found 
 
 Cost: 16 columns of the hill fixture take about 1 s cold, most of it `h₀` at street ends.
 
+
+### G2, lots and massing (2026-12-16)
+
+`DistrictLayout` now lays lots, buildings and terraces where a grid has `lots` (format 2; §6.10 and its as-built rows).
+`cell` gives `lots` and `boxes` beside G1's records; `stamps` adds the terraces; `covers` and `bounds` grow as the rows
+say. The new types (`DistrictLot`, `Box` and their keys, `LotRule`, `MassingRule`) are exported from `null-graph/city`.
+G2's tests are in `test/city-district-lots.test.mjs` (DH6–DH8, DH13, DH15) and in G1's file (DH1, DH3–DH5, DH11, DH12
+grown), both in `npm run test:city`. Three fixtures: the hills' lots (G1's recipe with lots in both grids, density from
+the layout's noise); a flat grid of towers; a hill town of small blocks on slopes.
+
+| Test | Result |
+|---|---|
+| DH1 | G1's 24 columns byte for byte as 1.3.6's goldens, and G2's lots at 12 of them, near 0 to the ends of i64; a format 2 recipe with no lots gives format 1's bytes at 8 columns; at the end of i64 every lot and box is finite and every stamp checks |
+| DH2 | `node test/terrain-engines.mjs --suite district`: G2's 12 columns beside G1's 24, equal to the goldens in V8 (Node, Chrome, Edge; Node and Chrome also without the JIT). SpiderMonkey and Bun are the user's runs, pending |
+| DH3 | G2's 6 columns forward, reversed and split over two workers: the same bytes |
+| DH4 | Over 7 × 7 columns, 36,259 lots (3,417 cut), 235 open blocks and 73,418 boxes, each owned once, every box at its lot's middle, parts counting up; a column alone equal to it in a sweep; each owner's stamps numbered from its block's start, its beds then its terraces at `p + 1` (1,003 terraces in the inner 3 × 3); `covers` equal to its rule over every record at 5,400 points, every answer met (0: 155, 2: 648, 5: 1,091, 6: 3,428, 7: 78) |
+| DH5 | 1,074 districts at jitter 0.9 (1,004 with lots): G1's blocks as before; 1,709,145 lot pairs apart; 1,476,763 lot–bed pairs clear, an arterial's gap included; 364,323 lots inside their blocks; 759,588 boxes inside their lots, half the gap in |
+| DH6 | Every f32 sample at the corners of every finest quad touching a footprint is its terrace's `y` bit for bit, and so is the support query there and at 20 points in each footprint: the hills (130 footprints, 67 of them on cut lots' own terraces; 1,074,952 samples from 189 finest tiles), the hill town (855, 183; 1,385,280 from 303), the hills at the end of i64 (46, 19; 305,540 from 56) |
+| DH7 | Every gate on its street's edge, inside the street's kept stretch, the lot's front facing it: 1,925 (hills), 3,899 (towers), 32,617 (hill town). Every street of the districts wholly inside each sweep is joined to the arterials through its crossings: 1,481, 945 and 8,509 streets in 2, 2 and 13 districts |
+| DH8 | `bounds` with no district made and no height read; within the bounds of every column it reaches: every box (9,647 and 30,840 in the two fixtures, the tallest to 113.75 m and 217.75 m), every terrace (1,333 and 2,226), every bed point (3,370 and 2,987) and 360 points of the joined ground |
+| DH11 | 36 more recipe refusals by name: format 3; G2's fields in format 1; ranges of the lots, the massing rules, `storey`, `terrace`, `priority` and `density`; K3; K18's multiples and gap; the kerb. The game's stamps at or above the layout's priority, or in its ids, refused (format 1 reads them as 1.3.6 did); a terrace beyond 2^17 m refused; `caps.lots` before any lot is massed (`stats.lots` still 0), `caps.boxes` |
+| DH12 | A density edit in one column changes its boxes alone (its lots, beds, terraces and bounds unchanged), its 3 × 3 only in `covers`, no column beyond; a game's choice changes no column past the reach |
+| DH13 | Through one adapter: the towers, 231 blocks (10 open), 3,899 lots (687 corners, 601 cut), 12,719 boxes of 2 styles, up to part 5, at most 217.5 m above a terrace, the 763 terraces at one height (flat ground); the hill town, 1,394 blocks, 14,569 lots (4,856 corners, 1,247 cut), 17,294 boxes of 3 styles, at most 12 m tall, its 2,363 terraces at 173 heights. No declaration, the district folder's included, names a game |
+| DH15 | A slow reference from the rows, with its own MurmurHash3 (bytes, BigInt products): for every whole block its lots (1,702 hills, 3,301 towers: keys, places, faces, streets), and for every lot its rule, style, seed and boxes (1,925 and 3,899 lots; 26 and 3,517 with towers, 989 and 590 crowned), by a density field and at ρ = 1 |
+| DH10 | FH10: the entry bundles alone, no GPU code; 42,192 B min+gzip (1.3.6: 36,678 B; the district layout grew by 9 kB min). The line raised from 38,000 B to **44,000 B**, set by the user 2026-12-16 ("yes"). An app importing `Layout` alone carries 27,821 B (27,897 B at 1.3.6: the district's tags are now pure calls), `DistrictLayout` alone 22,936 B |
+
+Each test was seen failing: `node test/city-district-mutants.mjs` (in `npm run test:city:mutants`) runs 37 mutants,
+G1's 16 and G2's 21, and on the first run each failed its test. Two were also read by their message: the gate's filter
+removed fails DH7 with a gate beyond its street's kept stretch; a terrace 2 m wider fails DH6 with a sample off its
+terrace. Five first versions of tests were wrong, not the code, and were fixed before that run:
+- DH11 refused `format: 2`, now valid (it refuses 3);
+- DH6's column at the end of i64 held no lot;
+- DH13 expected a part 6, but the towers' sections fall under `least` (8 m) first: the highest part is 5;
+- DH15's count of towers is now per fixture;
+- DH4's "no terrace before a bed" read a neighbour's partial list; it now reads each owner's own stamps.
+
+Building G2 also found two faults, both fixed:
+- **FH9** (`test/city.test.mjs`, outside the district files and their mutants) refused `**` in the K18 check; it is
+  now `1 << K`, the same value for the terrain's `finestLevel` of 0 to 8.
+- **The district's tags** were carried by an app importing `Layout` alone, since G1: a module-level object of calls.
+  They are now pure calls.
+
+Cost, cold, one thread: 9 columns of the hills' lots take 1.5 s (G1's recipe 0.6 s); 9 of the hill town, with 32,617
+lots, 2.8 s. DH6 makes 548 finest tiles over the joined stamps, with its layouts and queries, in 12.8 s.

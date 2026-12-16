@@ -1,6 +1,8 @@
-// The district layout (docs/city-district-design.md §5–§6.9), G1: districts on a lattice of whole columns, their
-// borders (K14) and arterials, each built district's grid, its streets clipped to it and its blocks. A district is made
-// once a worker, in its anchor column's frame, from the seed, the recipe and the data at its sites and street ends; a
+// The district layout (docs/city-district-design.md §5–§6.10). G1: districts on a lattice of whole columns, their
+// borders (K14) and arterials, each built district's grid, its streets clipped to it and its blocks. G2 (format 2): each
+// block's lots, corners first, then even runs along its sides (Q15); a building of boxes on each, massed by its grid's
+// rules (Q16); a terrace under each whole block, and under each lot of a cut one (K18, Q17). A district is made once a
+// worker, in its anchor column's frame, from the seed, the recipe and the data at its sites, crossings and lots; a
 // column's records are those whose middles it holds, so any column that needs one gets the same bytes (K1, K2).
 
 import type { Column, Stamp, StampSource, TerrainRecipe } from '../../terrain/types';
@@ -10,10 +12,13 @@ import { checkColumn, checkStamp, isCellAxis, stampExtent } from '../../terrain/
 import { choose, weightTotal } from '../hash';
 import type { Band, Field } from '../types';
 import { noiseRecipe } from '../validate';
-import { DTAG, NONE, districtHash, unit } from './hash';
+import { DTAG, NONE, districtHash, lotHash, unit } from './hash';
 import { keyLess, keyStr, neighbours, siteOffset, type Lattice } from './sites';
-import type { Arterial, Block, District, DistrictCaps, DistrictCell, DistrictChoices, DistrictKey, DistrictRecipe, DistrictRoad, Street } from './types';
-import { DEFAULT_DISTRICT_CAPS, blockHalfDiagonal, checkDistrictRecipe } from './validate';
+import type {
+    Arterial, Block, Box, District, DistrictCaps, DistrictCell, DistrictChoices, DistrictKey, DistrictLot, DistrictLotKey,
+    DistrictRecipe, DistrictRoad, LotRule, Street, StreetKey,
+} from './types';
+import { DEFAULT_DISTRICT_CAPS, blockHalfDiagonal, checkDistrictRecipe, hasLots, tallestStoreys } from './validate';
 
 const IDS = 2147483648 + 9 * 134217728;   // 2^31 + 9·2^27: above the road layout's stamp ids (§6.9)
 const ID_BLOCK = 16777216;                 // 2^24 a column
@@ -21,6 +26,8 @@ const PIECE = 512;                         // metres: an arterial piece at most
 const POINT = 64;                          // metres: an arterial's points at most this far apart
 const MM = 0.001;
 const UNIT_TOP = 1 - 1 / 16777216;
+const HEIGHT_LIMIT = 131072;               // 2^17 m: a terrace's f32 height, and its ground, within it (1.3.5's pads)
+const COVER_BUCKET = 16;                   // metres: covers' buckets, as 1.3.5's
 const NO_STAMPS: StampSource = () => [];
 
 const colKey = (c: Column): string => `${c.x},${c.z}`;
@@ -36,15 +43,35 @@ interface Made {
     readonly real: boolean;
     readonly halves: readonly Half[];
     plan?: Plan;
-    records?: { readonly arterials: Owned<Arterial>[]; readonly streets: Owned<Street>[]; readonly blocks: Owned<Block>[] };
+    records?: {
+        readonly arterials: Owned<Arterial>[]; readonly streets: Owned<Street>[]; readonly blocks: Owned<Block>[];
+        readonly lots: Owned<DistrictLot>[]; readonly boxes: Owned<Box>[];
+    };
 }
 interface Plan { readonly line: (axis: 0 | 1, n: number) => number; readonly n0: number; readonly n1: number; readonly l0: number; readonly l1: number }
 interface Owned<T> { readonly owner: Column; readonly rec: T }
 
+/** A block's rectangle in its district's (u, v), before its record (G2 needs it again for its lots). */
+interface Rect { readonly n: number; readonly l: number; readonly rows: number; readonly whole: boolean; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly x: number; readonly z: number; readonly owner: Column; readonly fx: number; readonly fz: number }
+/** A lot candidate in its district's (u, v). */
+interface Cand { readonly side: number; readonly s: number; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly faces: 0 | 1 | 2 | 3; readonly street: StreetKey }
+
+/** One thing `covers` tests, in its owner's frame; `sx`, `sz` the owner's offset from the asking column. */
+interface CoverItem {
+    readonly kind: 2 | 5 | 6 | 7;
+    readonly sx: number; readonly sz: number;
+    /** A bed's segment: its two ends and half-width. */
+    readonly seg?: readonly [number, number, number, number, number];
+    /** A rectangle: middle, axis, half extents. */
+    readonly rect?: { readonly x: number; readonly z: number; readonly axis: readonly [number, number]; readonly half: readonly [number, number] };
+}
+interface CoverIndex { readonly all: readonly CoverItem[]; readonly buckets: Map<number, number[]> }
+
 export class DistrictLayout {
     /** Metres: a column's records depend on no data farther than this from its square (§6.9). */
     readonly reach: number;
-    readonly stats = { districts: 0, heights: 0 };
+    /** What the layout has made: districts, heights read, lots massed (G2). */
+    readonly stats = { districts: 0, heights: 0, lots: 0 };
 
     readonly #r: DistrictRecipe;
     readonly #seed: number;
@@ -57,6 +84,10 @@ export class DistrictLayout {
     readonly #caps: DistrictCaps;
     readonly #total: number;
     readonly #L: number;
+    /** G2: some grid lays lots; the totals of each grid's massing weights and each rule's style weights. */
+    readonly #lots: boolean;
+    readonly #massTotals: readonly number[];
+    readonly #styleTotals: readonly number[];
     readonly #offsets = new Map<string, [number, number]>();
     readonly #triangles = new Map<string, boolean>();
     readonly #made = new Map<string, Made>();
@@ -64,6 +95,8 @@ export class DistrictLayout {
     readonly #stampCache = new Map<string, readonly Stamp[]>();
     readonly #own = new Map<string, readonly Stamp[]>();
     readonly #bounds = new Map<string, readonly [number, number]>();
+    readonly #groundBounds = new Map<string, readonly [number, number]>();
+    readonly #covers = new Map<string, CoverIndex>();
 
     constructor(inputs: {
         readonly recipe: DistrictRecipe;
@@ -79,7 +112,9 @@ export class DistrictLayout {
         this.#seed = inputs.seed;
         this.#ground = inputs.ground.recipe;
         this.#L = this.#ground.cellSize;
-        this.#gameStamps = inputs.ground.stamps;
+        // format 2 keeps the game's stamps below its band and out of its ids (§6.7), as 1.3.5's layout does; format 1 reads
+        // them as 1.3.6 did
+        this.#gameStamps = r.format >= 2 ? checkedGameStamps(inputs.ground.stamps, r.priority) : inputs.ground.stamps;
         this.#choices = inputs.choices;
         this.#fields = inputs.fields ?? {};
         this.#noises = (r.noises ?? []).map(n => {
@@ -90,6 +125,9 @@ export class DistrictLayout {
         this.#lat = { seed: inputs.seed, Q: r.lattice.columns, L: this.#L, J: r.lattice.jitter };
         this.#caps = { ...DEFAULT_DISTRICT_CAPS, ...(r.caps ?? {}) };
         this.#total = weightTotal(r.grids);
+        this.#lots = hasLots(r);
+        this.#massTotals = r.grids.map(g => g.lots ? weightTotal(g.lots.massing) : 0);
+        this.#styleTotals = (r.massing ?? []).map(m => weightTotal(m.styles));
         let rb = 0;
         for (const g of r.grids) rb = Math.max(rb, blockHalfDiagonal(g));
         this.reach = 3 * r.lattice.columns * this.#L + rb;
@@ -106,6 +144,7 @@ export class DistrictLayout {
         for (const b of r.lattice.where ?? []) need('lattice.where', b.field);
         need('direction', r.direction);
         need('character', r.character);
+        need('density', r.density);
     }
 
     // -----------------------------------------------------------------------------------------------------------
@@ -213,7 +252,8 @@ export class DistrictLayout {
         if (made.records) return made.records;
         const r = this.#r, D = made.pub, L = this.#L, key = D.key;
         const arterials: Owned<Arterial>[] = [], streets: Owned<Street>[] = [], blocks: Owned<Block>[] = [];
-        made.records = { arterials, streets, blocks };
+        const lots: Owned<DistrictLot>[] = [], boxes: Owned<Box>[] = [];
+        made.records = { arterials, streets, blocks, lots, boxes };
         if (!made.real) return made.records;
         const sx = D.x, sz = D.z, d0 = D.axis[0], d1 = D.axis[1], e0 = -d1, e1 = d0;
         const toW = (u: number, v: number): [number, number] => [(sx + u * d0) + v * e0, (sz + u * d1) + v * e1];
@@ -221,11 +261,16 @@ export class DistrictLayout {
             const fx = Math.floor(x / L), fz = Math.floor(z / L);
             return { owner: { x: D.anchor.x + BigInt(fx), z: D.anchor.z + BigInt(fz) }, fx, fz };
         };
-        // h₀ rounded to the step; NaN in a column beyond the i64 range, and the record with it is none (§6.9)
-        const y = (x: number, z: number): number => {
+        // h₀ at a point of the district's frame; NaN in a column beyond the i64 range, and the record with it is none (§6.9)
+        const g0 = (x: number, z: number): number => {
             const fx = Math.floor(x / L), fz = Math.floor(z / L);
             if (!isCellAxis(D.anchor.x + BigInt(fx)) || !isCellAxis(D.anchor.z + BigInt(fz))) return NaN;
-            const h = this.#h0(D.anchor, x, z);
+            return this.#h0(D.anchor, x, z);
+        };
+        // h₀ rounded to the step
+        const y = (x: number, z: number): number => {
+            const h = g0(x, z);
+            if (Number.isNaN(h)) return NaN;
             return r.step * Math.round(h / r.step) + 0;
         };
 
@@ -272,9 +317,20 @@ export class DistrictLayout {
         const drop = G.drop ?? 0;
         const dropped = (l: number, n: number): boolean => drop > 0 && ((l % 2) + 2) % 2 === 1
             && unit(districtHash(this.#seed, DTAG.DROP, gi, key.i, key.j, 1, l, n >>> 0)) < drop;
+        // a crossing's height, made once: a street's end there and G2's terraces read the same bits (§6.9's "Heights")
+        const crossings = new Map<number, number>(), across = l1 - l0 + 1;
+        const cross = (n: number, l: number): number => {
+            const k = (n - n0) * across + (l - l0);
+            let v = crossings.get(k);
+            if (v === undefined) { const p = toW(A[n - n0], B[l - l0]); v = y(p[0], p[1]); crossings.set(k, v); }
+            return v;
+        };
 
-        // streets: a segment between two crossings, clipped to the cell shrunk by the arterial's half-width
-        const street = (axis: 0 | 1, ln: number, seg: number, pu: number, pv: number, qu: number, qv: number): void => {
+        // streets: a segment between crossings p and q, clipped to the cell shrunk by the arterial's half-width. Its kept
+        // stretch along its line (v for a line of constant u, u for one of constant v) is where a lot may front it (G2).
+        const kept = new Map<string, readonly [number, number]>();
+        const street = (axis: 0 | 1, ln: number, seg: number, p: readonly [number, number], q: readonly [number, number]): void => {
+            const pu = A[p[0] - n0], pv = B[p[1] - l0], qu = A[q[0] - n0], qv = B[q[1] - l0];
             let lo = 0, hi = 1;
             for (const h of halves) {
                 const c = C(h, mS), f0 = pu * h.wu + pv * h.wv - c, f1 = qu * h.wu + qv * h.wv - c;
@@ -289,15 +345,18 @@ export class DistrictLayout {
             if (!(len > MM) || len < (G.least ?? 0)) return;
             const mid = owned((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
             if (!isCellAxis(mid.owner.x) || !isCellAxis(mid.owner.z)) return;
-            const ya = y(a[0], a[1]), yb = y(b[0], b[1]);
+            const ya = lo === 0 ? cross(p[0], p[1]) : y(a[0], a[1]), yb = hi === 1 ? cross(q[0], q[1]) : y(b[0], b[1]);
             if (Number.isNaN(ya) || Number.isNaN(yb)) return;
             const P = new Float64Array([a[0] - mid.fx * L, ya, a[1] - mid.fz * L, b[0] - mid.fx * L, yb, b[1] - mid.fz * L]);
             streets.push({ owner: mid.owner, rec: { key: { district: key, axis, line: ln, segment: seg }, avenue: axis === 0 && avenue(ln), points: P, width: widthOf(axis, ln) } });
+            const s0 = axis === 0 ? pv : pu, s1 = axis === 0 ? qv : qu;
+            kept.set(`${axis},${ln},${seg}`, [lo === 0 ? s0 : s0 + lo * (s1 - s0), hi === 1 ? s1 : s0 + hi * (s1 - s0)]);
         };
-        for (let n = n0; n <= n1; n++) for (let l = l0; l < l1; l++) street(0, n, l, A[n - n0], B[l - l0], A[n - n0], B[l + 1 - l0]);
-        for (let l = l0; l <= l1; l++) for (let n = n0; n < n1; n++) if (!dropped(l, n)) street(1, l, n, A[n - n0], B[l - l0], A[n + 1 - n0], B[l - l0]);
+        for (let n = n0; n <= n1; n++) for (let l = l0; l < l1; l++) street(0, n, l, [n, l], [n, l + 1]);
+        for (let l = l0; l <= l1; l++) for (let n = n0; n < n1; n++) if (!dropped(l, n)) street(1, l, n, [n, l], [n + 1, l]);
 
         // blocks: each cell, shrunk by its lines' half-widths; two rows merge across a dropped street
+        const rects: Rect[] = [];
         for (let n = n0; n < n1; n++) {
             for (let l = l0; l < l1; l++) {
                 if (dropped(l, n)) continue;                     // merged into the row below (l is odd, l0 even)
@@ -313,16 +372,183 @@ export class DistrictLayout {
                 if (k === 0) continue;
                 const c = toW((bu0 + bu1) / 2, (bv0 + bv1) / 2), mid = owned(c[0], c[1]);
                 if (!isCellAxis(mid.owner.x) || !isCellAxis(mid.owner.z)) continue;
-                blocks.push({ owner: mid.owner, rec: { key: { district: key, n, l }, rows, whole: k === 4, x: c[0] - mid.fx * L, z: c[1] - mid.fz * L, axis: D.axis, half: [(bu1 - bu0) / 2, (bv1 - bv0) / 2] } });
+                rects.push({ n, l, rows, whole: k === 4, u0: bu0, u1: bu1, v0: bv0, v1: bv1, x: c[0] - mid.fx * L, z: c[1] - mid.fz * L, owner: mid.owner, fx: mid.fx, fz: mid.fz });
+            }
+        }
+        const record = (b: Rect, extra?: { y?: number; open: boolean }): void => {
+            const rec: Block = { key: { district: key, n: b.n, l: b.l }, rows: b.rows, whole: b.whole, x: b.x, z: b.z, axis: D.axis, half: [(b.u1 - b.u0) / 2, (b.v1 - b.v0) / 2] };
+            blocks.push({ owner: b.owner, rec: extra === undefined ? rec : extra.y === undefined ? { ...rec, open: extra.open } : { ...rec, y: extra.y, open: extra.open } });
+        };
+        const LR = G.lots;
+        if (LR === undefined) {
+            for (const b of rects) record(b);
+            return made.records;
+        }
+
+        // G2 (§6.10). First every block's lot candidates, counted against caps.lots before any lot is massed.
+        const S = r.storey!, T = r.terrace!, seed = this.#seed;
+        const rankU = (n: number): number => avenue(n) ? (G.avenue.rank ?? 2) : (G.street.rank ?? 3);
+        const rankV = G.street.rank ?? 3;
+        const plans: { readonly b: Rect; readonly open: boolean; readonly cands: readonly Cand[] }[] = [];
+        for (const b of rects) {
+            const open = b.whole && LR.open !== undefined && unit(lotHash(seed, DTAG.OPEN, gi, key.i, key.j, NONE, b.n, b.l, NONE)) < LR.open;
+            plans.push({ b, open, cands: open ? [] : this.#candidates(b, LR, gi, key, B[b.l + 1 - l0], rankU, rankV) });
+        }
+        const segment = (c: Cand): readonly [number, number] | undefined => kept.get(`${c.street.axis},${c.street.line},${c.street.segment}`);
+
+        // then each block's terrace, its kept lots (a cut block's inside the district, each lot's gate on its street's
+        // kept stretch), their terraces, and their buildings
+        const terrace = (h: number, b: Rect): number => {
+            const c0 = cross(b.n, b.l), c1 = cross(b.n + 1, b.l), c2 = cross(b.n, b.l + b.rows), c3 = cross(b.n + 1, b.l + b.rows);
+            const lo = Math.min(Math.min(c0, c1), Math.min(c2, c3)) + T.curb, hi = Math.max(Math.max(c0, c1), Math.max(c2, c3)) + T.curb;
+            return Math.min(Math.max(S * Math.round(h / S), lo), hi) + 0;
+        };
+        for (const { b, open, cands } of plans) {
+            let yb: number | undefined;
+            if (b.whole) {
+                const c = toW((b.u0 + b.u1) / 2, (b.v0 + b.v1) / 2), yt = terrace(g0(c[0], c[1]), b);
+                if (!Number.isNaN(yt)) {
+                    this.#tall(yt, `block (${key.i}, ${key.j}) ${b.n} ${b.l}`, D.anchor, c[0], c[1], (b.u1 - b.u0) / 2, (b.v1 - b.v0) / 2);
+                    yb = yt;
+                }
+                record(b, { y: yb, open });
+                if (yb === undefined) continue;
+            } else record(b);
+            for (const c of cands) {
+                if (!b.whole && !(inside(c.u0, c.v0, mB) && inside(c.u1, c.v0, mB) && inside(c.u0, c.v1, mB) && inside(c.u1, c.v1, mB))) continue;
+                const run = segment(c), along = c.faces < 2 ? (c.v0 + c.v1) / 2 : (c.u0 + c.u1) / 2;
+                if (run === undefined || !(run[0] <= along && along <= run[1])) continue;
+                const uc = (c.u0 + c.u1) / 2, vc = (c.v0 + c.v1) / 2, hu = (c.u1 - c.u0) / 2, hv = (c.v1 - c.v0) / 2;
+                const w = toW(uc, vc), mid = owned(w[0], w[1]);
+                if (!isCellAxis(mid.owner.x) || !isCellAxis(mid.owner.z)) continue;
+                let yl = yb;
+                if (yl === undefined) {
+                    const yt = terrace(g0(w[0], w[1]), b);
+                    if (Number.isNaN(yt)) continue;
+                    this.#tall(yt, `lot (${key.i}, ${key.j}) ${b.n} ${b.l} ${c.side} ${c.s}`, D.anchor, w[0], w[1], hu, hv);
+                    yl = yt;
+                }
+                const gate = c.faces === 0 ? toW(c.u0, vc) : c.faces === 1 ? toW(c.u1, vc) : c.faces === 2 ? toW(uc, c.v0) : toW(uc, c.v1);
+                this.#mass(c, b, yl, hu, hv, mid, w, gate, LR, gi, key, D.axis, lots, boxes);
             }
         }
         return made.records;
     }
 
+    /**
+     * A block's lot candidates (§6.10's rows "Corners" and "Runs"), in key order: the runs along its sides 0–3, then its
+     * corners 4–7. Counted against caps.lots before any is made. `mid` is the line a merged block's dropped street held.
+     */
+    #candidates(b: Rect, LR: LotRule, gi: number, key: DistrictKey, mid: number, rankU: (n: number) => number, rankV: number): Cand[] {
+        const seed = this.#seed, D = Math.min(LR.depth, (b.u1 - b.u0) / 2, (b.v1 - b.v0) / 2);
+        const ua = b.u0 + D, ub = b.u1 - D, va = b.v0 + D, vb = b.v1 - D;
+        const m = [0, 0, 0, 0];
+        let count = LR.corners === 'one' ? 4 : 0;
+        for (let side = 0; side < 4; side++) {
+            const len = side < 2 ? vb - va : ub - ua;
+            if (!(len >= LR.least)) continue;
+            const w = LR.width * (1 + LR.jitter * (unit(lotHash(seed, DTAG.WIDTH, gi, key.i, key.j, side, b.n, b.l, NONE)) - 0.5));
+            m[side] = Math.max(1, Math.round(len / w));
+            count = count + m[side];
+        }
+        if (count > this.#caps.lots) throw new RangeError(`DistrictLayout: block (${key.i}, ${key.j}) ${b.n} ${b.l} has ${count} lot candidates, above caps.lots ${this.#caps.lots}; widen the lots or raise the cap.`);
+        const out: Cand[] = [];
+        // a lot on a line of constant u fronts the segment its middle lies along: a merged block's sides span two
+        const seg = (v: number): number => b.rows === 2 && v >= mid ? b.l + 1 : b.l;
+        for (let side = 0; side < 4; side++) {
+            const k = m[side];
+            if (k === 0) continue;
+            const s0 = side < 2 ? va : ua, s1 = side < 2 ? vb : ub, len = s1 - s0;
+            const at = (s: number): number => s === k ? s1 : s0 + (len * s) / k;
+            for (let s = 0; s < k; s++) {
+                const t0 = at(s), t1 = at(s + 1);
+                if (side === 0) out.push({ side, s, u0: b.u0, u1: ua, v0: t0, v1: t1, faces: 0, street: { district: key, axis: 0, line: b.n, segment: seg((t0 + t1) / 2) } });
+                else if (side === 1) out.push({ side, s, u0: ub, u1: b.u1, v0: t0, v1: t1, faces: 1, street: { district: key, axis: 0, line: b.n + 1, segment: seg((t0 + t1) / 2) } });
+                else if (side === 2) out.push({ side, s, u0: t0, u1: t1, v0: b.v0, v1: va, faces: 2, street: { district: key, axis: 1, line: b.l, segment: b.n } });
+                else out.push({ side, s, u0: t0, u1: t1, v0: vb, v1: b.v1, faces: 3, street: { district: key, axis: 1, line: b.l + b.rows, segment: b.n } });
+            }
+        }
+        if (LR.corners === 'one') {
+            // each corner fronts the street of lower rank; a tie goes to the line of constant u (Q6)
+            for (let side = 4; side < 8; side++) {
+                const hiU = side === 5 || side === 7, hiV = side >= 6;
+                const un = hiU ? b.n + 1 : b.n, vl = hiV ? b.l + b.rows : b.l;
+                const u0 = hiU ? ub : b.u0, u1 = hiU ? b.u1 : ua, v0 = hiV ? vb : b.v0, v1 = hiV ? b.v1 : va;
+                if (rankU(un) <= rankV) out.push({ side, s: 0, u0, u1, v0, v1, faces: hiU ? 1 : 0, street: { district: key, axis: 0, line: un, segment: seg((v0 + v1) / 2) } });
+                else out.push({ side, s: 0, u0, u1, v0, v1, faces: hiV ? 3 : 2, street: { district: key, axis: 1, line: vl, segment: b.n } });
+            }
+        }
+        return out;
+    }
+
+    /** A kept lot's record and its building's boxes (§6.10's rows "Density" to "Boxes"). */
+    #mass(c: Cand, b: Rect, y: number, hu: number, hv: number, mid: { owner: Column; fx: number; fz: number }, w: readonly [number, number],
+        gate: readonly [number, number], LR: LotRule, gi: number, key: DistrictKey, axis: readonly [number, number],
+        lots: Owned<DistrictLot>[], boxes: Owned<Box>[]): void {
+        const r = this.#r, L = this.#L, S = r.storey!;
+        this.stats.lots++;
+        const lx = w[0] - mid.fx * L, lz = w[1] - mid.fz * L;
+        const rho = r.density !== undefined ? this.#unitField(r.density, mid.owner, lx, lz) : 1;
+        const hash = (tg: number, rule: number): number => lotHash(this.#seed, tg, rule, key.i, key.j, c.side, b.n, b.l, c.s);
+        const ri = LR.massing[choose(unit(hash(DTAG.RULE, gi)), LR.massing, this.#massTotals[gi])].rule, M = r.massing![ri];
+        const span = M.podium[1] - M.podium[0];
+        const np = M.podium[0] + Math.min(span, Math.floor((span + 1) * rho * unit(hash(DTAG.PODIUM, ri))));
+        let ns = 0;
+        const Tw = M.tower;
+        if (Tw !== undefined && unit(hash(DTAG.TOWER, ri)) < Math.min(1, Tw.share * rho * (c.side >= 4 ? (Tw.corner ?? 1) : 1))) {
+            const sp = Tw.storeys[1] - Tw.storeys[0];
+            ns = Tw.storeys[0] + Math.min(sp, Math.floor((sp + 1) * rho * unit(hash(DTAG.SHAFT, ri))));
+        }
+        const style = M.styles[choose(unit(hash(DTAG.STYLE, ri)), M.styles, this.#styleTotals[ri])].style;
+        const seed = hash(DTAG.SEED, ri);
+        const lk: DistrictLotKey = { district: key, n: b.n, l: b.l, side: c.side, s: c.s };
+        lots.push({ owner: mid.owner, rec: { key: lk, x: lx, z: lz, y, axis, half: [hu, hv], whole: b.whole, faces: c.faces, street: c.street, gate: [gate[0] - mid.fx * L, gate[1] - mid.fz * L], rule: ri, style, seed } });
+        // the parts: the footprint is the lot inset by half the gap; a part narrower than `least` is not built
+        const g2 = LR.gap / 2, fu = hu - g2, fv = hv - g2;
+        let below = 0, top = undefined as readonly [number, number] | undefined;
+        const part = (n: number, pu: number, pv: number, storeys: number): void => {
+            boxes.push({ owner: mid.owner, rec: { key: { ...lk, part: n }, x: lx, y: y + S * below, z: lz, half: [pu, pv, (storeys * S) / 2], axis, style, seed } });
+            below = below + storeys;
+            top = [pu, pv];
+        };
+        if (np > 0) {
+            if (!(2 * Math.min(fu, fv) >= M.least)) return;       // a narrow podium ends the building
+            part(0, fu, fv, np);
+        }
+        let sections = 0;
+        if (ns > 0) {
+            const K = Math.ceil(ns / Tw!.every);
+            for (let k = 0; k < K; k++) {
+                const ins = Tw!.inset + k * Tw!.setback, su = fu - ins, sv = fv - ins;
+                if (!(2 * Math.min(su, sv) >= M.least)) break;      // a narrow section ends the tower
+                part(k + 1, su, sv, Math.min(Tw!.every, ns - k * Tw!.every));
+                sections++;
+            }
+        }
+        if (M.crown !== undefined && top !== undefined) {
+            const cu = top[0] - M.crown.inset, cv = top[1] - M.crown.inset;
+            if (2 * Math.min(cu, cv) >= M.least) part(sections + 1, cu, cv, M.crown.storeys);
+        }
+    }
+
+    /** A terrace's f32 height, and the ground under its rectangle, within ±2^17 m (§6.10, K18): else refused. */
+    #tall(y: number, what: string, anchor: Column, x: number, z: number, hu: number, hv: number): void {
+        if (!(Math.abs(y) < HEIGHT_LIMIT)) throw new RangeError(`DistrictLayout: ${what}'s terrace at ${y} m lies beyond 2^17 m; a terrace's f32 height needs it within.`);
+        const L = this.#L, rr = Math.sqrt(hu * hu + hv * hv);
+        for (let i = Math.floor((x - rr) / L); i <= Math.floor((x + rr) / L); i++) {
+            for (let j = Math.floor((z - rr) / L); j <= Math.floor((z + rr) / L); j++) {
+                const col = { x: anchor.x + BigInt(i), z: anchor.z + BigInt(j) };
+                if (!isCellAxis(col.x) || !isCellAxis(col.z)) continue;
+                const [lo, hi] = this.#ground0(col);
+                if (!(lo > -HEIGHT_LIMIT && hi < HEIGHT_LIMIT)) throw new RangeError(`DistrictLayout: ${what}'s terrace meets column (${col.x}, ${col.z}), whose ground spans [${lo}, ${hi}] m, beyond ±2^17 m; a terrace's f32 height needs its ground within it.`);
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------------------------------------------
     // columns
 
-    /** The column's records: arterial pieces, streets and blocks whose middles it holds, in key order. */
+    /** The column's records: arterial pieces, streets, blocks, lots and boxes whose middles it holds, in key order. */
     cell(column: Column): DistrictCell {
         checkColumn('DistrictLayout.cell', column);
         const name = colKey(column);
@@ -332,7 +558,7 @@ export class DistrictLayout {
         const ci = floorDiv(column.x, Q), cj = floorDiv(column.z, Q);
         let rb = 0;
         for (const g of r.grids) rb = Math.max(rb, blockHalfDiagonal(g));
-        const arterials: Arterial[] = [], streets: Street[] = [], blocks: Block[] = [];
+        const arterials: Arterial[] = [], streets: Street[] = [], blocks: Block[] = [], lots: DistrictLot[] = [], boxes: Box[] = [];
         let read = 0;
         const reading: Made[] = [];
         for (let dj = -3n; dj <= 3n; dj++) {
@@ -351,19 +577,23 @@ export class DistrictLayout {
         }
         for (const made of reading) this.#plan(made);
         for (const made of reading) {
-            {
-                const rec = this.#records(made);
-                const mine = (o: Column): boolean => o.x === column.x && o.z === column.z;
-                for (const a of rec.arterials) if (mine(a.owner)) arterials.push(a.rec);
-                for (const s of rec.streets) if (mine(s.owner)) streets.push(s.rec);
-                for (const b of rec.blocks) if (mine(b.owner)) blocks.push(b.rec);
-            }
+            const rec = this.#records(made);
+            const mine = (o: Column): boolean => o.x === column.x && o.z === column.z;
+            for (const a of rec.arterials) if (mine(a.owner)) arterials.push(a.rec);
+            for (const s of rec.streets) if (mine(s.owner)) streets.push(s.rec);
+            for (const b of rec.blocks) if (mine(b.owner)) blocks.push(b.rec);
+            for (const t of rec.lots) if (mine(t.owner)) lots.push(t.rec);
+            for (const x of rec.boxes) if (mine(x.owner)) boxes.push(x.rec);
         }
+        if (boxes.length > this.#caps.boxes) throw new RangeError(`DistrictLayout: column (${column.x}, ${column.z}) owns ${boxes.length} boxes, above caps.boxes ${this.#caps.boxes}; raise it, or thin the massing.`);
         const dk = (a: DistrictKey, b: DistrictKey): number => keyLess(a, b) ? -1 : keyLess(b, a) ? 1 : 0;
+        const lk = (p: DistrictLotKey, q: DistrictLotKey): number => dk(p.district, q.district) || p.n - q.n || p.l - q.l || p.side - q.side || p.s - q.s;
         arterials.sort((p, q) => dk(p.key.a, q.key.a) || dk(p.key.b, q.key.b) || p.key.piece - q.key.piece);
         streets.sort((p, q) => dk(p.key.district, q.key.district) || p.key.axis - q.key.axis || p.key.line - q.key.line || p.key.segment - q.key.segment);
         blocks.sort((p, q) => dk(p.key.district, q.key.district) || p.key.n - q.key.n || p.key.l - q.key.l);
-        const cell = { arterials, streets, blocks };
+        lots.sort((p, q) => lk(p.key, q.key));
+        boxes.sort((p, q) => lk(p.key, q.key) || p.key.part - q.key.part);
+        const cell = { arterials, streets, blocks, lots, boxes };
         this.#cells.set(name, cell);
         return cell;
     }
@@ -392,7 +622,10 @@ export class DistrictLayout {
         return out;
     }
 
-    /** The column's own beds: its arterial pieces, then its streets, each a corridor flatten, numbered (§6.9). */
+    /**
+     * The column's own stamps: its arterial pieces' and streets' beds, each a corridor flatten (§6.9), then (G2) its
+     * terraces, each a rect flatten at priority + 1: its whole blocks' and its cut blocks' lots', in key order (§6.10).
+     */
     #ownStamps(owner: Column): readonly Stamp[] {
         const name = colKey(owner);
         const hit = this.#own.get(name);
@@ -407,14 +640,26 @@ export class DistrictLayout {
         };
         for (const a of cell.arterials) bed(a.points, a.width);
         for (const s of cell.streets) bed(s.points, s.width);
-        if (out.length > ID_BLOCK) throw new RangeError(`DistrictLayout: column (${owner.x}, ${owner.z}) owns ${out.length} beds, above 2^24.`);
+        if (this.#lots) {
+            const terraces: { readonly key: DistrictLotKey; readonly x: number; readonly z: number; readonly y: number; readonly axis: readonly [number, number]; readonly half: readonly [number, number] }[] = [];
+            for (const b of cell.blocks) if (b.y !== undefined) terraces.push({ key: { ...b.key, side: -1, s: -1 }, x: b.x, z: b.z, y: b.y, axis: b.axis, half: b.half });
+            for (const t of cell.lots) if (!t.whole) terraces.push(t);
+            const dk = (a: DistrictKey, b: DistrictKey): number => keyLess(a, b) ? -1 : keyLess(b, a) ? 1 : 0;
+            terraces.sort((p, q) => dk(p.key.district, q.key.district) || p.key.n - q.key.n || p.key.l - q.key.l || p.key.side - q.key.side || p.key.s - q.key.s);
+            const p1 = r.priority + 1, f = r.terrace!.falloff;
+            for (const t of terraces) {
+                out.push(checkStamp({ id: IDS + c * ID_BLOCK + out.length, priority: p1, anchor: owner, falloff: f, op: 'flatten', amount: t.y,
+                    shape: { kind: 'rect', x: t.x, z: t.z, half: [t.half[0], t.half[1]], axis: [t.axis[0], t.axis[1]] } }));
+            }
+        }
+        if (out.length > ID_BLOCK) throw new RangeError(`DistrictLayout: column (${owner.x}, ${owner.z}) owns ${out.length} stamps, above 2^24.`);
         this.#own.set(name, out);
         return out;
     }
 
     /**
-     * The layout's beds that reach the column grown by the terrain's halo, L/N: those of the 3 × 3 columns around it, by
-     * owner (z, then x) and place. Join after the game's: `(κ) => [...game(κ), ...layout.stamps(κ)]`.
+     * The layout's stamps that reach the column grown by the terrain's halo, L/N: those of the 3 × 3 columns around it,
+     * by owner (z, then x) and place. Join after the game's: `(κ) => [...game(κ), ...layout.stamps(κ)]`.
      */
     stamps(column: Column): readonly Stamp[] {
         checkColumn('DistrictLayout.stamps', column);
@@ -437,35 +682,86 @@ export class DistrictLayout {
         return out;
     }
 
-    /** 2 on a street's or arterial's bed (within its half-width), 5 in a whole block, else 0 (§6.9). */
+    /**
+     * What stands at a point: 2 on a street's or arterial's bed (within its half-width); 6 under a box; 7 in an open
+     * block; 5 elsewhere in a whole block, or in a cut block's lot; else 0 (§6.9, §6.10).
+     */
     covers(column: Column, x: number, z: number): number {
         checkColumn('DistrictLayout.covers', column);
-        const L = this.#L;
-        let block = false;
+        const L = this.#L, idx = this.#coverIndex(column);
+        const items = x >= 0 && x < L && z >= 0 && z < L ? (idx.buckets.get(Math.floor(x / COVER_BUCKET) + Math.floor(z / COVER_BUCKET) * (L / COVER_BUCKET)) ?? []).map(i => idx.all[i]) : idx.all;
+        let best = 0;          // 3 a box, 2 an open block, 1 a block or lot
+        for (const it of items) {
+            const px = x - it.sx, pz = z - it.sz;
+            if (it.kind === 2) {
+                const s = it.seg!;
+                if (segD2(px, pz, s[0], s[1], s[2], s[3]) < s[4] * s[4]) return 2;
+                continue;
+            }
+            const score = it.kind === 6 ? 3 : it.kind === 7 ? 2 : 1;
+            if (score <= best) continue;
+            const b = it.rect!, lx = px - b.x, lz = pz - b.z, u = lx * b.axis[0] + lz * b.axis[1], v = -lx * b.axis[1] + lz * b.axis[0];
+            if (Math.abs(u) <= b.half[0] && Math.abs(v) <= b.half[1]) best = score;
+        }
+        return best === 3 ? 6 : best === 2 ? 7 : best === 1 ? 5 : 0;
+    }
+
+    /** Everything `covers` tests for a column, from the 3 × 3 owners about it, bucketed by 16 m over its square. */
+    #coverIndex(column: Column): CoverIndex {
+        const name = colKey(column);
+        const hit = this.#covers.get(name);
+        if (hit) return hit;
+        const L = this.#L, all: CoverItem[] = [];
         for (let dz = -1n; dz <= 1n; dz++) {
             for (let dx = -1n; dx <= 1n; dx++) {
                 const owner = { x: column.x + dx, z: column.z + dz };
                 if (!isCellAxis(owner.x) || !isCellAxis(owner.z)) continue;
-                const px = x - Number(dx) * L, pz = z - Number(dz) * L, cell = this.cell(owner);
-                const onBed = (P: Float64Array, w: number): boolean => {
-                    for (let k = 0; k + 3 < P.length; k += 3) if (segD2(px, pz, P[k], P[k + 2], P[k + 3], P[k + 5]) < (w / 2) * (w / 2)) return true;
-                    return false;
+                const sx = Number(dx) * L, sz = Number(dz) * L, cell = this.cell(owner);
+                const beds = (P: Float64Array, w: number): void => {
+                    for (let k = 0; k + 3 < P.length; k += 3) all.push({ kind: 2, sx, sz, seg: [P[k], P[k + 2], P[k + 3], P[k + 5], w / 2] });
                 };
-                for (const a of cell.arterials) if (onBed(a.points, a.width)) return 2;
-                for (const s of cell.streets) if (onBed(s.points, s.width)) return 2;
-                if (!block) {
-                    for (const b of cell.blocks) {
-                        if (!b.whole) continue;
-                        const lx = px - b.x, lz = pz - b.z, u = lx * b.axis[0] + lz * b.axis[1], v = -lx * b.axis[1] + lz * b.axis[0];
-                        if (Math.abs(u) <= b.half[0] && Math.abs(v) <= b.half[1]) { block = true; break; }
-                    }
+                for (const a of cell.arterials) beds(a.points, a.width);
+                for (const s of cell.streets) beds(s.points, s.width);
+                for (const b of cell.blocks) if (b.whole) all.push({ kind: b.open ? 7 : 5, sx, sz, rect: b });
+                for (const t of cell.lots) if (!t.whole) all.push({ kind: 5, sx, sz, rect: t });
+                // a lot's first box holds every part's footprint: the later ones step in
+                let last: DistrictLotKey | undefined;
+                for (const x of cell.boxes) {
+                    const k = x.key;
+                    if (last && last.n === k.n && last.l === k.l && last.side === k.side && last.s === k.s && last.district.i === k.district.i && last.district.j === k.district.j) continue;
+                    last = k;
+                    all.push({ kind: 6, sx, sz, rect: { x: x.x, z: x.z, axis: x.axis, half: [x.half[0], x.half[1]] } });
                 }
             }
         }
-        return block ? 5 : 0;
+        const nb = L / COVER_BUCKET, buckets = new Map<number, number[]>(), slack = 1e-6 * L;
+        all.forEach((it, id) => {
+            let x0: number, x1: number, z0: number, z1: number;
+            if (it.seg) {
+                const s = it.seg;
+                x0 = Math.min(s[0], s[2]) - s[4]; x1 = Math.max(s[0], s[2]) + s[4]; z0 = Math.min(s[1], s[3]) - s[4]; z1 = Math.max(s[1], s[3]) + s[4];
+            } else {
+                const b = it.rect!, rr = Math.sqrt(b.half[0] * b.half[0] + b.half[1] * b.half[1]);
+                x0 = b.x - rr; x1 = b.x + rr; z0 = b.z - rr; z1 = b.z + rr;
+            }
+            const i0 = Math.max(0, Math.floor((x0 + it.sx - slack) / COVER_BUCKET)), i1 = Math.min(nb - 1, Math.floor((x1 + it.sx + slack) / COVER_BUCKET));
+            const j0 = Math.max(0, Math.floor((z0 + it.sz - slack) / COVER_BUCKET)), j1 = Math.min(nb - 1, Math.floor((z1 + it.sz + slack) / COVER_BUCKET));
+            for (let j = j0; j <= j1; j++) {
+                for (let i = i0; i <= i1; i++) {
+                    const k = i + j * nb, list = buckets.get(k);
+                    if (list) list.push(id); else buckets.set(k, [id]);
+                }
+            }
+        });
+        const idx = { all, buckets };
+        this.#covers.set(name, idx);
+        return idx;
     }
 
-    /** `[lo, hi]`: every bed height that reaches the column lies within it, from the ground's bounds alone (§6.8). */
+    /**
+     * `[lo, hi]`: every bed height that reaches the column lies within it and, with lots (G2), every terrace and every
+     * box's base and top, from the ground's bounds and the recipe alone (§6.8, §6.10, K4).
+     */
     bounds(column: Column): readonly [number, number] {
         checkColumn('DistrictLayout.bounds', column);
         const name = colKey(column);
@@ -476,17 +772,27 @@ export class DistrictLayout {
             for (let dx = -2n; dx <= 2n; dx++) {
                 const c = { x: column.x + dx, z: column.z + dz };
                 if (!isCellAxis(c.x) || !isCellAxis(c.z)) continue;
-                const b = columnBounds(this.#ground, this.#gameStamps, c);
+                const b = this.#ground0(c);
                 lo = Math.min(lo, b[0]); hi = Math.max(hi, b[1]);
             }
         }
-        const out = [lo - this.#r.step / 2 - MM, hi + this.#r.step / 2 + MM] as const;
+        const r = this.#r;
+        const top = this.#lots ? hi + r.step / 2 + r.terrace!.curb + r.storey! * tallestStoreys(r) + MM : hi + r.step / 2 + MM;
+        const out = [lo - r.step / 2 - MM, top] as const;
         this.#bounds.set(name, out);
         return out;
     }
 
     // -----------------------------------------------------------------------------------------------------------
     // fields and the ground
+
+    /** The ground's bounds in a column, with the game's stamps: made once. */
+    #ground0(c: Column): readonly [number, number] {
+        const name = colKey(c);
+        let b = this.#groundBounds.get(name);
+        if (!b) { b = columnBounds(this.#ground, this.#gameStamps, c); this.#groundBounds.set(name, b); }
+        return b;
+    }
 
     #h0(anchor: Column, x: number, z: number): number {
         const L = this.#L, fx = Math.floor(x / L), fz = Math.floor(z / L);
@@ -521,6 +827,25 @@ export class DistrictLayout {
         if (typeof v !== 'number' || !Number.isFinite(v)) throw new RangeError(`DistrictLayout: field '${name}' gave ${String(v)} at (${x}, ${z}) in column (${column.x}, ${column.z}); a field is a finite number.`);
         return v;
     }
+}
+
+/**
+ * The game's stamps, checked once a column (format 2, §6.7): each below the layout's priority, so no game stamp comes
+ * after a bed or a terrace (K18), and none with an id in the layout's range.
+ */
+function checkedGameStamps(source: StampSource, priority: number): StampSource {
+    const seen = new Set<string>();
+    return (column: Column): readonly Stamp[] => {
+        const list = source(column), name = colKey(column);
+        if (!seen.has(name)) {
+            for (const st of list) {
+                if (!(st.priority < priority)) throw new RangeError(`DistrictLayout: the game's stamp ${st.id} in column (${column.x}, ${column.z}) has priority ${st.priority}, not below the layout's ${priority}; lower it, or raise recipe.priority.`);
+                if (st.id >= IDS && st.id < IDS + 9 * ID_BLOCK) throw new RangeError(`DistrictLayout: the game's stamp ${st.id} in column (${column.x}, ${column.z}) has an id in the layout's range, [${IDS}, ${IDS + 9 * ID_BLOCK}); renumber it.`);
+            }
+            seen.add(name);
+        }
+        return list;
+    };
 }
 
 /** The squared distance from a point to a segment in x–z (1.3.5's F1 row). */

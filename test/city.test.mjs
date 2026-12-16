@@ -382,15 +382,17 @@ test('FH10: the entry bundles alone with the terrain\'s generation and no GPU or
     const gz = gzipSync(alone.contents).length;
     console.log(`        FH10: null-graph/city ${alone.contents.length} B min, ${gz} B min+gzip`);
     // the line: proposed at F1 (Q10: measured at F1 and approved by the user, as the terrain's were); raised at G1
-    // (docs/city-district-design.md) to 35,000 B, and to 38,000 B for the terrain's NG-47 and NG-48 it bundles. An app
-    // importing Layout alone still carries 1.3.5's 25,900 B
+    // (docs/city-district-design.md) to 35,000 B, to 38,000 B for the terrain's NG-47 and NG-48 it bundles, and to
+    // 44,000 B at G2. An app importing Layout alone carries 27,821 B at G2 (1.3.6: 27,897 B)
     assert.ok(gz <= CITY_LINE, `null-graph/city is ${gz} B min+gzip, above its ${CITY_LINE} B line`);
 });
 // F3's line, approved by the user on 2026-12-06 (Q10: "ok yes i approve recommendation u can proceed"): 25,687 B
 // measured at F3's build, the line about 7% above, as F1's and F2's lines were set. F2's, approved 2026-12-05, was 22,000 B (20,366 B measured); F1's 16,000 B (14,884 B measured)
 // 27,500 B at 1.3.5's F3; 35,000 B at slice 2's G1, the district layout in the entry (approved 2026-12-06); 38,000 B
-// for the terrain's NG-47 and NG-48, which the entry bundles (36,678 B measured; set by the user on 2026-12-14)
-const CITY_LINE = Number(process.env.CITY_LINE ?? 38000);
+// for the terrain's NG-47 and NG-48, which the entry bundles (36,678 B measured; set by the user on 2026-12-14); 44,000 B
+// at slice 2's G2, lots, buildings and terraces in the district layout (42,192 B measured; set by the user on 2026-12-16:
+// "yes")
+const CITY_LINE = Number(process.env.CITY_LINE ?? 44000);
 
 test('FH11: every cap, a game stamp in the layout\'s band or ids, a band on a missing field, stamps reaching L − L/N, a pad too high: refused by name, before work', () => {
     const fx = F.streetFixture();
