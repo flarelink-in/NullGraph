@@ -635,7 +635,7 @@ each only when pulled:**
 | **1. A road-following layout** (added 2026-12-04, at the user's word; [`city-design.md`](./city-design.md), F1–F4) | Lots along any curve, their houses and pads, props at a spacing (Nekobin's AX-15), settlements and their lanes; no draw of its own | Axion's data worker streams its records; Nekobin's villages (N1.4, N2) | S–M; lanes M |
 | **CS0** | A showcase district in the site | Nothing | XS–S |
 | **2. A Manhattan district on the ground** | Levels 1–5 on one deck, its lots as slice 1's frontage along its streets; stamps; boxes and facades; the query; CS1, CS2, CS4, CS6 | Perhaps a terrace-grid stamp | M |
-| **3. Decks and the undercity** | Spans, halls, wells, links, bridges; the undercity's look | E5's holes, for ways down through the ground | M–L |
+| **3. Decks and the undercity** (designed from 2026-12-17; [`city-deck-design.md`](./city-deck-design.md), Y0–Y4) | Spans, halls, wells, links, bridges; the undercity's look | E5's holes, for ways down through the ground | M–L |
 | **4. POIs** | Placement, effects, connection, the index; slice 1's settlements are POIs along roads | — | S–M |
 | **5. The skyline at distance** | Skyline tiles; night lights | NG-37; reverse-Z | M |
 | **6. A city-planet** | Cube faces as charts; landmarks at the corners; lights from orbit | Axion's V4: a planet frame | XL |

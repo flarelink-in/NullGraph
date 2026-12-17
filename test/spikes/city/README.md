@@ -1,4 +1,4 @@
-# City spikes (F0.1 and F3 of docs/city-design.md; G0.1 of docs/city-district-design.md)
+# City spikes (F0.1 and F3 of docs/city-design.md; G0.1 of docs/city-district-design.md; Y0.1 of docs/city-deck-design.md)
 
 Scripts that measure, then decide: the caps (K9), the reach's defaults, Q5 (conflicts in one round), whether pads need a
 batched stamp kind, and, before F3, the lanes' walk (Q7, its starting values, `caps.lanes`). Results go into the
@@ -14,6 +14,8 @@ design's Results section. Each run's raw output stays in its own `out/` folder (
 | CS3 | What do 120,000 and 230,000 boxes cost at 2048 × 1152 on both GPUs: drawn plain, culled by the visibility system's frustum, and with its Hi-Z? Does each path draw the same picture? | `node test/spikes/city/cs3/run.mjs` | Q3, the draw path |
 | CS4 | What do a city column's stamps cost `makeTile`, level by level, against one `image` stamp a column? | `node test/spikes/city/cs4/run.mjs` | Q4, terraces in the ground |
 | Showcase | What does the city guide's district at dusk look like, drawn by the library alone, and what does the whole scene cost on both GPUs? | `node test/spikes/city/showcase/run.mjs shots` and `… measure` | Nothing: Q8's page, the look slice 2 builds |
+| CS8 | What does a deep stack of decks over slice 2's districts cost to make and to draw, lit by clustered lamps, on both GPUs? Does a facade reach the lights? Do the slabs meet without cracks? | `node test/spikes/city/cs8/run.mjs count`, `… shots`, `… measure`, `… joins`; `node test/spikes/city/cs8/seams.mjs` | Q1 and Q2 confirmed; the caps; the joins' remedy (Q16) |
+| CS9 | What does the overdraw inside a stack cost, with shadow casters on, and does a depth pre-pass take it off? | `node test/spikes/city/cs8/run.mjs measure --flight cs9` with `--prepass`, `--lamps off`, `--loop once` | Q11 |
 
 FS3 compares fourteen lane rules and draws 1,280 m pictures around each settlement, with `sheet.png` two by two;
 `--pick <rule>` names the rule for Q7's comparison and the other settlements' pictures, and h₀'s picture grids are kept
@@ -49,3 +51,21 @@ a flight down a downtown avenue and up over the districts. `shots` takes 1920 ×
 darkness than 0.65, dusk); `measure` times the 42 s flight on both GPUs, the GPU by pass and the main thread with each
 cell the camera crosses (the guide's `update` packing and writing five columns); `bundle` writes the page alone, to
 serve elsewhere.
+
+CS8 and CS9 (`cs8/`) are slice 3's spikes (docs/city-deck-design.md's §12):
+- **`recipe.mjs`** holds the guide's ground and districts, with a spike deck rule.
+- **`decks.mjs`** is a spike-grade `DeckWorld`. It makes each district's decks from slice 2's records by the design's §6:
+  stacks, decked crossings, street slabs, canyons and bridges, bases, halls and lamps.
+- **`page.mjs`** draws them with `CityDraw`, a night facade lit by `LightSystem`'s clustered lamps, `TerrainDraw` and a
+  `ShadowSystem`, and flies five flights over the downtown.
+
+`run.mjs`'s modes:
+- **`count`** makes the 25 columns about cell (0, 0) in Node.
+- **`shots`** and **`measure`** work as the showcase's. `--binning`, `--prepass`, `--lamps` and `--loop` choose CS9's
+  variants, and `--flight cs9` its three flights.
+- **`joins`** draws one deck's slabs alone, tops white and sides dark on magenta, at close range. `joins.py` (Python
+  with Pillow) counts the gaps. `--direction`, `--grow`, `--snap`, `--precise` and `--reversed` try the remedies.
+
+`seams.mjs` measures every joint in Node, with the vertex shader's f32 arithmetic.
+
+Run `npm run build:lib` first: the spikes import the library by its own name.

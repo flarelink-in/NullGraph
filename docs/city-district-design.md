@@ -594,8 +594,8 @@ CS2 (making's cost) rides on CS0 and G1. CS5–CS7 belong to later slices.
 
 ### 12.2 Later slices
 
-As the study's §12: decks and the undercity (slice 3), POIs (4), the skyline (5), a city-planet (6). Each reuses this
-slice's districts, grids and boxes.
+As the study's §12: decks and the undercity (slice 3, designed in [`city-deck-design.md`](./city-deck-design.md) from
+2026-12-17), POIs (4), the skyline (5), a city-planet (6). Each reuses this slice's districts, grids and boxes.
 
 ## 13. Where this refines the study
 
