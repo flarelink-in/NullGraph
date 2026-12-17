@@ -13,7 +13,7 @@ q1-q4 and start CS0". Q5–Q9 are open.
 | **Parent** | [`city-design.md`](./city-design.md), slice 1, released as 1.3.5. This design keeps all its contracts (its K1–K13) and reuses its roads, frontage, pads, conflicts and keys |
 | **Pulled by** | CS0, a showcase district in null-graph's demo site (`npm run dev`): the study's own first pull (its §11, §13). No game asks for a city yet: Nekobin's villages were slice 1's pull, and Axion's V4 is far off |
 | **Phase** | G0, this design. Its phases G1–G5 are in §12 |
-| **Status** | **Open:** none. Decided 2026-12-06: Q1–Q4; Q3a, Q4a, Q10, Q11; Q7, Q12–Q14 (G1's gate closed). Decided 2026-12-16: Q5, Q6, Q15–Q17 (G2's gate closed, §6.10); Q8, after 1.3.8 reached npm; Q18 and Q19 (G3's gate closed, §6.11); Q20 and the draw's size line, after G3's build; Q9 (1.3.9) and the showcase page's place (Q8), after G5's build. CS0, CS1, CS3, CS4 run. **G1 built 2026-12-06**, committed for 1.3.6 on 2026-12-14 (Q9), every city test passing; its size line, 35,000 B, approved the same day. **G2 built 2026-12-16** and committed for 1.3.8 the same day, ahead of G3–G5, at the user's word ("u can bump to v1.3.8 and proceed for commits and push"): every district test passing, 37 mutants failing their tests, DH2 equal in five V8 runs; the city's line 44,000 B (42,192 B measured), set by the user the same day. **G3 built 2026-12-16** (`null-graph/city/draw`) and committed for 1.3.9 the same day, with Q20's scan stage: every city test passing, 40 headless and 15 GPU mutants failing their tests, the GPU suite passing on Dawn (AMD iGPU, GTX 1650) and in Chrome; frame times at CS3's scale in the Results; its size line 12,000 B (11,165 B measured), set by the user the same day. **G5 built 2026-12-16** and committed for 1.3.9 the same day, at the user's word ("Release as 1.3.9 (Recommended)"): the guide grown, DH16 and CG7 with their mutants (44 headless, 16 GPU, each failing its test). Next: the showcase page, in this repository's harness (Q8) |
+| **Status** | **Open:** none. Decided 2026-12-06: Q1–Q4; Q3a, Q4a, Q10, Q11; Q7, Q12–Q14 (G1's gate closed). Decided 2026-12-16: Q5, Q6, Q15–Q17 (G2's gate closed, §6.10); Q8, after 1.3.8 reached npm; Q18 and Q19 (G3's gate closed, §6.11); Q20 and the draw's size line, after G3's build; Q9 (1.3.9) and the showcase page's place (Q8), after G5's build. CS0, CS1, CS3, CS4 run. **G1 built 2026-12-06**, committed for 1.3.6 on 2026-12-14 (Q9), every city test passing; its size line, 35,000 B, approved the same day. **G2 built 2026-12-16** and committed for 1.3.8 the same day, ahead of G3–G5, at the user's word ("u can bump to v1.3.8 and proceed for commits and push"): every district test passing, 37 mutants failing their tests, DH2 equal in five V8 runs; the city's line 44,000 B (42,192 B measured), set by the user the same day. **G3 built 2026-12-16** (`null-graph/city/draw`) and committed for 1.3.9 the same day, with Q20's scan stage: every city test passing, 40 headless and 15 GPU mutants failing their tests, the GPU suite passing on Dawn (AMD iGPU, GTX 1650) and in Chrome; frame times at CS3's scale in the Results; its size line 12,000 B (11,165 B measured), set by the user the same day. **G5 built 2026-12-16** and committed for 1.3.9 the same day, at the user's word ("Release as 1.3.9 (Recommended)"): the guide grown, DH16 and CG7 with their mutants (44 headless, 16 GPU, each failing its test). **The showcase page built 2026-12-16** in this repository's harness (Q8): the guide's district at dusk, shot on both GPUs and measured 2026-12-17 (Results): the scene within 31 % of D17, a crossing into another cell 4–5 ms of the main thread in the guide's example (the first 18–20 ms), nearly all of it `packBoxes`, which makes about 2 KB of garbage a box (not fixed: `src/`, for a later release). Every step of §12 is built but G4, which Q5 left out |
 
 **What this designs.**
 - **Districts:** regions of 1–2 km, each with a frame (an origin and a unit direction), a street spacing and a
@@ -1011,7 +1011,7 @@ lots, 2.8 s. DH6 makes 548 finest tiles over the joined stamps, with its layouts
 `src/extras/city/draw/` (`pack.ts`, `shaders.ts`, `draw.ts`, `index.ts`), an entry of its own in `build.js` and
 `package.json`. Its headless tests are in
 `test/city-draw.test.mjs` (in `npm run test:city`). Its device half is `test/city-gpu/run.js`, the suite `city` in
-`npm run test:gpu` and `npm run test:gpu:browser`. Not committed.
+`npm run test:gpu` and `npm run test:gpu:browser`. Committed for 1.3.9 (`a2b4733`).
 
 | Test | Result |
 |---|---|
@@ -1151,3 +1151,99 @@ light was raised from (0.10, 0.12, 0.18) to (0.20, 0.22, 0.30) before the runs a
 
 **The example's costs, for the guide** (Node 24): the first column took 0.46 s cold, making most of the 81 districts the
 25 columns meet; the 25 took 0.9 s. A root tile took 120–130 ms over 290–395 stamps.
+
+### The showcase page (2026-12-17)
+
+`test/spikes/city/showcase/` (`page.mjs`, `run.mjs`; a row and a paragraph in `test/spikes/city/README.md`) is Q8's
+page, in this repository's harness. Its city is the guide's second example, a district at dusk (`docs/api/city.md`).
+`run.mjs` takes that block from the guide as written, as DH16 does, and bundles it with `page.mjs`, which imports the
+library by its package name, as a game does. Every run below used `dist/` as built for 1.3.9 (its pack's shasum
+`a327deac…`) and DH16's seed, whose 25 columns about the origin hold 44,884 boxes.
+
+- **The guide's part:** the gentle ground in 1,024 m columns, the recipe with a downtown of towers in the origin's
+  district, the `DUSK` facade, and `cityInScene`. Once a frame, its `update` holds the boxes of the 5 × 5 columns about
+  the camera's cell in a `CityDraw`, which casts into the page's shadows and receives them.
+- **The page's part,** what the guide leaves to a game:
+  - the ground: `TerrainDraw` over the layout's stamps (the streets' beds and the terraces), 5 × 5 columns, the finest
+    range 48 m, 256 tiles in its atlas. Its material lights the paving as `DUSK` lights the walls (the low sun, the
+    towers' shadows, the ambient, the fog), plus a warm term for street lamps that grows as it darkens;
+  - a `ShadowSystem`: four cascades of 2048², to 2,400 m, its light `DUSK`'s sun;
+  - a sky: the fog's colour at the horizon, and an afterglow toward the low sun that fades as night falls;
+  - a flight of 42 s: down the downtown's avenue nearest its site at 20–35 m, up among the towers to 170 m, and out over
+    the districts to 760 m.
+- **How dark:** 0.65 by default (0 is day, 1 night; `name@d` draws another). The first pictures, at CG7's 0.8, read as
+  night (`out/first/`; `out/second/` holds `towers` at 0.5, 0.65, 0.8 and 1).
+- **Ready in about 2 s:** 0.8–1.1 s to make the draws, and 0.9 s for the page to find its avenue, which lays out 16
+  columns cold.
+
+**Pictures** (`run.mjs shots`, 2026-12-16; `out/amd/`, `out/nvidia/`, git-ignored): seven views at 1920 × 1080 in
+Chrome on each GPU, with no WebGPU error.
+- `avenue`: a walker's eye, 2.5 m up, looking along the downtown's avenue to the towers.
+- `street` and `towers`: the flight at 9 s and 20 s.
+- `among`: inside the towers' blocks at 95 m.
+- `skyline`: from the downtown's south-east toward the sun, the towers against the afterglow.
+- `above` and `city`: the flight at 30 s and 42 s.
+
+The views hold 44,088–46,700 boxes in 25 columns. The two GPUs' pictures agree: the mean difference is at most 0.04 of
+255 in a view, and at most 0.008 % of a view's pixels (160 of 2,073,600, in `city`) differ by more than 24 in a
+channel.
+
+**Frame times at 1920 × 1080, Chrome, 2,520 frames of the flight after 120 of warm-up** (`run.mjs measure`,
+`out/measure-2026-12-17/`; on AC, the machine held awake, under the GPU lock). The flight is first flown untimed, so
+that every tile and column it meets is made: 169 tiles, made on the main thread in 6.6–6.9 s, all held in the atlas, so
+no timed frame uploads one. The GPU is timed by pass. The main thread is timed from the frame's start to the render's
+submit: the tiles' selection, the guide's `update`, the cameras and the views.
+
+| GPU | The frame on the GPU, ms p50 / p99 / max | Cull, scan, scatter, ms p99 | Four cascades, ms p50 in all (p99 each) | The screen, ms p50 / p99 | Main thread, ms p50 / p99 / max | GPU p99, share of D17 |
+|---|---|---|---|---|---|---|
+| AMD iGPU (gcn-5) | 5.89 / 9.53 / 9.90 | 0.22, 0.01, 0.07 | 2.54 (0.62–0.91) | 3.21 / 7.06 | 0.49 / 0.75 / 18.4 | 29 % of 33 ms |
+| GTX 1650 (turing) | 3.25 / 5.23 / 5.33 | 0.04, 0.01, 0.02 | 1.64 (0.38–0.62) | 1.57 / 3.65 | 0.48 / 0.75 / 19.7 | 31 % of 16.7 ms |
+
+A run the day before gave the GPU's numbers within 0.1 ms. It timed the main thread only from after the guide's
+`update`, which left out the crossings below.
+
+**The crossings.** The flight crosses into another cell four times. Each time, the guide's `update` lets five columns go
+and sets five, handing `setColumn` the layout's `Box` records, which it packs on the main thread. The page timed the
+packing (`packBoxes`, as `setColumn` calls it) apart from the rest of `setColumn`, which writes the rows. The CPU is the
+same in both runs; only the GPU differs.
+
+| At | Boxes set | AMD iGPU run: the frame / packing / writing, ms | GTX 1650 run: the same |
+|---|---|---|---|
+| 2.93 s | 9,824 | 18.4 / 16.1 / 1.3 | 19.7 / 17.1 / 1.4 |
+| 23.83 s | 7,725 | 4.6 / 2.9 / 0.9 | 4.9 / 3.0 / 0.9 |
+| 24.47 s | 9,315 | 4.5 / 2.5 / 1.1 | 4.1 / 2.3 / 1.0 |
+| 36.48 s | 7,550 | 3.9 / 2.0 / 1.1 | 4.2 / 2.1 / 1.2 |
+
+Letting five columns go took under 0.2 ms. No other frame's main thread took more than 1.51 ms.
+
+**Findings:**
+1. **The scene fits D17 with room on both GPUs.** Its worst p99 is 29 % of the iGPU's 33 ms and 31 % of the GTX
+   1650's 16.7 ms, for the whole scene: the ground, the sky, four cascades and the city.
+2. **The draw's own stages are the least of it.** Together they take under 0.3 ms at p99 on the iGPU and 0.07 ms on
+   the GTX 1650. At the flight's end the draw holds 46,664 boxes in 193 pages, 16,895 of them in the camera's view.
+3. **The shadows cost about as much as the screen at p50.** The four cascades take 2.54 ms of the iGPU's 5.89 ms and
+   1.64 ms of the GTX 1650's 3.25 ms. At the flight's end they cast 0, 1,266, 10,584 and 42,733 boxes. A game short of
+   time would trim the `ShadowSystem` (fewer or smaller cascades), not the draw.
+4. **The worst GPU frames come at 27 s on both GPUs,** halfway up the climb from the towers (170 m) to 460 m, looking
+   down on the downtown. The screen's spread from p50 to p99 (3.21 to 7.06 ms on the iGPU) covers the frame's
+   (5.89 to 9.53 ms); each cascade's p99 is within 0.2 ms of its p50.
+5. **A crossing costs the main thread 4–5 ms in the guide's example, and the first 18–20 ms.** Nearly all of it is the
+   packing. At 60 fps the first crossing drops a frame. The guide's "Columns from a worker" packs on a worker and
+   hands `setColumn` the rows; its complete example packs on the main thread for brevity, and does not say what that
+   costs.
+6. **`packBoxes` makes about 2 KB of garbage a box**, warm, in Node 24 (1,986 B): 62 times the 32-byte row it
+   writes. For each box, its checks build a list of eight name–value pairs and read it through the iterator protocol,
+   and it makes a closure. A scratch copy with the same checks written out flat packed the same bytes on 12 sets of
+   9,824 boxes. It allocated nothing a box when warm, and took 1.4–1.6 ms where the shipped one takes 5.0–5.2 ms
+   (cold: 20–21 ms against 37 ms).
+   - **In the page:** three runs read the JS heap around each packing. In two, the heap was 28.8 MB smaller after the
+     first crossing's packing than before it: a collection ran inside it. In the third it was not smaller, and that
+     packing took as long. So the first crossing's extra 13–15 ms is not fully explained.
+   - **Not fixed here:** the change is to `src/`, for a later release.
+7. **From altitude the city's edge shows.** In `above` and `city` (460–760 m up), the 5 × 5 columns held, 5,120 m
+   across, end against the sky about 2.5 km off, and the fog (2,500 m) does not hide that edge. What lies beyond them is
+   slice 5's, the skyline (§12.2). Until then a game can hold more columns or thicken its fog.
+8. **The paving is plain.** The layout's stamps cut beds and terraces and paint nothing (Q4a took paint out of the
+   stamps), and the page's material reads no weights. So a street shows only as the gap between buildings. Painting
+   streets would need the material told from the streets' records (CS0's finding 4), or a decal pass. Neither is part
+   of this slice.

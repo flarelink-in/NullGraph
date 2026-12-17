@@ -13,6 +13,7 @@ design's Results section. Each run's raw output stays in its own `out/` folder (
 | CS1 | Is a district's cell, read from two rings of sites, the true cell? Do both sides of a border make the same bits? Do columns in any order and worker give equal bytes, each block owned once? | `node test/spikes/city/cs1/run.mjs` | That K14 holds, and how (canonical vertices) |
 | CS3 | What do 120,000 and 230,000 boxes cost at 2048 × 1152 on both GPUs: drawn plain, culled by the visibility system's frustum, and with its Hi-Z? Does each path draw the same picture? | `node test/spikes/city/cs3/run.mjs` | Q3, the draw path |
 | CS4 | What do a city column's stamps cost `makeTile`, level by level, against one `image` stamp a column? | `node test/spikes/city/cs4/run.mjs` | Q4, terraces in the ground |
+| Showcase | What does the city guide's district at dusk look like, drawn by the library alone, and what does the whole scene cost on both GPUs? | `node test/spikes/city/showcase/run.mjs shots` and `… measure` | Nothing: Q8's page, the look slice 2 builds |
 
 FS3 compares fourteen lane rules and draws 1,280 m pictures around each settlement, with `sheet.png` two by two;
 `--pick <rule>` names the rule for Q7's comparison and the other settlements' pictures, and h₀'s picture grids are kept
@@ -38,3 +39,13 @@ district layout (Voronoi districts of a jittered lattice, a grid each, lots with
 as stamps), and `page.mjs` draws it with `TerrainDraw` and one batch of instanced boxes whose facades are made in the
 shader. `shots` takes 1920 × 1080 pictures of named views through `test/gpu/drive-page.mjs`; `measure` times a 42 s
 flight on both GPUs, the city and the ground alone.
+
+The showcase (`showcase/`) is Q8's page: the city guide's own district example (`docs/api/city.md`, the block DH16
+checks), taken from the guide as written and bundled with `page.mjs`, which imports the library by its own name as a
+game does. `CityDraw` holds the 5 × 5 columns about the camera with the guide's `DUSK` facade, casting into a
+`ShadowSystem`; around it the page adds the ground (`TerrainDraw` over the layout's stamps, receiving the towers'
+shadows, with a warm term for street lamps that grows as it darkens), a sky with an afterglow toward the low sun, and
+a flight down a downtown avenue and up over the districts. `shots` takes 1920 × 1080 pictures (`name@1` for another
+darkness than 0.65, dusk); `measure` times the 42 s flight on both GPUs, the GPU by pass and the main thread with each
+cell the camera crosses (the guide's `update` packing and writing five columns); `bundle` writes the page alone, to
+serve elsewhere.
