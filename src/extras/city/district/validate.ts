@@ -1,15 +1,21 @@
 // The district recipe's checks (docs/city-district-design.md §6.9, "The recipe's checks (G1)"; §6.10, "Recipe checks
-// (G2)"): each refusal names the field and the way out, before any work.
+// (G2)"; docs/city-deck-design.md §6.11, "Recipe checks (Y1)"): each refusal names the field and the way out, before any
+// work.
 
 import type { TerrainRecipe } from '../../terrain/types';
 import type { DistrictCaps, DistrictRecipe, MassingRule } from './types';
 
-/** 2: G2's lots and buildings. A recipe of format 1 is read as 1.3.6 read it, and holds none of G2's fields. */
-export const DISTRICT_FORMAT = 2;
+/**
+ * 3: Y1's decks. A recipe of format 1 is read as 1.3.6 read it, and holds none of G2's fields; one of format 2 as 1.3.9
+ * read it, and holds none of Y1's.
+ */
+export const DISTRICT_FORMAT = 3;
 export const DEFAULT_DISTRICT_CAPS: Readonly<DistrictCaps> = { districts: 64, streets: 8192, blocks: 8192, lots: 1024, boxes: 65536 };
 const UNIT = 9.5367431640625e-7;           // 2^−20
 const MAX_STOREYS = 400;
+const MAX_DECKS = 400;
 const MM = 0.001;
+const HEIGHT_LIMIT = 131072;               // 2^17 m: a deck's plane is an f32 on the 2^−6 grid within it
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const fail = (msg: string): never => { throw new RangeError(`DistrictLayout: recipe ${msg}`); };
@@ -25,7 +31,7 @@ function isPow2(v: number): boolean {
 /** The recipe, or a refusal. */
 export function checkDistrictRecipe(r: DistrictRecipe, ground: TerrainRecipe): DistrictRecipe {
     if (!r || typeof r !== 'object') fail('is not an object.');
-    if (r.format !== 1 && r.format !== DISTRICT_FORMAT) fail(`format ${String(r.format)} is not 1 or ${DISTRICT_FORMAT}; this build reads format 1 (districts, streets and blocks) and ${DISTRICT_FORMAT} (lots and buildings too).`);
+    if (r.format !== 1 && r.format !== 2 && r.format !== DISTRICT_FORMAT) fail(`format ${String(r.format)} is not 1, 2 or 3; this build reads format 1 (districts, streets and blocks), 2 (lots and buildings too) and 3 (decks too).`);
     if (!Number.isInteger(r.priority) || r.priority < -2147483648 || r.priority > 2147483647) fail(`priority ${String(r.priority)} is not an i32.`);
     const lat = r.lattice;
     if (!lat || typeof lat !== 'object') fail('has no lattice.');
@@ -83,11 +89,34 @@ export function checkDistrictRecipe(r: DistrictRecipe, ground: TerrainRecipe): D
         }
     });
     checkLots(r, ground);
+    checkDecks(r);
     return r;
 }
 
 /** Whether the recipe lays lots: some grid has a lot rule (format 2). */
 export const hasLots = (r: DistrictRecipe): boolean => r.grids.some(g => g.lots !== undefined);
+
+/** Whether the recipe stacks decks: some grid has a deck rule (format 3, Y1). */
+export const hasDecks = (r: DistrictRecipe): boolean => r.format >= 3 && r.grids.some(g => g.decks !== undefined);
+
+/** Y1: the most decks any grid's stack can hold, for the bounds (docs/city-deck-design.md §6.11). */
+export function deepestStack(r: DistrictRecipe): number {
+    let most = 0;
+    for (const g of r.grids) if (g.decks) most = Math.max(most, g.decks.count[1]);
+    return most;
+}
+
+/** Y1: the widest line, avenue or street, of any grid: how far another district's bed can reach past its border. */
+export function widestLine(r: DistrictRecipe): number {
+    let most = 0;
+    for (const g of r.grids) most = Math.max(most, g.avenue.width, g.street.width);
+    return most;
+}
+
+/** Y1: a massing rule's last part: its sections, then its crown. Below 128, so a base (128) follows it. */
+export function lastPart(m: MassingRule): number {
+    return (m.tower ? Math.ceil(m.tower.storeys[1] / m.tower.every) : 0) + (m.crown ? 1 : 0);
+}
 
 /** Storeys of the tallest building any massing rule allows: the bounds' term (§6.10, K4). */
 export function tallestStoreys(r: DistrictRecipe): number {
@@ -109,7 +138,7 @@ function checkLots(r: DistrictRecipe, ground: TerrainRecipe): void {
     const lotted = r.grids.findIndex(g => g.lots !== undefined);
     if (r.format === 1) {
         const late = lotted >= 0 ? `grids[${lotted}].lots` : r.massing !== undefined ? 'massing' : r.density !== undefined ? 'density' : r.storey !== undefined ? 'storey' : r.terrace !== undefined ? 'terrace' : undefined;
-        if (late !== undefined) fail(`format 1 has no ${late}: lots and buildings are format ${DISTRICT_FORMAT}'s; set format ${DISTRICT_FORMAT}.`);
+        if (late !== undefined) fail(`format 1 has no ${late}: lots and buildings are format 2's; set format 2.`);
         return;
     }
     const rules = r.massing;
@@ -162,6 +191,64 @@ function checkLots(r: DistrictRecipe, ground: TerrainRecipe): void {
         const need = T.falloff + diagonal + MM;
         if (!(lr.gap / 2 >= need)) fail(`${w}.gap ${lr.gap} m is narrower than twice the terrace's falloff and the finest triangle's diagonal, plus 1 mm, ${2 * need} m; a neighbouring lot's terrace would reach under a footprint (K18). Widen the gap.`);
     });
+}
+
+/**
+ * Y1's rows (docs/city-deck-design.md §6.11). Formats 1 and 2 hold none of them. In format 3, the lattice and the depth
+ * field, required when a grid has decks; and each decked grid's lots, its room for the gap between its slabs and its
+ * buildings, its count, its canyons, and its massing's parts below 128.
+ */
+function checkDecks(r: DistrictRecipe): void {
+    const decked = r.grids.findIndex(g => g.decks !== undefined);
+    if (r.format !== DISTRICT_FORMAT) {
+        const late = decked >= 0 ? `grids[${decked}].decks` : r.decks !== undefined ? 'decks' : r.depth !== undefined ? 'depth' : undefined;
+        if (late !== undefined) fail(`format ${r.format} has no ${late}: decks are format 3's; set format 3.`);
+        return;
+    }
+    const d = r.decks;
+    if (d !== undefined) {
+        if (!d || typeof d !== 'object') fail('decks is not a deck lattice.');
+        if (!finite(d.datum) || !on64(d.datum) || !(Math.abs(d.datum) < HEIGHT_LIMIT)) fail(`decks.datum ${String(d.datum)} is not a multiple of 2^-6 m within ±2^17 m.`);
+        if (!Number.isInteger(d.pitch) || d.pitch < 1 || d.pitch > MAX_STOREYS) fail(`decks.pitch ${String(d.pitch)} is not a whole number of storeys from 1 to ${MAX_STOREYS}.`);
+        if (!finite(d.slab) || !(d.slab > 0) || !on64(d.slab)) fail(`decks.slab ${String(d.slab)} is not a multiple of 2^-6 m above 0.`);
+        if (!finite(d.clearance) || !(d.clearance > 0) || !on64(d.clearance) || !(d.clearance < HEIGHT_LIMIT)) fail(`decks.clearance ${String(d.clearance)} is not a multiple of 2^-6 m above 0 and below 2^17 m.`);
+        if (!Number.isInteger(d.style) || d.style < 0 || d.style > 255) fail(`decks.style ${String(d.style)} is not a u8.`);
+    }
+    if (r.depth !== undefined && (typeof r.depth !== 'string' || r.depth.length === 0)) fail('depth names no field.');
+    if (decked < 0) return;
+    if (d === undefined) return fail(`grids[${decked}] has decks, but the recipe has no decks lattice; give decks: { datum, pitch, slab, clearance, style }.`);
+    if (r.depth === undefined) fail(`grids[${decked}] has decks, but the recipe names no depth field; give depth, the field choosing a stack's count.`);
+    const D = d;
+    r.grids.forEach((g, i) => {
+        const dr = g.decks, w = `grids[${i}].decks`;
+        if (dr === undefined) return;
+        if (!dr || typeof dr !== 'object') fail(`${w} is not a deck rule.`);
+        const lr = g.lots;
+        if (lr === undefined) return fail(`grids[${i}] has decks but no lots: a decked grid's buildings rise through its decks; give it lots, or no decks.`);
+        const c = dr.count as readonly number[];
+        if (!Array.isArray(c) || c.length !== 2 || !Number.isInteger(c[0]) || !Number.isInteger(c[1]) || c[0] < 1 || c[0] > c[1] || c[1] > MAX_DECKS) {
+            fail(`${w}.count is not decks [lo, hi], whole numbers with 1 ≤ lo ≤ hi ≤ ${MAX_DECKS}.`);
+        }
+        const cy = dr.canyons;
+        if (cy !== undefined) {
+            if (!cy || typeof cy !== 'object') fail(`${w}.canyons is not a canyon rule.`);
+            if (cy.share !== undefined && (!finite(cy.share) || cy.share < 0 || cy.share > 1)) fail(`${w}.canyons.share ${String(cy.share)} is not in [0, 1].`);
+            const k = cy.kept as readonly number[];
+            if (!Array.isArray(k) || k.length !== 2 || !Number.isInteger(k[0]) || !Number.isInteger(k[1]) || k[0] < 0 || k[0] > k[1] || k[1] > MAX_DECKS) {
+                fail(`${w}.canyons.kept is not decks [lo, hi], whole numbers with 0 ≤ lo ≤ hi ≤ ${MAX_DECKS}.`);
+            }
+        }
+        // the gap between slabs and buildings: a slab reaches half of it into each block, so blocks must hold it
+        const widest = Math.max(g.avenue.width, g.street.width);
+        if (!(g.gu * (1 - g.jitter) >= widest + lr.gap + 1) || !(g.gv * (1 - g.jitter) >= g.street.width + lr.gap + 1)) {
+            fail(`grids[${i}]: a decked grid's lines can come closer than their widths plus the lots' gap plus 1 m (gu·(1 − jitter) ${g.gu * (1 - g.jitter)} m, gv·(1 − jitter) ${g.gv * (1 - g.jitter)} m, gap ${lr.gap} m); two slabs could meet inside a block. Widen the spacing or narrow the streets or the gap.`);
+        }
+        for (const m of lr.massing) {
+            const last = lastPart(r.massing![m.rule]);
+            if (last > 127) fail(`massing[${m.rule}], named by decked grids[${i}], makes parts up to ${last}; a decked lot's base is part 128, so its massing must stop below it. Lengthen its tower's sections (every) or lower its storeys.`);
+        }
+    });
+    if (!(D.slab < D.pitch * r.storey!)) fail(`decks.slab ${D.slab} m is not thinner than a deck's height, pitch·storey = ${D.pitch * r.storey!} m.`);
 }
 
 function checkMassing(m: MassingRule, w: string): void {

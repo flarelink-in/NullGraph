@@ -1,7 +1,8 @@
 // The district layout's hash (docs/city-district-design.md §6.9): 1.3.5's MurmurHash3_x86_32, seeded with σ, over ten u32
 // words [tag, rule, i low, i high, j low, j high, axis, n low, n high, side], finished with 40. i and j are the whole
 // i64 range, two's complement; n is within ±2^53. G2's lots reuse the ten words as [tag, rule, i low, i high, j low,
-// j high, side, n, l, s] (§6.10).
+// j high, side, n, l, s] (§6.10); Y1's slabs as [tag, 0, i low, i high, j low, j high, axis, line, segment, deck]
+// (docs/city-deck-design.md §6.11).
 
 const C1 = 0xcc9e2d51 | 0, C2 = 0x1b873593 | 0, BYTES = 40, TWO32 = 4294967296;
 const M32 = 0xffffffffn;
@@ -45,6 +46,10 @@ export const DTAG = {
     SHAFT: /* @__PURE__ */ tag('MSHF'),
     STYLE: /* @__PURE__ */ tag('MSTY'),
     SEED: /* @__PURE__ */ tag('MSED'),
+    // Y1 (docs/city-deck-design.md §6.11): an avenue opened as a canyon, the decks it keeps; a slab's seed
+    CANYON: /* @__PURE__ */ tag('YCAN'),
+    KEPT: /* @__PURE__ */ tag('YKPT'),
+    SLAB: /* @__PURE__ */ tag('YSED'),
 } as const;
 
 export const NONE = 0xffffffff;

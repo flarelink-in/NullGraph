@@ -101,7 +101,8 @@ export const makeDistricts = (city, recipe = districtRecipe(), ground = GROUND, 
 /**
  * Everything a column gives, as text with every float written by its bits: its records, roads and stamps, `covers` at
  * 64 points, its bounds, and the district of its own square. Hashed for DH1, DH3 and DH4. G1's records print as they
- * did in 1.3.6; G2's (a block's terrace, lots, boxes, terraces' rect stamps) only where a recipe lays lots.
+ * did in 1.3.6; G2's (a block's terrace, lots, boxes, terraces' rect stamps) only where a recipe lays lots; Y1's slabs
+ * only where it stacks decks.
  */
 export function columnText(lay, column, L = 1024) {
     const dv = new DataView(new ArrayBuffer(8));
@@ -120,6 +121,10 @@ export function columnText(lay, column, L = 1024) {
     for (const x of cell.boxes ?? []) {
         const q = x.key;
         out.push(`X ${k(q.district)} ${q.n} ${q.l} ${q.side} ${q.s} ${q.part} ${f(x.x)} ${f(x.y)} ${f(x.z)} ${fs(x.half)} ${fs(x.axis)} ${x.style} ${x.seed}`);
+    }
+    for (const y of cell.slabs ?? []) {
+        const q = y.key;
+        out.push(`Y ${k(q.district)} ${q.deck} ${sk(q.street)} ${f(y.x)} ${f(y.y)} ${f(y.z)} ${fs(y.half)} ${fs(y.axis)} ${y.style} ${y.seed}`);
     }
     for (const r of lay.roads(column)) out.push(`R ${r.id} ${r.rank} ${r.kind} ${r.anchor.x},${r.anchor.z} ${f(r.from)} ${f(r.step)} ${fs(r.span)} ${f(r.width)} ${r.words.join(',')}`);
     for (const s of lay.stamps(column)) {
@@ -157,10 +162,53 @@ export const COLUMNS = (() => {
 /** DH1's columns of G2's fixture (lots, buildings, terraces): two at each of the six sites, near 0 to the ends of i64. */
 export const LOTS_COLUMNS = [C.A, C.C, C.E, C.F, C.G, C.M].flatMap(s => [[0n, 0n], [1n, -1n]].map(([dx, dz]) => ({ x: s.x + dx, z: s.z + dz })));
 
-/** A column's hash: its text and its square's district's, ASCII bytes (no TextEncoder: every engine has this). */
+/**
+ * A column's hash: its text and its square's district's, ASCII bytes (no TextEncoder: every engine has this). Y1: the
+ * district's stack too, where it has one.
+ */
 export function columnHash(lay, column, sha256) {
-    const t = columnText(lay, column) + '\n' + districtText(lay.district(districtOf(column, 2)));
+    const key = districtOf(column, 2), stack = lay.stack ? lay.stack(key) : null;
+    const t = columnText(lay, column) + '\n' + districtText(lay.district(key)) + (stack ? ` S ${stack.lo} ${stack.hi}` : '');
     const b = new Uint8Array(t.length);
     for (let i = 0; i < t.length; i++) b[i] = t.charCodeAt(i);
     return sha256(b);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Y1 (docs/city-deck-design.md §1's contrasting fixtures, §6.11)
+
+/** Y1's lattice: decks every 3 storeys from 0 m, slabs 1.5 m thick, 4.5 m clear of the ground under them. */
+export const DECK_LATTICE = { datum: 0, pitch: 3, slab: 1.5, clearance: 4.5, style: 8 };
+
+/**
+ * Y1's fixture on the hills (format 3): G2's lots with stacks on both grids, the first opening three avenues in four as
+ * canyons, the depth from the layout's second noise. Its stacks start at their sites' ground, so their lower decks end
+ * where the ground rises: the undercity that makes itself (the study's §5.3). Its towers may stand without a podium, so
+ * a base is wider than its lot's first box (§6.11's covers row).
+ */
+export function decksRecipe(over = {}) {
+    const base = lotsRecipe();
+    return {
+        ...base, format: 3,
+        massing: [{ ...MASSING[0], podium: [0, 6] }, ...MASSING.slice(1)],
+        noises: [...base.noises, { lattice: 4096, octaves: 2, gain: 0.5, salt: 0xdec5 }],
+        grids: [
+            { ...base.grids[0], decks: { count: [4, 10], canyons: { share: 0.75, kept: [0, 3] } } },
+            { ...base.grids[1], decks: { count: [2, 6] } },
+        ],
+        decks: DECK_LATTICE, depth: 'noise:1',
+        ...over,
+    };
+}
+
+/** Y1's deep stack on flat bedrock: DH13's towers with 12–20 decks and canyons, Coruscant's undercity. */
+export function coruscantRecipe(over = {}) {
+    const base = towersRecipe();
+    return {
+        ...base, format: 3,
+        noises: [{ lattice: 2048, octaves: 2, gain: 0.5, salt: 0xc0a5 }],
+        grids: [{ ...base.grids[0], decks: { count: [12, 20], canyons: { kept: [0, 6] } } }],
+        decks: { ...DECK_LATTICE, datum: 1 }, depth: 'noise:0',
+        ...over,
+    };
 }

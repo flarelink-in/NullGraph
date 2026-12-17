@@ -3,7 +3,10 @@
 // block's lots, corners first, then even runs along its sides (Q15); a building of boxes on each, massed by its grid's
 // rules (Q16); a terrace under each whole block, and under each lot of a cut one (K18, Q17). A district is made once a
 // worker, in its anchor column's frame, from the seed, the recipe and the data at its sites, crossings and lots; a
-// column's records are those whose middles it holds, so any column that needs one gets the same bytes (K1, K2).
+// column's records are those whose middles it holds, so any column that needs one gets the same bytes (K1, K2). Y1
+// (format 3, docs/city-deck-design.md §6.11): a decked district's stack on the recipe's lattice of planes, its street
+// slabs between whole blocks (canyons, bridges), each lot's base through the decks with its massing on the top deck, and
+// the deck graph that keeps only slabs joined to the ground (K19–K24).
 
 import type { Column, Stamp, StampSource, TerrainRecipe } from '../../terrain/types';
 import { sampleGradient, sampleHeight } from '../../terrain/ground';
@@ -15,10 +18,12 @@ import { noiseRecipe } from '../validate';
 import { DTAG, NONE, districtHash, lotHash, unit } from './hash';
 import { keyLess, keyStr, neighbours, siteOffset, type Lattice } from './sites';
 import type {
-    Arterial, Block, Box, District, DistrictCaps, DistrictCell, DistrictChoices, DistrictKey, DistrictLot, DistrictLotKey,
-    DistrictRecipe, DistrictRoad, LotRule, Street, StreetKey,
+    Arterial, Block, Box, DeckStack, District, DistrictCaps, DistrictCell, DistrictChoices, DistrictKey, DistrictLot,
+    DistrictLotKey, DistrictRecipe, DistrictRoad, GridRule, LotRule, Slab, Street, StreetKey,
 } from './types';
-import { DEFAULT_DISTRICT_CAPS, blockHalfDiagonal, checkDistrictRecipe, hasLots, tallestStoreys } from './validate';
+import {
+    DEFAULT_DISTRICT_CAPS, blockHalfDiagonal, checkDistrictRecipe, deepestStack, hasDecks, hasLots, tallestStoreys, widestLine,
+} from './validate';
 
 const IDS = 2147483648 + 9 * 134217728;   // 2^31 + 9·2^27: above the road layout's stamp ids (§6.9)
 const ID_BLOCK = 16777216;                 // 2^24 a column
@@ -28,6 +33,7 @@ const MM = 0.001;
 const UNIT_TOP = 1 - 1 / 16777216;
 const HEIGHT_LIMIT = 131072;               // 2^17 m: a terrace's f32 height, and its ground, within it (1.3.5's pads)
 const COVER_BUCKET = 16;                   // metres: covers' buckets, as 1.3.5's
+const BASE_PART = 128;                     // Y1: a decked lot's base, after its massing's parts (§6.11)
 const NO_STAMPS: StampSource = () => [];
 
 const colKey = (c: Column): string => `${c.x},${c.z}`;
@@ -45,14 +51,39 @@ interface Made {
     plan?: Plan;
     records?: {
         readonly arterials: Owned<Arterial>[]; readonly streets: Owned<Street>[]; readonly blocks: Owned<Block>[];
-        readonly lots: Owned<DistrictLot>[]; readonly boxes: Owned<Box>[];
+        readonly lots: Owned<DistrictLot>[]; readonly boxes: Owned<Box>[]; readonly slabs: Owned<Slab>[];
     };
+    /** Y1: its stack once made; null where its grid has no decks. */
+    stack?: DeckStack | null;
 }
 interface Plan { readonly line: (axis: 0 | 1, n: number) => number; readonly n0: number; readonly n1: number; readonly l0: number; readonly l1: number }
 interface Owned<T> { readonly owner: Column; readonly rec: T }
 
 /** A block's rectangle in its district's (u, v), before its record (G2 needs it again for its lots). */
 interface Rect { readonly n: number; readonly l: number; readonly rows: number; readonly whole: boolean; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly x: number; readonly z: number; readonly owner: Column; readonly fx: number; readonly fz: number }
+/** Y1: a terrace's rectangle in its district's (u, v) and its height, and the block it stands in, for h⁺. */
+interface Terr { readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly y: number; readonly n: number; readonly l: number; readonly rows: number }
+/** Y1: a base's door: its lot's street, and the base's bottom. */
+interface Door { readonly street: StreetKey; readonly sunk: number }
+/** Y1: what a decked district's slabs read of its records (§6.11). */
+interface DeckCtx {
+    readonly G: GridRule; readonly LR: LotRule; readonly gi: number; readonly stack: DeckStack;
+    readonly A: readonly number[]; readonly B: readonly number[];
+    readonly n0: number; readonly n1: number; readonly l0: number; readonly l1: number;
+    readonly widthOf: (axis: 0 | 1, n: number) => number;
+    readonly avenue: (n: number) => boolean;
+    /** Each kept street by `axis,line,segment`: its kept stretch along its line and its two ends' heights. */
+    readonly kept: ReadonlyMap<string, readonly [number, number, number, number]>;
+    readonly terraces: readonly Terr[];
+    readonly doors: readonly Door[];
+    readonly inside: (u: number, v: number, m: number) => boolean;
+    readonly toW: (u: number, v: number) => [number, number];
+    readonly owned: (x: number, z: number) => { owner: Column; fx: number; fz: number };
+    readonly slabs: Owned<Slab>[];
+}
+/** Y1: a slab before the graph keeps it, in its district's (u, v): `bridge` 1 where its start reaches its line, 2 its end. */
+interface SlabCand { readonly axis: 0 | 1; readonly line: number; readonly seg: number; readonly k: number; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly bridge: number }
+
 /** A lot candidate in its district's (u, v). */
 interface Cand { readonly side: number; readonly s: number; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly faces: 0 | 1 | 2 | 3; readonly street: StreetKey }
 
@@ -70,8 +101,8 @@ interface CoverIndex { readonly all: readonly CoverItem[]; readonly buckets: Map
 export class DistrictLayout {
     /** Metres: a column's records depend on no data farther than this from its square (§6.9). */
     readonly reach: number;
-    /** What the layout has made: districts, heights read, lots massed (G2). */
-    readonly stats = { districts: 0, heights: 0, lots: 0 };
+    /** What the layout has made: districts, heights read, lots massed (G2); slabs made, and those left out unjoined (Y1). */
+    readonly stats = { districts: 0, heights: 0, lots: 0, slabs: 0, unjoined: 0 };
 
     readonly #r: DistrictRecipe;
     readonly #seed: number;
@@ -86,6 +117,8 @@ export class DistrictLayout {
     readonly #L: number;
     /** G2: some grid lays lots; the totals of each grid's massing weights and each rule's style weights. */
     readonly #lots: boolean;
+    /** Y1: some grid stacks decks. */
+    readonly #decks: boolean;
     readonly #massTotals: readonly number[];
     readonly #styleTotals: readonly number[];
     readonly #offsets = new Map<string, [number, number]>();
@@ -126,6 +159,7 @@ export class DistrictLayout {
         this.#caps = { ...DEFAULT_DISTRICT_CAPS, ...(r.caps ?? {}) };
         this.#total = weightTotal(r.grids);
         this.#lots = hasLots(r);
+        this.#decks = hasDecks(r);
         this.#massTotals = r.grids.map(g => g.lots ? weightTotal(g.lots.massing) : 0);
         this.#styleTotals = (r.massing ?? []).map(m => weightTotal(m.styles));
         let rb = 0;
@@ -145,6 +179,7 @@ export class DistrictLayout {
         need('direction', r.direction);
         need('character', r.character);
         need('density', r.density);
+        need('depth', r.depth);
     }
 
     // -----------------------------------------------------------------------------------------------------------
@@ -154,6 +189,15 @@ export class DistrictLayout {
     district(key: DistrictKey): District {
         if (typeof key?.i !== 'bigint' || typeof key?.j !== 'bigint') throw new RangeError('DistrictLayout.district: a key is { i, j }, two bigints.');
         return this.#district(key).pub;
+    }
+
+    /**
+     * Y1: district `key`'s stack, the decks lo … hi it uses (K19, K20), made on request: it reads the ground at the site,
+     * after the district's plan and its caps. Null where the district is open or its grid has no decks.
+     */
+    stack(key: DistrictKey): DeckStack | null {
+        if (typeof key?.i !== 'bigint' || typeof key?.j !== 'bigint') throw new RangeError('DistrictLayout.stack: a key is { i, j }, two bigints.');
+        return this.#stack(this.#district(key));
     }
 
     #district(key: DistrictKey): Made {
@@ -248,12 +292,51 @@ export class DistrictLayout {
         return made.plan;
     }
 
+    /** Y1 (§6.11's "A stack"): k_lo the least plane clearing the site's ground by c; the count by the depth field. */
+    #stack(made: Made): DeckStack | null {
+        if (made.stack !== undefined) return made.stack;
+        const r = this.#r, D = made.pub, L = this.#L;
+        const G = this.#decks && made.real && D.built ? r.grids[D.grid] : undefined;
+        if (G?.decks === undefined) { made.stack = null; return null; }
+        this.#plan(made);                                          // the caps before any height (DH11)
+        const dk = r.decks!, P = dk.pitch * (64 * r.storey!);
+        const h = this.#h0(D.anchor, D.x, D.z), h0 = r.step * Math.round(h / r.step) + 0;
+        const N = 64 * (((h0 + dk.clearance) + dk.slab) - dk.datum);
+        let lo = Math.ceil(N / P);
+        while (lo * P < N) lo++;
+        while ((lo - 1) * P >= N) lo--;
+        const fx = Math.floor(D.x / L), fz = Math.floor(D.z / L);
+        const v = this.#unitField(r.depth!, { x: D.anchor.x + BigInt(fx), z: D.anchor.z + BigInt(fz) }, D.x - fx * L, D.z - fz * L);
+        const [c0, c1] = G.decks.count, hi = lo + (c0 + Math.min(c1 - c0, Math.floor((c1 - c0 + 1) * v))) - 1;
+        const under = this.#plane(lo) - dk.slab, top = this.#plane(hi);
+        if (!(Math.abs(under) < HEIGHT_LIMIT && Math.abs(top) < HEIGHT_LIMIT)) {
+            throw new RangeError(`DistrictLayout: district (${D.key.i}, ${D.key.j})'s stack, decks ${lo}–${hi} from ${under} m to ${top} m, passes ±2^17 m; a deck's f32 plane needs it within. Lower decks.datum or the count.`);
+        }
+        made.stack = { lo, hi };
+        return made.stack;
+    }
+
+    /** Y1: plane Y_k of the recipe's lattice, (64·y₀ + k·pitch·64·storey)/64: whole numbers over 64, exact (§6.11). */
+    #plane(k: number): number {
+        const dk = this.#r.decks!;
+        return (64 * dk.datum + k * (dk.pitch * (64 * this.#r.storey!))) / 64;
+    }
+
+    /** Y1: a base's bottom, its terrace sunk to the storey lattice from y₀, in whole 1/64 m (§6.4). */
+    #sunk(T: number): number {
+        const y64 = 64 * this.#r.decks!.datum, S64 = 64 * this.#r.storey!, d = 64 * T - y64;
+        let q = Math.floor(d / S64);
+        if (q * S64 > d) q--;
+        else if ((q + 1) * S64 <= d) q++;
+        return (y64 + S64 * q) / 64;
+    }
+
     #records(made: Made): NonNullable<Made['records']> {
         if (made.records) return made.records;
         const r = this.#r, D = made.pub, L = this.#L, key = D.key;
         const arterials: Owned<Arterial>[] = [], streets: Owned<Street>[] = [], blocks: Owned<Block>[] = [];
-        const lots: Owned<DistrictLot>[] = [], boxes: Owned<Box>[] = [];
-        made.records = { arterials, streets, blocks, lots, boxes };
+        const lots: Owned<DistrictLot>[] = [], boxes: Owned<Box>[] = [], slabs: Owned<Slab>[] = [];
+        made.records = { arterials, streets, blocks, lots, boxes, slabs };
         if (!made.real) return made.records;
         const sx = D.x, sz = D.z, d0 = D.axis[0], d1 = D.axis[1], e0 = -d1, e1 = d0;
         const toW = (u: number, v: number): [number, number] => [(sx + u * d0) + v * e0, (sz + u * d1) + v * e1];
@@ -328,7 +411,7 @@ export class DistrictLayout {
 
         // streets: a segment between crossings p and q, clipped to the cell shrunk by the arterial's half-width. Its kept
         // stretch along its line (v for a line of constant u, u for one of constant v) is where a lot may front it (G2).
-        const kept = new Map<string, readonly [number, number]>();
+        const kept = new Map<string, readonly [number, number, number, number]>();
         const street = (axis: 0 | 1, ln: number, seg: number, p: readonly [number, number], q: readonly [number, number]): void => {
             const pu = A[p[0] - n0], pv = B[p[1] - l0], qu = A[q[0] - n0], qv = B[q[1] - l0];
             let lo = 0, hi = 1;
@@ -350,7 +433,7 @@ export class DistrictLayout {
             const P = new Float64Array([a[0] - mid.fx * L, ya, a[1] - mid.fz * L, b[0] - mid.fx * L, yb, b[1] - mid.fz * L]);
             streets.push({ owner: mid.owner, rec: { key: { district: key, axis, line: ln, segment: seg }, avenue: axis === 0 && avenue(ln), points: P, width: widthOf(axis, ln) } });
             const s0 = axis === 0 ? pv : pu, s1 = axis === 0 ? qv : qu;
-            kept.set(`${axis},${ln},${seg}`, [lo === 0 ? s0 : s0 + lo * (s1 - s0), hi === 1 ? s1 : s0 + hi * (s1 - s0)]);
+            kept.set(`${axis},${ln},${seg}`, [lo === 0 ? s0 : s0 + lo * (s1 - s0), hi === 1 ? s1 : s0 + hi * (s1 - s0), ya, yb]);
         };
         for (let n = n0; n <= n1; n++) for (let l = l0; l < l1; l++) street(0, n, l, [n, l], [n, l + 1]);
         for (let l = l0; l <= l1; l++) for (let n = n0; n < n1; n++) if (!dropped(l, n)) street(1, l, n, [n, l], [n + 1, l]);
@@ -394,7 +477,7 @@ export class DistrictLayout {
             const open = b.whole && LR.open !== undefined && unit(lotHash(seed, DTAG.OPEN, gi, key.i, key.j, NONE, b.n, b.l, NONE)) < LR.open;
             plans.push({ b, open, cands: open ? [] : this.#candidates(b, LR, gi, key, B[b.l + 1 - l0], rankU, rankV) });
         }
-        const segment = (c: Cand): readonly [number, number] | undefined => kept.get(`${c.street.axis},${c.street.line},${c.street.segment}`);
+        const segment = (c: Cand): readonly [number, number, number, number] | undefined => kept.get(`${c.street.axis},${c.street.line},${c.street.segment}`);
 
         // then each block's terrace, its kept lots (a cut block's inside the district, each lot's gate on its street's
         // kept stretch), their terraces, and their buildings
@@ -403,6 +486,10 @@ export class DistrictLayout {
             const lo = Math.min(Math.min(c0, c1), Math.min(c2, c3)) + T.curb, hi = Math.max(Math.max(c0, c1), Math.max(c2, c3)) + T.curb;
             return Math.min(Math.max(S * Math.round(h / S), lo), hi) + 0;
         };
+        // Y1: the stack, after the plan and its caps (K20); a decked lot's massing stands on its top deck, over its base
+        const stack = G.decks !== undefined ? this.#stack(made) : null;
+        const top = stack === null ? undefined : this.#plane(stack.hi);
+        const terraces: Terr[] = [], doors: Door[] = [];
         for (const { b, open, cands } of plans) {
             let yb: number | undefined;
             if (b.whole) {
@@ -413,6 +500,7 @@ export class DistrictLayout {
                 }
                 record(b, { y: yb, open });
                 if (yb === undefined) continue;
+                if (stack !== null) terraces.push({ u0: b.u0, u1: b.u1, v0: b.v0, v1: b.v1, y: yb, n: b.n, l: b.l, rows: b.rows });
             } else record(b);
             for (const c of cands) {
                 if (!b.whole && !(inside(c.u0, c.v0, mB) && inside(c.u1, c.v0, mB) && inside(c.u0, c.v1, mB) && inside(c.u1, c.v1, mB))) continue;
@@ -427,12 +515,184 @@ export class DistrictLayout {
                     if (Number.isNaN(yt)) continue;
                     this.#tall(yt, `lot (${key.i}, ${key.j}) ${b.n} ${b.l} ${c.side} ${c.s}`, D.anchor, w[0], w[1], hu, hv);
                     yl = yt;
+                    if (stack !== null) terraces.push({ u0: c.u0, u1: c.u1, v0: c.v0, v1: c.v1, y: yl, n: b.n, l: b.l, rows: b.rows });
                 }
                 const gate = c.faces === 0 ? toW(c.u0, vc) : c.faces === 1 ? toW(c.u1, vc) : c.faces === 2 ? toW(uc, c.v0) : toW(uc, c.v1);
-                this.#mass(c, b, yl, hu, hv, mid, w, gate, LR, gi, key, D.axis, lots, boxes);
+                const deck = top !== undefined && b.whole && yl < top ? { top, sunk: this.#sunk(yl), doors } : undefined;
+                this.#mass(c, b, yl, hu, hv, mid, w, gate, LR, gi, key, D.axis, lots, boxes, deck);
             }
         }
+        if (stack !== null) {
+            this.#slabs(made, { G, LR, gi, stack, A, B, n0, n1, l0, l1, widthOf, avenue, kept, terraces, doors, inside, toW, owned, slabs });
+        }
         return made.records;
+    }
+
+    /**
+     * Y1 (§6.11): a decked district's street slabs. Decked crossings, canyons and bridges; each slab clears h⁺ by c and
+     * keeps clear of every other district's bed and of the arterials. Then the deck graph (K23): a slab not joined to the
+     * ground through slabs and bases is not made.
+     */
+    #slabs(made: Made, x: DeckCtx): void {
+        const r = this.#r, D = made.pub, key = D.key, dk = r.decks!, G = x.G, L = this.#L, gr = this.#ground;
+        const { A, B, n0, n1, l0, l1 } = x, across = l1 - l0 + 1, lo = x.stack.lo, hi = x.stack.hi;
+        const t = dk.slab, c = dk.clearance, g = x.LR.gap, wv = G.street.width, f = r.falloff, W = r.arterial.width;
+        // ε: the finest triangle's diagonal and 1 mm, so h⁺ bounds every sample of a triangle meeting the footprint
+        const eps = Math.SQRT2 * (L / ((1 << gr.finestLevel) * gr.tileQuads)) + MM;
+        const mY = Math.max(W / 2 + f, widestLine(r) / 2 + f - W / 2) + eps;
+        const a = (n: number): number => A[n - n0], b = (l: number): number => B[l - l0];
+        const cellId = (n: number, l: number): number => (n - n0) * across + (l - l0);
+        // the cells of whole blocks with terraces, and every terrace by the cells of its block
+        const whole = new Set<number>(), byCell = new Map<number, Terr[]>();
+        for (const tr of x.terraces) {
+            for (let k = 0; k < tr.rows; k++) {
+                const id = cellId(tr.n, tr.l + k), list = byCell.get(id);
+                if (list) list.push(tr); else byCell.set(id, [tr]);
+            }
+        }
+        for (const { rec } of made.records!.blocks) if (rec.whole && rec.y !== undefined) for (let k = 0; k < rec.rows; k++) whole.add(cellId(rec.key.n, rec.key.l + k));
+        const isWhole = (n: number, l: number): boolean => n >= n0 && n < n1 && l >= l0 && l < l1 && whole.has(cellId(n, l));
+        const decked = (n: number, l: number): boolean => isWhole(n - 1, l - 1) && isWhole(n, l - 1) && isWhole(n - 1, l) && isWhole(n, l);
+        // canyons (Q5): an avenue chosen keeps its lowest κ decks and is open above them
+        const canyon = new Map<number, number>(), cy = G.decks!.canyons;
+        if (cy !== undefined) {
+            for (let n = n0; n <= n1; n++) {
+                if (!x.avenue(n) || !(unit(districtHash(this.#seed, DTAG.CANYON, x.gi, key.i, key.j, 0, n, NONE)) < (cy.share ?? 1))) continue;
+                const k0 = cy.kept[0], k1 = cy.kept[1];
+                canyon.set(n, k0 + Math.min(k1 - k0, Math.floor((k1 - k0 + 1) * unit(districtHash(this.#seed, DTAG.KEPT, x.gi, key.i, key.j, 0, n, NONE)))));
+            }
+        }
+        const open = (n: number, k: number): boolean => { const kk = canyon.get(n); return kk !== undefined && k >= lo + kk; };
+        // the lines and cells near an interval: indices into A (or B) of lines within it, of cells meeting it
+        const first = (arr: readonly number[], v: number): number => { let p = 0, q = arr.length; while (p < q) { const m = (p + q) >> 1; if (arr[m] < v) p = m + 1; else q = m; } return p; };
+        const past = (arr: readonly number[], v: number): number => { let p = 0, q = arr.length; while (p < q) { const m = (p + q) >> 1; if (arr[m] <= v) p = m + 1; else q = m; } return p; };
+        const Ru = Math.max(G.avenue.width, G.street.width) / 2 + f + eps, Rt = this.#r.terrace!.falloff + eps;
+        // h⁺: the greatest target of every bed and terrace of the district that reaches the footprint (§6.11)
+        const hplus = (u0: number, u1: number, v0: number, v1: number): number => {
+            let h = -Infinity;
+            // beds of lines of constant u: line n at a(n), its segments along v
+            for (let i = first(A, u0 - Ru), ie = past(A, u1 + Ru); i < ie; i++) {
+                const n = n0 + i, an = A[i], R = x.widthOf(0, n) / 2 + f + eps, du = Math.max(0, u0 - an, an - u1);
+                if (du > R) continue;
+                for (let j = Math.max(0, first(B, v0 - R) - 1), je = Math.min(B.length - 1, past(B, v1 + R)); j < je; j++) {
+                    const s = x.kept.get(`0,${n},${l0 + j}`);
+                    if (s === undefined) continue;
+                    const dv = Math.max(0, v0 - s[1], s[0] - v1);
+                    if (du * du + dv * dv <= R * R) h = Math.max(h, s[2], s[3]);
+                }
+            }
+            // beds of lines of constant v: line l at b(l), its segments along u
+            const Rv = wv / 2 + f + eps;
+            for (let j = first(B, v0 - Rv), je = past(B, v1 + Rv); j < je; j++) {
+                const l = l0 + j, bl = B[j], dv = Math.max(0, v0 - bl, bl - v1);
+                if (dv > Rv) continue;
+                for (let i = Math.max(0, first(A, u0 - Rv) - 1), ie = Math.min(A.length - 1, past(A, u1 + Rv)); i < ie; i++) {
+                    const s = x.kept.get(`1,${l},${n0 + i}`);
+                    if (s === undefined) continue;
+                    const du = Math.max(0, u0 - s[1], s[0] - u1);
+                    if (du * du + dv * dv <= Rv * Rv) h = Math.max(h, s[2], s[3]);
+                }
+            }
+            // terraces: each block's, and each cut lot's own, grown by its kerb
+            for (let i = Math.max(0, first(A, u0 - Rt) - 1), ie = Math.min(A.length - 1, past(A, u1 + Rt)); i < ie; i++) {
+                for (let j = Math.max(0, first(B, v0 - Rt) - 1), je = Math.min(B.length - 1, past(B, v1 + Rt)); j < je; j++) {
+                    for (const tr of byCell.get(cellId(n0 + i, l0 + j)) ?? []) {
+                        if (tr.u0 - Rt <= u1 && tr.u1 + Rt >= u0 && tr.v0 - Rt <= v1 && tr.v1 + Rt >= v0) h = Math.max(h, tr.y);
+                    }
+                }
+            }
+            return h;
+        };
+        // a footprint clear of every other district's bed and of the arterials: its corners inside the cell shrunk by mY
+        const clear = (u0: number, u1: number, v0: number, v1: number): boolean =>
+            x.inside(u0, v0, mY) && x.inside(u1, v0, mY) && x.inside(u0, v1, mY) && x.inside(u1, v1, mY);
+        const Y = (k: number): number => this.#plane(k);
+        const stands = (h: number, k: number): boolean => Y(k) - t >= h + c;          // false where h is NaN
+
+        // the candidates, before the graph: each in range of the i64 columns by its middle
+        const cand: SlabCand[] = [], at = new Map<string, number>(), owners: { owner: Column; fx: number; fz: number; w: [number, number] }[] = [];
+        const add = (s: SlabCand): void => {
+            const w = x.toW((s.u0 + s.u1) / 2, (s.v0 + s.v1) / 2), mid = x.owned(w[0], w[1]);
+            if (!isCellAxis(mid.owner.x) || !isCellAxis(mid.owner.z)) return;
+            at.set(`${s.axis},${s.line},${s.seg},${s.k}`, cand.length);
+            cand.push(s);
+            owners.push({ ...mid, w });
+        };
+        // lines of constant u: from a decked crossing's middle, or the facade line before it
+        for (let n = n0; n <= n1; n++) {
+            const hw = (x.widthOf(0, n) + g) / 2, u0 = a(n) - hw, u1 = a(n) + hw;
+            for (let l = l0; l < l1; l++) {
+                if (!x.kept.has(`0,${n},${l}`) || !isWhole(n - 1, l) || !isWhole(n, l)) continue;
+                const vs = decked(n, l) ? b(l) : b(l) + (wv + g) / 2, ve = decked(n, l + 1) ? b(l + 1) : b(l + 1) - (wv + g) / 2;
+                if (!(ve > vs) || !clear(u0, u1, vs, ve)) continue;
+                const hp = hplus(u0, u1, vs, ve);
+                for (let k = lo; k <= hi; k++) if (!open(n, k) && stands(hp, k)) add({ axis: 0, line: n, seg: l, k, u0, u1, v0: vs, v1: ve, bridge: 0 });
+            }
+        }
+        // lines of constant v: between the planes of the lines of constant u, an end reaching an open canyon's middle as
+        // a bridge where both halves stand so (h⁺ of each one-end footprint: hs its start's, he its end's)
+        interface VSeg { readonly l: number; readonly n: number; readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly hp: number; readonly hs: number; readonly he: number }
+        const vsegs = new Map<string, VSeg>();
+        for (let l = l0; l <= l1; l++) {
+            const v0 = b(l) - (wv + g) / 2, v1 = b(l) + (wv + g) / 2;
+            for (let n = n0; n < n1; n++) {
+                if (!x.kept.has(`1,${l},${n}`) || !isWhole(n, l - 1) || !isWhole(n, l)) continue;
+                const u0 = a(n) + (x.widthOf(0, n) + g) / 2, u1 = a(n + 1) - (x.widthOf(0, n + 1) + g) / 2;
+                if (!(u1 > u0) || !clear(u0, u1, v0, v1)) continue;
+                const hs = canyon.has(n) && decked(n, l) && clear(a(n), u1, v0, v1) ? hplus(a(n), u1, v0, v1) : NaN;
+                const he = canyon.has(n + 1) && decked(n + 1, l) && clear(u0, a(n + 1), v0, v1) ? hplus(u0, a(n + 1), v0, v1) : NaN;
+                vsegs.set(`${l},${n}`, { l, n, u0, u1, v0, v1, hp: hplus(u0, u1, v0, v1), hs, he });
+            }
+        }
+        for (const s of vsegs.values()) {
+            const left = vsegs.get(`${s.l},${s.n - 1}`), right = vsegs.get(`${s.l},${s.n + 1}`);
+            for (let k = lo; k <= hi; k++) {
+                if (!stands(s.hp, k)) continue;
+                const bs = open(s.n, k) && stands(s.hs, k) && left !== undefined && stands(left.he, k);
+                const be = open(s.n + 1, k) && stands(s.he, k) && right !== undefined && stands(right.hs, k);
+                add({ axis: 1, line: s.l, seg: s.n, k, u0: bs ? a(s.n) : s.u0, u1: be ? a(s.n + 1) : s.u1, v0: s.v0, v1: s.v1, bridge: (bs ? 1 : 0) | (be ? 2 : 0) });
+            }
+        }
+
+        // the deck graph (§6.8, K23): union-find over the ground (0) and the slabs (1 …); every base stands on the ground,
+        // so a base's door joins its slab to the ground
+        const parent = new Int32Array(cand.length + 1);
+        for (let i = 0; i < parent.length; i++) parent[i] = i;
+        const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+        const join = (p: number, q: number): void => { const u = find(p), v = find(q); if (u !== v) parent[Math.max(u, v)] = Math.min(u, v); };
+        const id = (axis: 0 | 1, line: number, seg: number, k: number): number => { const i = at.get(`${axis},${line},${seg},${k}`); return i === undefined ? -1 : i + 1; };
+        cand.forEach((s, i) => {
+            const me = i + 1;
+            if (s.axis === 0) {
+                // the next slab along its line: the two stand only where the four cells about the crossing between them
+                // are whole, so it is decked, and they meet at its middle
+                const q = id(0, s.line, s.seg + 1, s.k);
+                if (q > 0) join(me, q);
+                return;
+            }
+            // the slabs of the line of constant u at each end, at a decked crossing; a bridge's other half
+            for (const [n, e] of [[s.seg, 1], [s.seg + 1, 2]] as const) {
+                if (decked(n, s.line)) for (const l of [s.line - 1, s.line]) { const q = id(0, n, l, s.k); if (q > 0) join(me, q); }
+                if (s.bridge & e) { const q = id(1, s.line, e === 1 ? s.seg - 1 : s.seg + 1, s.k); if (q > 0) join(me, q); }
+            }
+        });
+        for (const d of x.doors) {
+            for (let k = lo; k <= hi; k++) {
+                if (!(Y(k) >= d.sunk)) continue;
+                const q = id(d.street.axis, d.street.line, d.street.segment, k);
+                if (q > 0) join(0, q);
+            }
+        }
+        cand.forEach((s, i) => {
+            if (find(i + 1) !== 0) { this.stats.unjoined++; return; }
+            const o = owners[i];
+            x.slabs.push({ owner: o.owner, rec: {
+                key: { district: key, deck: s.k, street: { district: key, axis: s.axis, line: s.line, segment: s.seg } },
+                x: o.w[0] - o.fx * L, y: Y(s.k) - t, z: o.w[1] - o.fz * L, half: [(s.u1 - s.u0) / 2, (s.v1 - s.v0) / 2, t / 2], axis: D.axis,
+                style: dk.style, seed: lotHash(this.#seed, DTAG.SLAB, 0, key.i, key.j, s.axis, s.line, s.seg, s.k),
+            } });
+            this.stats.slabs++;
+        });
     }
 
     /**
@@ -484,7 +744,7 @@ export class DistrictLayout {
     /** A kept lot's record and its building's boxes (§6.10's rows "Density" to "Boxes"). */
     #mass(c: Cand, b: Rect, y: number, hu: number, hv: number, mid: { owner: Column; fx: number; fz: number }, w: readonly [number, number],
         gate: readonly [number, number], LR: LotRule, gi: number, key: DistrictKey, axis: readonly [number, number],
-        lots: Owned<DistrictLot>[], boxes: Owned<Box>[]): void {
+        lots: Owned<DistrictLot>[], boxes: Owned<Box>[], deck?: { readonly top: number; readonly sunk: number; readonly doors: Door[] }): void {
         const r = this.#r, L = this.#L, S = r.storey!;
         this.stats.lots++;
         const lx = w[0] - mid.fx * L, lz = w[1] - mid.fz * L;
@@ -505,9 +765,11 @@ export class DistrictLayout {
         lots.push({ owner: mid.owner, rec: { key: lk, x: lx, z: lz, y, axis, half: [hu, hv], whole: b.whole, faces: c.faces, street: c.street, gate: [gate[0] - mid.fx * L, gate[1] - mid.fz * L], rule: ri, style, seed } });
         // the parts: the footprint is the lot inset by half the gap; a part narrower than `least` is not built
         const g2 = LR.gap / 2, fu = hu - g2, fv = hv - g2;
+        // Y1: a decked lot's massing stands on its top deck (§6.4)
+        const stand = deck === undefined ? y : deck.top, before = boxes.length;
         let below = 0, top = undefined as readonly [number, number] | undefined;
         const part = (n: number, pu: number, pv: number, storeys: number): void => {
-            boxes.push({ owner: mid.owner, rec: { key: { ...lk, part: n }, x: lx, y: y + S * below, z: lz, half: [pu, pv, (storeys * S) / 2], axis, style, seed } });
+            boxes.push({ owner: mid.owner, rec: { key: { ...lk, part: n }, x: lx, y: stand + S * below, z: lz, half: [pu, pv, (storeys * S) / 2], axis, style, seed } });
             below = below + storeys;
             top = [pu, pv];
         };
@@ -528,6 +790,11 @@ export class DistrictLayout {
         if (M.crown !== undefined && top !== undefined) {
             const cu = top[0] - M.crown.inset, cv = top[1] - M.crown.inset;
             if (2 * Math.min(cu, cv) >= M.least) part(sections + 1, cu, cv, M.crown.storeys);
+        }
+        // Y1: a built lot's base, from its terrace sunk to the storey lattice up to the top deck; its door on its street
+        if (deck !== undefined && boxes.length > before) {
+            boxes.push({ owner: mid.owner, rec: { key: { ...lk, part: BASE_PART }, x: lx, y: deck.sunk, z: lz, half: [fu, fv, (deck.top - deck.sunk) / 2], axis, style, seed } });
+            deck.doors.push({ street: c.street, sunk: deck.sunk });
         }
     }
 
@@ -558,7 +825,7 @@ export class DistrictLayout {
         const ci = floorDiv(column.x, Q), cj = floorDiv(column.z, Q);
         let rb = 0;
         for (const g of r.grids) rb = Math.max(rb, blockHalfDiagonal(g));
-        const arterials: Arterial[] = [], streets: Street[] = [], blocks: Block[] = [], lots: DistrictLot[] = [], boxes: Box[] = [];
+        const arterials: Arterial[] = [], streets: Street[] = [], blocks: Block[] = [], lots: DistrictLot[] = [], boxes: Box[] = [], slabs: Slab[] = [];
         let read = 0;
         const reading: Made[] = [];
         for (let dj = -3n; dj <= 3n; dj++) {
@@ -584,8 +851,11 @@ export class DistrictLayout {
             for (const b of rec.blocks) if (mine(b.owner)) blocks.push(b.rec);
             for (const t of rec.lots) if (mine(t.owner)) lots.push(t.rec);
             for (const x of rec.boxes) if (mine(x.owner)) boxes.push(x.rec);
+            for (const s of rec.slabs) if (mine(s.owner)) slabs.push(s.rec);
         }
-        if (boxes.length > this.#caps.boxes) throw new RangeError(`DistrictLayout: column (${column.x}, ${column.z}) owns ${boxes.length} boxes, above caps.boxes ${this.#caps.boxes}; raise it, or thin the massing.`);
+        if (boxes.length + slabs.length > this.#caps.boxes) {
+            throw new RangeError(`DistrictLayout: column (${column.x}, ${column.z}) owns ${boxes.length} boxes${slabs.length > 0 ? ` and ${slabs.length} slabs` : ''}, above caps.boxes ${this.#caps.boxes}; raise it, or thin the massing${slabs.length > 0 ? ' or the decks' : ''}.`);
+        }
         const dk = (a: DistrictKey, b: DistrictKey): number => keyLess(a, b) ? -1 : keyLess(b, a) ? 1 : 0;
         const lk = (p: DistrictLotKey, q: DistrictLotKey): number => dk(p.district, q.district) || p.n - q.n || p.l - q.l || p.side - q.side || p.s - q.s;
         arterials.sort((p, q) => dk(p.key.a, q.key.a) || dk(p.key.b, q.key.b) || p.key.piece - q.key.piece);
@@ -593,7 +863,9 @@ export class DistrictLayout {
         blocks.sort((p, q) => dk(p.key.district, q.key.district) || p.key.n - q.key.n || p.key.l - q.key.l);
         lots.sort((p, q) => lk(p.key, q.key));
         boxes.sort((p, q) => lk(p.key, q.key) || p.key.part - q.key.part);
-        const cell = { arterials, streets, blocks, lots, boxes };
+        slabs.sort((p, q) => dk(p.key.district, q.key.district) || p.key.deck - q.key.deck
+            || p.key.street.axis - q.key.street.axis || p.key.street.line - q.key.street.line || p.key.street.segment - q.key.street.segment);
+        const cell = { arterials, streets, blocks, lots, boxes, slabs };
         this.#cells.set(name, cell);
         return cell;
     }
@@ -724,11 +996,15 @@ export class DistrictLayout {
                 for (const s of cell.streets) beds(s.points, s.width);
                 for (const b of cell.blocks) if (b.whole) all.push({ kind: b.open ? 7 : 5, sx, sz, rect: b });
                 for (const t of cell.lots) if (!t.whole) all.push({ kind: 5, sx, sz, rect: t });
-                // a lot's first box holds every part's footprint: the later ones step in
+                // a lot's first box holds every part's footprint: the later ones step in. Y1: a decked lot's base, its last
+                // box, holds its footprint whole, where its first may be a section
                 let last: DistrictLotKey | undefined;
                 for (const x of cell.boxes) {
                     const k = x.key;
-                    if (last && last.n === k.n && last.l === k.l && last.side === k.side && last.s === k.s && last.district.i === k.district.i && last.district.j === k.district.j) continue;
+                    if (last && last.n === k.n && last.l === k.l && last.side === k.side && last.s === k.s && last.district.i === k.district.i && last.district.j === k.district.j) {
+                        if (k.part === BASE_PART) all[all.length - 1] = { kind: 6, sx, sz, rect: { x: x.x, z: x.z, axis: x.axis, half: [x.half[0], x.half[1]] } };
+                        continue;
+                    }
                     last = k;
                     all.push({ kind: 6, sx, sz, rect: { x: x.x, z: x.z, axis: x.axis, half: [x.half[0], x.half[1]] } });
                 }
@@ -777,10 +1053,45 @@ export class DistrictLayout {
             }
         }
         const r = this.#r;
-        const top = this.#lots ? hi + r.step / 2 + r.terrace!.curb + r.storey! * tallestStoreys(r) + MM : hi + r.step / 2 + MM;
-        const out = [lo - r.step / 2 - MM, top] as const;
+        let top = this.#lots ? hi + r.step / 2 + r.terrace!.curb + r.storey! * tallestStoreys(r) + MM : hi + r.step / 2 + MM;
+        let bottom = lo - r.step / 2 - MM;
+        if (this.#decks) {
+            // Y1 (§6.11): a base sinks less than a storey below its terrace; a stack tops out by its site's ground
+            bottom = bottom - Math.max(0, r.storey! - r.terrace!.curb);
+            top = Math.max(top, this.#deckTop(column));
+        }
+        const out = [bottom, top] as const;
         this.#bounds.set(name, out);
         return out;
+    }
+
+    /**
+     * Y1: the highest a stack and its massing can reach in the column. Over each district whose cell reaches it (its
+     * site and cell are hashes: no field and no height is read), its site column's ground top plus step/2 + c + t, the
+     * deepest stack's decks and the tallest massing, plus 1 mm (§6.11's "Bounds").
+     */
+    #deckTop(column: Column): number {
+        const r = this.#r, Q = BigInt(r.lattice.columns), L = this.#L, dk = r.decks!, S = r.storey!;
+        const ci = floorDiv(column.x, Q), cj = floorDiv(column.z, Q);
+        let rb = 0;
+        for (const g of r.grids) rb = Math.max(rb, blockHalfDiagonal(g));
+        const reach = rb + r.arterial.width;
+        const extra = r.step / 2 + dk.clearance + dk.slab + dk.pitch * S * deepestStack(r) + S * tallestStoreys(r) + MM;
+        let top = -Infinity;
+        for (let dj = -3n; dj <= 3n; dj++) {
+            for (let di = -3n; di <= 3n; di++) {
+                const key = { i: ci + di, j: cj + dj }, anchor = { x: key.i * Q, z: key.j * Q };
+                if (!(isCellAxis(anchor.x) && isCellAxis(anchor.z) && isCellAxis(anchor.x + Q - 1n) && isCellAxis(anchor.z + Q - 1n))) continue;
+                const nb = neighbours(this.#lat, key, this.#offsets, this.#triangles), V = nb.vertices;
+                const ox = Number(anchor.x - column.x) * L, oz = Number(anchor.z - column.z) * L;
+                let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+                for (let k = 0; k < V.length; k += 2) { x0 = Math.min(x0, V[k]); x1 = Math.max(x1, V[k]); z0 = Math.min(z0, V[k + 1]); z1 = Math.max(z1, V[k + 1]); }
+                if (x1 + ox + reach < 0 || x0 + ox - reach > L || z1 + oz + reach < 0 || z0 + oz - reach > L) continue;
+                const [sx, sz] = siteOffset(this.#seed, r.lattice.columns, L, r.lattice.jitter, key);
+                top = Math.max(top, this.#ground0({ x: anchor.x + BigInt(Math.floor(sx / L)), z: anchor.z + BigInt(Math.floor(sz / L)) })[1] + extra);
+            }
+        }
+        return top;
     }
 
     // -----------------------------------------------------------------------------------------------------------

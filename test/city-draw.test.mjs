@@ -5,8 +5,8 @@
 //   DH10  city/draw alone carries no layout and no terrain generation; packBoxes alone no GPU code; an app importing
 //         neither carries none of the draw; the size line
 //   PK1   packBoxes: each row byte for byte against one written from §6.11's words; each page's box the least f32 box
-//         holding its rows' boxes widened by δ; the same bytes packed in a worker
-//   PK2   packBoxes' refusals, each naming the box by its key
+//         holding its rows' boxes widened by δ; the same bytes packed in a worker; Y1's slabs and bases among the rows
+//   PK2   packBoxes' refusals, each naming the box (or Y1's slab) by its key
 //   DH17a the pipelines compiled once: four at create, one at casters however many calls overlap, none after
 //   DH17b the groups bound, the batches' indirect arguments, the cube, the stages' dispatches
 //   DH17c the rows, pages and uniform on the device: each column's rows at its pages, the lowest free pages first, the
@@ -72,6 +72,9 @@ const EDGES = [
 let layoutBoxes = null;
 /** A real column's boxes: G2's lots fixture at column (0, 0). */
 const real = () => (layoutBoxes ??= F.makeDistricts(city, F.lotsRecipe()).cell(C0).boxes);
+/** Y1: a decked column's boxes (their bases part 128) and slabs (part 0), in one list as a game would draw them. */
+let deckRecords = null;
+const decked = () => (deckRecords ??= (cell => [...cell.boxes, ...cell.slabs])(F.makeDistricts(city, F.decksRecipe()).cell(C0)));
 
 // ---------------------------------------------------------------------------------------------------------------
 // The mock device
@@ -187,13 +190,13 @@ const CITY_DRAW_LINE = Number(process.env.CITY_DRAW_LINE ?? 12000);
 // PK1, PK2: packBoxes
 // ---------------------------------------------------------------------------------------------------------------
 
-/** §6.11's row, from its words: x, y, z, h = 2·half[2], hu, hv as f32; the axis as WGSL's pack2x16snorm; style, part (≤ 255), seed mod 2^16. */
+/** §6.11's row, from its words: x, y, z, h = 2·half[2], hu, hv as f32; the axis as WGSL's pack2x16snorm; style, part (≤ 255; a slab's 0, Y1's §6.10), seed mod 2^16. */
 function rowOf(b) {
     const v = new DataView(new ArrayBuffer(32));
     [b.x, b.y, b.z, 2 * b.half[2], b.half[0], b.half[1]].forEach((x, i) => v.setFloat32(4 * i, x, true));
     const snorm = a => Math.floor(0.5 + 32767 * Math.min(1, Math.max(-1, a)));
     v.setInt16(24, snorm(b.axis[0]), true); v.setInt16(26, snorm(b.axis[1]), true);
-    v.setUint8(28, b.style); v.setUint8(29, Math.min(b.key.part, 255)); v.setUint16(30, b.seed % 65536, true);
+    v.setUint8(28, b.style); v.setUint8(29, Math.min(b.key.part ?? 0, 255)); v.setUint16(30, b.seed % 65536, true);
     return new Uint8Array(v.buffer);
 }
 const bits32 = new Float32Array(1), int32 = new Int32Array(bits32.buffer);
@@ -234,7 +237,9 @@ function checkPages(packed, label) {
 }
 
 test('PK1: packBoxes writes each row as §6.11 words it and each page\'s box as the least f32 box holding its rows\' boxes widened by δ; a worker packs the same bytes', async () => {
-    const sets = { real: real(), made: made(1500, 3), edges: EDGES, one: made(1, 7), page: made(256, 1), empty: [] };
+    const sets = { real: real(), made: made(1500, 3), edges: EDGES, one: made(1, 7), page: made(256, 1), empty: [], decked: decked() };
+    const slabs = sets.decked.filter(b => b.key.deck !== undefined).length, bases = sets.decked.filter(b => b.key.part === 128).length;
+    assert.ok(slabs > 20 && bases > 100, `the decked column holds ${slabs} slabs and ${bases} bases`);
     for (const [name, boxes] of Object.entries(sets)) {
         const packed = D.packBoxes(boxes, L);
         assert.equal(packed.count, boxes.length);
@@ -279,6 +284,10 @@ test('PK2: packBoxes refuses, naming the box by its key, a value not finite, a n
     bad(() => ({ style: 256 }), /has style 256; a style is a u8/);
     bad(b => ({ key: { ...b.key, part: -1 } }), /has part -1; a part is a whole number ≥ 0/, /box 3 \(district \(0, -3\), block \(3, 3\), side 3, lot 3, part -1\)/);
     bad(() => ({ seed: 2 ** 32 }), /has seed 4294967296; a seed is a u32/);
+    // Y1: a slab is named by its key
+    const slab = { key: { district: { i: 4n, j: -2n }, deck: 7, street: { district: { i: 4n, j: -2n }, axis: 1, line: 5, segment: -3 } }, x: 10, y: 20, z: 30, half: [12, 4, 0.75], axis: [1, 0], style: 8, seed: 99 };
+    assert.throws(() => D.packBoxes([...base, { ...slab, y: NaN }], L), e => e instanceof RangeError && /slab 5 \(district \(4, -2\), deck 7, street 1 5 -3\) has y NaN/.test(e.message));
+    assert.equal(D.packBoxes([...base, slab], L).count, 6);
     assert.throws(() => D.packBoxes([{ x: 0 }], L), /packBoxes: box 0 has no half or axis/);
     assert.throws(() => D.packBoxes([null], L), /packBoxes: box 0 is not a Box record/);
     for (const c of [1000, 32, 131072, '1024']) assert.throws(() => D.packBoxes(base, c), /packBoxes: cellSize .* is not a power of two from 64 to 65536/);

@@ -13,10 +13,12 @@ export { LAYOUT_FORMAT, checkLayoutRecipe } from './validate';
 export { checkRoad, roadFromPolyline } from './road';
 
 // Slice 2, G1: districts on a lattice of whole columns, their borders and arterials, grids, streets and blocks; G2: lots,
-// buildings as boxes and terraces (docs/city-district-design.md).
+// buildings as boxes and terraces (docs/city-district-design.md). Slice 3, Y1: decks, street slabs and bases through the
+// decks (docs/city-deck-design.md).
 export type {
-    Arterial, ArterialKey, Block, Box, BoxKey, District, DistrictCaps, DistrictCell, DistrictChoice, DistrictChoices,
-    DistrictKey, DistrictLot, DistrictLotKey, DistrictRecipe, DistrictRoad, GridRule, LotRule, MassingRule, Street, StreetKey,
+    Arterial, ArterialKey, Block, Box, BoxKey, DeckLattice, DeckRule, DeckStack, District, DistrictCaps, DistrictCell,
+    DistrictChoice, DistrictChoices, DistrictKey, DistrictLot, DistrictLotKey, DistrictRecipe, DistrictRoad, GridRule, LotRule,
+    MassingRule, Slab, SlabKey, Street, StreetKey,
 } from './district/types';
 export { DistrictLayout } from './district/layout';
 export { DISTRICT_FORMAT, checkDistrictRecipe } from './district/validate';

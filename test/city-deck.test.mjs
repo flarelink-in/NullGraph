@@ -1,0 +1,703 @@
+// null-graph/city's decks, Y1 (docs/city-deck-design.md §9): YH3 orders and workers, YH4 one owner and equal bytes over
+// 7 × 7 columns with covers against its rule, YH5 stacks (K19, K20), YH6 no shared volume over a thousand districts, YH7
+// clearance over every finest triangle under a slab (the valley, the planes' extremes, random districts), YH8 every slab
+// reached from the ground, the graph rebuilt from the records alone, YH9 bounds from the recipe alone, YH11 refusals by
+// name and caps before work, YH12 edits stay local. YH1 is in DH1 (test/city-district.test.mjs), YH2 in DH2
+// (test/terrain-engines.mjs --suite district). Each was seen failing first (test/city-district-mutants.mjs).
+//
+//   node --test test/city-deck.test.mjs
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Worker } from 'node:worker_threads';
+import * as city from '../dist/city.js';
+import * as T from '../dist/terrain.js';
+import * as D from './fixtures/district-fixtures.mjs';
+import { sha256 } from './fixtures/sha256.mjs';
+
+const L = 1024, SEED = D.SEED_D, EPS = 2 ** -20, BASE = 128;
+const name = c => `${c.x},${c.z}`;
+const ks = k => `${k.i},${k.j}`;
+/** A column axis within signed 64 bits: past either end there is no column. */
+const inI64 = v => v >= -(2n ** 63n) && v < 2n ** 63n;
+const hashOf = (lay, c) => D.columnHash(lay, c, sha256);
+const lotKey = k => `${ks(k.district)}|${k.n}|${k.l}|${k.side}|${k.s}`;
+const streetKey = k => `${ks(k.district)}|${k.axis}|${k.line}|${k.segment}`;
+const slabKey = k => `${ks(k.district)}|${k.deck}|${streetKey(k.street)}`;
+const columns = (x0, x1, z0, z1) => { const o = []; for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) o.push({ x: BigInt(x), z: BigInt(z) }); return o; };
+const rng = seed => { let s = seed >>> 0; return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }; };
+const gapOf = (lay, recipe, t) => recipe.grids[lay.district(t.key.district).grid].lots.gap;
+
+// ---------------------------------------------------------------------------------------------------------------
+// references, written from the gate's rows (§6.11) in whole 1/64 m
+
+/** Plane Y_k: (64·y₀ + k·pitch·64·storey)/64, in BigInt. */
+const plane = (r, k) => Number(BigInt(64 * r.decks.datum) + BigInt(k) * BigInt(r.decks.pitch) * BigInt(64 * r.storey)) / 64;
+/** A base's bottom: its terrace sunk to the storey lattice from y₀. */
+function sunkOf(r, T_) {
+    const y64 = BigInt(64 * r.decks.datum), S64 = BigInt(64 * r.storey), d = BigInt(64 * T_) - y64;
+    let q = d / S64;                                       // toward zero; floor below
+    if (q * S64 > d) q -= 1n;
+    return Number(y64 + S64 * q) / 64;
+}
+/** A district's stack from its site's ground (the game's stamps only) and its depth field, or null. */
+function stackOf(lay, r, ground, key, depth) {
+    const d = lay.district(key), G = r.grids[d.grid];
+    if (!d.built || G.decks === undefined) return null;
+    const fx = Math.floor(d.x / L), fz = Math.floor(d.z / L), col = { x: d.anchor.x + BigInt(fx), z: d.anchor.z + BigInt(fz) };
+    const h = T.sampleHeight(ground.recipe, SEED, ground.stamps, col, d.x - fx * L, d.z - fz * L), h0 = r.step * Math.round(h / r.step);
+    const dk = r.decks, N = BigInt(64 * h0) + BigInt(64 * dk.clearance) + BigInt(64 * dk.slab) - BigInt(64 * dk.datum);
+    const P = BigInt(dk.pitch) * BigInt(64 * r.storey);
+    let lo = N / P;                                        // toward zero: the ceiling below 0, the floor above
+    if (lo * P < N) lo += 1n;
+    const v = Math.max(0, Math.min(depth(col, d.x - fx * L, d.z - fz * L), 1 - 2 ** -24)), [c0, c1] = G.decks.count;
+    const n = c0 + Math.min(c1 - c0, Math.floor((c1 - c0 + 1) * v));
+    return { lo: Number(lo), hi: Number(lo) + n - 1 };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// geometry
+
+/** Oriented rectangles: centre, axis d, half extents; shifted into another column's frame. */
+const rectOf = (b, sx, sz) => ({ x: b.x + sx, z: b.z + sz, d: b.axis, h: b.half });
+const corners = R => {
+    const [dx, dz] = R.d, ex = -dz, ez = dx, out = [];
+    for (const [a, c] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) out.push([R.x + a * R.h[0] * dx + c * R.h[1] * ex, R.z + a * R.h[0] * dz + c * R.h[1] * ez]);
+    return out;
+};
+/** Separating axes: the rectangles overlap by more than eps. */
+function overlap(A, B, eps) {
+    const ca = corners(A), cb = corners(B);
+    for (const [dx, dz] of [A.d, [-A.d[1], A.d[0]], B.d, [-B.d[1], B.d[0]]]) {
+        const pa = ca.map(p => p[0] * dx + p[1] * dz), pb = cb.map(p => p[0] * dx + p[1] * dz);
+        if (Math.min(...pa) >= Math.max(...pb) - eps || Math.min(...pb) >= Math.max(...pa) - eps) return false;
+    }
+    return true;
+}
+/** Whether two convex polygons are apart by more than eps along an edge's normal of either. */
+function apart(P, Q, eps) {
+    for (const poly of [P, Q]) for (let i = 0; i < poly.length; i++) {
+        const [x0, z0] = poly[i], [x1, z1] = poly[(i + 1) % poly.length], len = Math.sqrt((x1 - x0) ** 2 + (z1 - z0) ** 2), nx = -(z1 - z0) / len, nz = (x1 - x0) / len;
+        let p0 = Infinity, p1 = -Infinity, q0 = Infinity, q1 = -Infinity;
+        for (const [x, z] of P) { const d = x * nx + z * nz; p0 = Math.min(p0, d); p1 = Math.max(p1, d); }
+        for (const [x, z] of Q) { const d = x * nx + z * nz; q0 = Math.min(q0, d); q1 = Math.max(q1, d); }
+        if (p0 > q1 + eps || q0 > p1 + eps) return true;
+    }
+    return false;
+}
+const reachOf = R => Math.sqrt(R.h[0] * R.h[0] + R.h[1] * R.h[1]);
+/** A uniform grid over x–z: each item under the cells its box meets; `near` gives the items under a box's cells. */
+class Buckets {
+    constructor(size) { this.size = size; this.map = new Map(); }
+    #each(x0, x1, z0, z1, f) {
+        const s = this.size;
+        for (let j = Math.floor(z0 / s); j <= Math.floor(z1 / s); j++) for (let i = Math.floor(x0 / s); i <= Math.floor(x1 / s); i++) f(`${i},${j}`);
+    }
+    add(id, x0, x1, z0, z1) { this.#each(x0, x1, z0, z1, k => { const l = this.map.get(k); if (l) l.push(id); else this.map.set(k, [id]); }); }
+    near(x0, x1, z0, z1) { const out = new Set(); this.#each(x0, x1, z0, z1, k => { for (const id of this.map.get(k) ?? []) out.add(id); }); return out; }
+}
+/** A district's frame: a record's middle, in its owner's frame, as (u, v) about the district's site. */
+function framer(lay, key) {
+    const d = lay.district(key), [d0, d1] = d.axis;
+    return (owner, x, z) => {
+        const dx = Number(owner.x - d.anchor.x) * L + x - d.x, dz = Number(owner.z - d.anchor.z) * L + z - d.z;
+        return [dx * d0 + dz * d1, -dx * d1 + dz * d0];
+    };
+}
+/** Two rectangles of one frame meeting at a face: touching along one axis, overlapping by more than tol along the other. */
+const TOL = 1e-6;
+function touch(A, B) {
+    const ou = Math.min(A.u1, B.u1) - Math.max(A.u0, B.u0), ov = Math.min(A.v1, B.v1) - Math.max(A.v0, B.v0);
+    return (Math.abs(ou) <= TOL && ov > TOL) || (Math.abs(ov) <= TOL && ou > TOL);
+}
+function segD2(px, pz, ax, az, bx, bz) {
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+    const qx = ax + t * dx - px, qz = az + t * dz - pz;
+    return qx * qx + qz * qz;
+}
+/** Every column's records over a sweep, by district, each with its owner. */
+function gather(lay, cols) {
+    const by = new Map();
+    const of = k => { const s = ks(k); let e = by.get(s); if (!e) by.set(s, e = { key: k, slabs: [], boxes: [], lots: [] }); return e; };
+    for (const c of cols) {
+        const cell = lay.cell(c);
+        for (const y of cell.slabs) of(y.key.district).slabs.push({ c, r: y });
+        for (const x of cell.boxes) of(x.key.district).boxes.push({ c, r: x });
+        for (const t of cell.lots) of(t.key.district).lots.push({ c, r: t });
+    }
+    return by;
+}
+/** Whether a district's cell lies inside a sweep of columns [x0, x1] × [z0, z1]. */
+function inSweep(lay, key, [x0, x1, z0, z1]) {
+    const d = lay.district(key), V = d.vertices;
+    for (let m = 0; m < V.length; m += 2) {
+        const x = Number(d.anchor.x) * L + V[m], z = Number(d.anchor.z) * L + V[m + 1];
+        if (x < x0 * L || x > (x1 + 1) * L || z < z0 * L || z > (z1 + 1) * L) return false;
+    }
+    return true;
+}
+/** DH4's covers rule, over every record: a bed's half-width; else a box (a base included), an open block, a block or a cut lot. */
+function coversReference(lay, c, x, z) {
+    let best = 0;
+    for (let dz = -1n; dz <= 1n; dz++) for (let dx = -1n; dx <= 1n; dx++) {
+        const cell = lay.cell({ x: c.x + dx, z: c.z + dz }), px = x - Number(dx) * L, pz = z - Number(dz) * L;
+        for (const r of [...cell.arterials, ...cell.streets]) {
+            const P = r.points, h = r.width / 2;
+            for (let k = 0; k + 3 < P.length; k += 3) if (segD2(px, pz, P[k], P[k + 2], P[k + 3], P[k + 5]) < h * h) return 2;
+        }
+        const inside = b => { const lx = px - b.x, lz = pz - b.z, u = lx * b.axis[0] + lz * b.axis[1], v = -lx * b.axis[1] + lz * b.axis[0]; return Math.abs(u) <= b.half[0] && Math.abs(v) <= b.half[1]; };
+        for (const b of cell.boxes) if (inside(b)) best = Math.max(best, 3);
+        for (const b of cell.blocks) if (b.whole && inside(b)) best = Math.max(best, b.open ? 2 : 1);
+        for (const t of cell.lots) if (!t.whole && inside(t)) best = Math.max(best, 1);
+    }
+    return [0, 5, 7, 6][best];
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// YH3
+
+const inWorker = (columns, recipe) => new Promise((res, rej) => {
+    const w = new Worker(new URL('./fixtures/district-worker.mjs', import.meta.url), { workerData: { columns: columns.map(c => ({ x: String(c.x), z: String(c.z) })), recipe } });
+    w.once('message', res); w.once('error', rej);
+});
+
+test('YH3: decks: the same bytes in any order, with stacks asked first, and in workers', async () => {
+    const lc = D.LOTS_COLUMNS.slice(0, 6), fwd = {}, a = D.makeDistricts(city, D.decksRecipe());
+    for (const c of lc) fwd[name(c)] = hashOf(a, c);
+    const back = {}, b = D.makeDistricts(city, D.decksRecipe());
+    for (const c of lc.slice().reverse()) back[name(c)] = hashOf(b, c);
+    assert.deepEqual(back, fwd);
+    // every district's stack asked before any column: the stack is the district's, whoever asks first
+    const first = {}, s = D.makeDistricts(city, D.decksRecipe());
+    for (const c of lc) for (let dj = -1n; dj <= 1n; dj++) for (let di = -1n; di <= 1n; di++) { const k = D.districtOf(c, 2); s.stack({ i: k.i + di, j: k.j + dj }); }
+    for (const c of lc) first[name(c)] = hashOf(s, c);
+    assert.deepEqual(first, fwd);
+    const [w1, w2] = await Promise.all([inWorker(lc.slice(0, 3).reverse(), 'decks'), inWorker(lc.slice(3), 'decks')]);
+    assert.deepEqual({ ...w1, ...w2 }, fwd);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// YH4
+
+test('YH4: decks: one owner a slab over 7 × 7 columns, at its middle; a base after its lot\'s massing, on its footprint from its terrace sunk to the storey lattice up to the top deck, the massing on that deck; equal bytes wherever computed; covers as its rule', () => {
+    const recipe = D.decksRecipe(), lay = D.makeDistricts(city, recipe), seen = new Map();
+    let slabs = 0, bases = 0, above = 0, lotsBuilt = 0;
+    for (let dz = -2n; dz <= 4n; dz++) for (let dx = -2n; dx <= 4n; dx++) {
+        const c = { x: dx, z: dz }, cell = lay.cell(c);
+        for (const y of cell.slabs) {
+            const k = slabKey(y.key);
+            assert.ok(!seen.has(k), `slab ${k} owned by ${seen.get(k)} and ${name(c)}`); seen.set(k, name(c));
+            assert.ok(y.x >= 0 && y.x < L && y.z >= 0 && y.z < L, `slab ${k}'s middle outside its owner ${name(c)}`);
+            assert.equal(ks(y.key.street.district), ks(y.key.district), `slab ${k}: its street is another district's`);
+            const d = lay.district(y.key.district);
+            assert.ok(y.axis[0] === d.axis[0] && y.axis[1] === d.axis[1] && y.style === recipe.decks.style, `slab ${k}: not its district's axis, or not the lattice's style`);
+            slabs++;
+        }
+        // a lot's boxes: its massing's parts, consecutive from 0 (a podium) or 1, then its base, part 128, last
+        const lots = new Map(cell.lots.map(t => [lotKey(t.key), t])), parts = new Map();
+        for (const x of cell.boxes) { const k = lotKey(x.key); if (!parts.has(k)) parts.set(k, []); parts.get(k).push(x); }
+        for (const [k, list] of parts) {
+            const t = lots.get(k), what = `lot ${k} of ${name(c)}`;
+            assert.ok(t, `boxes of ${k} without their lot in ${name(c)}`);
+            const base = list.at(-1).key.part === BASE ? list.at(-1) : undefined, mass = base ? list.slice(0, -1) : list;
+            assert.ok(mass.length > 0 && mass[0].key.part <= 1, `${what}: a base without massing, or massing from part ${mass[0]?.key.part}`);
+            mass.forEach((x, i) => assert.equal(x.key.part, mass[0].key.part + i, `${what}: parts not consecutive`));
+            const st = lay.stack(t.key.district), top = st ? plane(recipe, st.hi) : undefined;
+            lotsBuilt++;
+            if (top === undefined || !t.whole || !(t.y < top)) {
+                // outside the stack: slice 2's building on its terrace, no base
+                assert.equal(base, undefined, `${what}: a base outside its district's stack`);
+                assert.equal(mass[0].y, t.y, `${what}: outside the stack, its building does not stand on its terrace`);
+                if (top !== undefined) above++;
+                continue;
+            }
+            assert.ok(base, `${what}: a built lot of a whole block below its top deck ${top} m has no base`);
+            const g = gapOf(lay, recipe, t), sunk = sunkOf(recipe, t.y);
+            assert.ok(base.x === t.x && base.z === t.z && base.axis[0] === t.axis[0] && base.axis[1] === t.axis[1], `${what}: its base off its middle`);
+            assert.ok(base.half[0] === t.half[0] - g / 2 && base.half[1] === t.half[1] - g / 2, `${what}: its base is not its footprint`);
+            assert.ok(Object.is(base.y, sunk) && base.y + 2 * base.half[2] === top, `${what}: its base spans ${base.y}–${base.y + 2 * base.half[2]} m, not ${sunk}–${top} m (terrace ${t.y} m)`);
+            assert.ok(sunk <= t.y && sunk > t.y - recipe.storey, `${what}: sunk ${sunk} m is not within a storey under its terrace ${t.y} m`);
+            assert.ok(base.style === t.style && base.seed === t.seed, `${what}: its base has not its lot's style and seed`);
+            assert.equal(mass[0].y, top, `${what}: its massing stands at ${mass[0].y} m, not on its top deck ${top} m`);
+            bases++;
+        }
+    }
+    assert.ok(slabs > 10000 && bases > 3000 && above > 20, `${slabs} slabs, ${bases} bases, ${above} decked lots above their tops: thin`);
+    // a column computed alone, by a fresh layout, gives the same bytes
+    for (const c of [{ x: 0n, z: 0n }, { x: 2n, z: 1n }, { x: 1n, z: 2n }]) assert.equal(hashOf(D.makeDistricts(city, recipe), c), hashOf(lay, c), `column ${name(c)}`);
+    // covers: the layout's index against the rule over every record, half the points in bases
+    const U = rng(0x2545f491), hits = [0, 0, 0, 0, 0, 0, 0, 0];
+    let n = 0, inBase = 0;
+    for (let dz = 0n; dz <= 2n; dz++) for (let dx = 0n; dx <= 2n; dx++) {
+        const c = { x: dx, z: dz }, targets = lay.cell(c).boxes.filter(x => x.key.part === BASE);
+        for (let q = 0; q < 400; q++) {
+            let x, z;
+            if (q % 2 === 0 || targets.length === 0) { x = -40 + (L + 80) * U(); z = -40 + (L + 80) * U(); }
+            else {
+                const b = targets[Math.floor(U() * targets.length)], u = (2 * U() - 1) * b.half[0] * 1.02, v = (2 * U() - 1) * b.half[1] * 1.02;
+                x = b.x + u * b.axis[0] - v * b.axis[1]; z = b.z + u * b.axis[1] + v * b.axis[0]; inBase++;
+            }
+            const got = lay.covers(c, x, z), want = coversReference(lay, c, x, z);
+            assert.equal(got, want, `covers at (${x}, ${z}) of ${name(c)}`);
+            hits[got]++; n++;
+        }
+    }
+    assert.ok(hits[6] > 1000 && hits[2] > 100 && hits[5] > 50, `covers' answers are thin: ${hits.join(',')}`);
+    console.log(`        YH4: ${slabs} slabs over 7 × 7 columns, ${bases} bases (${lotsBuilt} built lots, ${above} in decked districts above their tops); covers at ${n} points, ${inBase} aimed at bases (2: ${hits[2]}, 5: ${hits[5]}, 6: ${hits[6]}, 7: ${hits[7]})`);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// YH5
+
+/** A depth field of the game's, so a stack's count can be found without the layout. */
+const deep = (c, x, z) => { const s = Math.sin(Number(c.x % 1000n) * 12.9898 + Number(c.z % 1000n) * 78.233 + x * 0.013 + z * 0.007) * 43758.5453; return s - Math.floor(s); };
+
+test('YH5: stacks: k_lo the least plane clearing the site\'s ground, the count by the depth field, made whoever asks first (K20); every slab on its deck\'s plane of the one lattice, every base to its top deck (K19); district() reads no height', () => {
+    for (const fx of [{ name: 'hills', recipe: D.decksRecipe({ depth: 'deep' }), ground: D.GROUND }, { name: 'bedrock', recipe: D.coruscantRecipe({ depth: 'deep' }), ground: D.FLAT }]) {
+        const r = fx.recipe, lay = D.makeDistricts(city, r, fx.ground, { fields: { deep } }), keys = [];
+        for (let j = -2n; j <= 2n; j++) for (let i = -2n; i <= 2n; i++) keys.push({ i, j });
+        for (const k of keys) lay.district(k);
+        assert.equal(lay.stats.heights, 0, `${fx.name}: district() read a height`);
+        const stacks = new Map(), counts = new Set();
+        let below = 0;
+        for (const k of keys) {
+            const got = lay.stack(k), want = stackOf(lay, r, fx.ground, k, deep);
+            assert.deepEqual(got, want, `${fx.name}: district ${ks(k)}'s stack`);
+            if (got) { stacks.set(ks(k), got); counts.add(got.hi - got.lo + 1); if (got.lo <= 0) below++; }
+        }
+        // K20: a fresh layout asked first for a column the district reaches, then for its stack: the same stack
+        const k0 = keys.find(k => stacks.has(ks(k)) && k.i >= -1n && k.i <= 1n && k.j >= -1n && k.j <= 1n);
+        for (const [dx, dz] of [[0n, 0n], [1n, 1n], [-1n, 0n]]) {
+            const fresh = D.makeDistricts(city, r, fx.ground, { fields: { deep } });
+            fresh.cell({ x: k0.i * 2n + dx, z: k0.j * 2n + dz });
+            assert.deepEqual(fresh.stack(k0), stacks.get(ks(k0)), `${fx.name}: district ${ks(k0)}'s stack after column (${dx}, ${dz}) of its square`);
+        }
+        // K19: every slab's top on its deck's plane, within its district's stack; every base to its district's top deck
+        let slabs = 0, bases = 0;
+        for (const c of columns(-2, 3, -2, 3)) {
+            const cell = lay.cell(c);
+            for (const y of cell.slabs) {
+                const st = stacks.get(ks(y.key.district)), k = y.key.deck, what = `${fx.name}: slab ${slabKey(y.key)}`;
+                assert.ok(st && k >= st.lo && k <= st.hi, `${what} outside its district's stack`);
+                assert.ok(y.y + 2 * y.half[2] === plane(r, k) && y.y === plane(r, k) - r.decks.slab, `${what}: from ${y.y} m, not under plane ${plane(r, k)} m`);
+                slabs++;
+            }
+            for (const x of cell.boxes) {
+                if (x.key.part !== BASE) continue;
+                const st = stacks.get(ks(x.key.district));
+                assert.ok(st && x.y + 2 * x.half[2] === plane(r, st.hi), `${fx.name}: base ${lotKey(x.key)} ends off its district's top deck`);
+                bases++;
+            }
+        }
+        console.log(`        YH5: ${fx.name}: ${stacks.size} stacks of ${keys.length} districts against the reference (counts ${[...counts].sort((a, b) => a - b).join(', ')}; ${below} from plane 0 or below); ${slabs} slabs on their planes, ${bases} bases to their tops`);
+        assert.ok(stacks.size >= 10 && counts.size >= 3 && slabs > 1000 && bases > 1000, `${fx.name}: YH5's checks are thin`);
+    }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// YH6
+
+test('YH6: no shared volume beyond 2^-20 m over a thousand districts: slabs, bases and buildings meet only at faces', () => {
+    const recipe = D.decksRecipe({ lattice: { columns: 1, jitter: 0.9 } });
+    const U = rng(0x9e3779b9), districts = new Set(), S = 32, key = (i, j) => (i + 4096) * 16384 + (j + 4096);
+    let trials = 0, items = 0, pairs = 0, across = 0, stacked = 0;
+    for (; trials < 150 && districts.size < 1000; trials++) {
+        // a layout a trial: the trials lie far apart and share nothing, and one layout keeps every district it makes
+        const lay = D.makeDistricts(city, recipe);
+        const c0 = { x: BigInt(Math.floor(U() * 2 ** 32) - 2 ** 31) * 4096n + BigInt(Math.floor(U() * 4096)), z: -(BigInt(Math.floor(U() * 2 ** 32) - 2 ** 31) * 4096n) + BigInt(Math.floor(U() * 4096)) };
+        const all = [], lots = new Map();
+        const add = (b, sx, sz, lot, district, what) => {
+            const R = rectOf(b, sx, sz), c = corners(R), xs = c.map(p => p[0]), zs = c.map(p => p[1]);
+            const it = { R, c, x0: Math.min(...xs), x1: Math.max(...xs), z0: Math.min(...zs), z1: Math.max(...zs), y0: b.y, y1: b.y + 2 * b.half[2], lot, district, what };
+            all.push(it);
+            if (lot !== null) { if (!lots.has(lot)) lots.set(lot, []); lots.get(lot).push(it); }
+        };
+        for (let dz = -1n; dz <= 1n; dz++) for (let dx = -1n; dx <= 1n; dx++) {
+            const cell = lay.cell({ x: c0.x + dx, z: c0.z + dz }), sx = Number(dx) * L, sz = Number(dz) * L;
+            for (const y of cell.slabs) { add(y, sx, sz, null, ks(y.key.district), `slab ${slabKey(y.key)}`); districts.add(ks(y.key.district)); }
+            for (const x of cell.boxes) add(x, sx, sz, lotKey(x.key), ks(x.key.district), `box ${lotKey(x.key)} part ${x.key.part}`);
+        }
+        // a lot's boxes stack: each from the one under it, the base's top the massing's bottom
+        for (const list of lots.values()) {
+            list.sort((p, q) => p.y0 - q.y0);
+            for (let k = 1; k < list.length; k++) { assert.equal(list[k].y0, list[k - 1].y1, `${list[k - 1].what} and ${list[k].what} do not meet at a face near column ${name(c0)}`); stacked++; }
+        }
+        // in plan: buckets of 32 m, each swept by height; a pair is tested in the bucket holding its boxes' meeting corner
+        const buckets = new Map();
+        all.forEach((it, n) => {
+            for (let j = Math.floor(it.z0 / S); j <= Math.floor(it.z1 / S); j++) for (let i = Math.floor(it.x0 / S); i <= Math.floor(it.x1 / S); i++) {
+                const k = key(i, j), list = buckets.get(k);
+                if (list) list.push(n); else buckets.set(k, [n]);
+            }
+        });
+        for (const [k, list] of buckets) {
+            list.sort((p, q) => all[p].y0 - all[q].y0);
+            for (let a = 0; a < list.length; a++) {
+                const A = all[list[a]];
+                for (let b = a + 1; b < list.length; b++) {
+                    const B = all[list[b]];
+                    if (B.y0 >= A.y1 - EPS) break;                  // the rest start at or above A's top
+                    if (Math.min(A.y1, B.y1) - Math.max(A.y0, B.y0) <= EPS || (A.lot !== null && A.lot === B.lot)) continue;
+                    const mx = Math.max(A.x0, B.x0), mz = Math.max(A.z0, B.z0);
+                    if (mx > Math.min(A.x1, B.x1) || mz > Math.min(A.z1, B.z1) || key(Math.floor(mx / S), Math.floor(mz / S)) !== k) continue;
+                    assert.ok(!overlap(A.R, B.R, EPS), `${A.what} (${A.y0}–${A.y1} m) and ${B.what} (${B.y0}–${B.y1} m) share a volume near column ${name(c0)}`);
+                    pairs++;
+                    if (A.district !== B.district) across++;
+                }
+            }
+        }
+        items += all.length;
+    }
+    console.log(`        YH6: ${districts.size} districts with slabs over ${trials} random 3 × 3 columns; ${items} slabs and boxes, ${pairs} pairs sharing heights apart in plan (${across} of two districts), ${stacked} parts on their lot's`);
+    // two districts' boxes lie an arterial and its gaps apart, so their bounds rarely meet: those pairs are counted, not required
+    assert.ok(districts.size >= 1000 && pairs > 1000000 && stacked > 100000, 'YH6\'s checks are thin');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// YH7
+
+/** The f32 samples of the finest tiles over the joined stamps, made on request. */
+function finest(fx, lay) {
+    const r = fx.ground.recipe, joined = c => [...fx.ground.stamps(c), ...lay.stamps(c)];
+    const N = r.tileQuads, K = r.finestLevel, n = 1 << K, s = L / n / N, Q = n * N, count = N + 3, tiles = new Map();
+    const tileOf = key => {
+        const id = `${key.column.x},${key.column.z},${key.level},${key.i},${key.j}`;
+        let t = tiles.get(id);
+        if (!t) { t = T.makeTile(r, SEED, joined, key); tiles.set(id, t); }
+        return t;
+    };
+    const sample = (col, a, b) => {
+        const fa = Math.floor(a / Q), fb = Math.floor(b / Q), A = a - fa * Q, B = b - fb * Q, i = Math.floor(A / N), j = Math.floor(B / N);
+        const t = tileOf({ column: { x: col.x + BigInt(fa), z: col.z + BigInt(fb) }, level: K, i, j });
+        return t.heights[(B - j * N + 1) * count + (A - i * N + 1)];
+    };
+    return { s, sample, tiles };
+}
+/** Distance from a segment to the box [−hu, hu] × [−hv, hv]: 0 where they meet (Liang–Barsky), else an end's or a corner's. */
+function segBoxD(au, av, bu, bv, hu, hv) {
+    let t0 = 0, t1 = 1;
+    const du = bu - au, dv = bv - av;
+    const clip = (p, q) => {
+        if (p === 0) return q >= 0;
+        const t = q / p;
+        if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+        return true;
+    };
+    if (clip(-du, au + hu) && clip(du, hu - au) && clip(-dv, av + hv) && clip(dv, hv - av)) return 0;
+    const pd = (u, v) => Math.hypot(Math.max(0, Math.abs(u) - hu), Math.max(0, Math.abs(v) - hv));
+    let d = Math.min(pd(au, av), pd(bu, bv));
+    for (const [cu, cv] of [[-hu, -hv], [hu, -hv], [hu, hv], [-hu, hv]]) d = Math.min(d, Math.sqrt(segD2(cu, cv, au, av, bu, bv)));
+    return d;
+}
+/** A point in an oriented rectangle's frame. */
+const local = (R, x, z) => { const lx = x - R.x, lz = z - R.z; return [lx * R.d[0] + lz * R.d[1], -lx * R.d[1] + lz * R.d[0]]; };
+/** Distance between two oriented rectangles: 0 where they meet, else the least of A's edges' to B. */
+function rectRectD(A, B) {
+    const ia = local(B, A.x, A.z), ib = local(A, B.x, B.z);
+    if ((Math.abs(ia[0]) <= B.h[0] && Math.abs(ia[1]) <= B.h[1]) || (Math.abs(ib[0]) <= A.h[0] && Math.abs(ib[1]) <= A.h[1])) return 0;
+    const ca = corners(A).map(([x, z]) => local(B, x, z));
+    let d = Infinity;
+    for (let k = 0; k < 4; k++) d = Math.min(d, segBoxD(ca[k][0], ca[k][1], ca[(k + 1) % 4][0], ca[(k + 1) % 4][1], B.h[0], B.h[1]));
+    return d;
+}
+
+test('YH7: clearance: h⁺ from the records; each slab c over it, no other district\'s bed or terrace reaching it, every f32 sample of every finest triangle meeting its footprint at or under it: the valley, near ±2^17 m with the least c, random districts', () => {
+    // near ±2^17 m: the least c, 2^-6 m, on a lattice of one storey from t + c, so a slab's underside stands c over every
+    // storey: over a terrace a slab may stand exactly c above the f32 samples of its ground
+    const least = 2 ** -6, tight = D.decksRecipe({ decks: { datum: 1.5 + least, pitch: 1, slab: 1.5, clearance: least, style: 8 }, grids: D.decksRecipe().grids.map(g => ({ ...g, decks: { ...g.decks, count: [12, 30] } })) });
+    const lifted = base => ({ recipe: { ...D.GROUND.recipe, base }, stamps: () => [] });
+    const U = rng(0x7f4a7c15), random = () => ({ x: BigInt(Math.floor(U() * 2 ** 32) - 2 ** 31) * 4096n + BigInt(Math.floor(U() * 4096)), z: BigInt(Math.floor(U() * 2 ** 32) - 2 ** 31) * 4096n + BigInt(Math.floor(U() * 4096)) });
+    const fixtures = [
+        { name: 'the valley', recipe: D.decksRecipe(), ground: D.GROUND, search: columns(-1, 1, -1, 1), window: 512, undercut: true },
+        { name: 'near +2^17 m, c = 2^-6', recipe: tight, ground: lifted(125000), search: [{ x: 0n, z: 0n }, { x: 1n, z: 1n }], window: 512, undercut: true, tight: true },
+        { name: 'near -2^17 m, c = 2^-6', recipe: tight, ground: lifted(-125000), search: [{ x: 1n, z: -1n }, { x: -1n, z: 0n }, { x: 0n, z: 1n }], window: 512, undercut: true, tight: true },
+        { name: 'at the end of i64', recipe: D.decksRecipe(), ground: D.GROUND, search: [D.LOTS_COLUMNS[10], D.LOTS_COLUMNS[11]], window: 256 },
+        ...[0, 1].map(i => ({ name: `random ${i}`, recipe: D.decksRecipe(), ground: D.GROUND, search: [random(), random()], window: 512, random: true })),
+        // by the arterials: blocks at the arterial's edge (gap 0) and beds reaching 24 m, so streets between whole blocks
+        // end within reach of an arterial's bed, and the margins decide which slabs stand. The decks' recipe's never do:
+        // its blocks keep 6 m clear of the arterial and its beds reach 8 m, and over 25 columns they refuse no slab
+        { name: 'by the arterials', recipe: D.decksRecipe({ arterial: { ...D.decksRecipe().arterial, gap: 0 }, falloff: 24 }), ground: D.GROUND, search: [{ x: 2n, z: -2n }, { x: 2n, z: -1n }, { x: 2n, z: 0n }], window: 512, margins: true },
+    ];
+    // the least distance by which another district's bed or terrace misses a footprint, measured to NEAR m
+    const NEAR = 8, MARGIN_NEAR = 4;
+    let undercut = 0;
+    for (const fx of fixtures) {
+        const lay = D.makeDistricts(city, fx.recipe, fx.ground), r = fx.recipe, c_ = r.decks.clearance, f = r.falloff, tf = r.terrace.falloff;
+        const gr = fx.ground.recipe, eps = Math.SQRT2 * (L / ((1 << gr.finestLevel) * gr.tileQuads)) + 0.001;
+        // footprints: a street's slabs share one at every deck, but where a bridge reaches its line's middle; the lowest
+        // slab of each bounds them all. Of the columns searched and their windows, the one holding the most footprints
+        // (over the valley and near ±2^17 m, the most whose lowest slab stands above its district's lowest deck: there the
+        // ground cut the decks, and h⁺ set the lowest)
+        let best;
+        const printsOf = new Map();
+        for (const c of fx.search) {
+            const prints = new Map();
+            for (const y of lay.cell(c).slabs) {
+                const k = `${y.x},${y.z},${y.half[0]},${y.half[1]}`, p = prints.get(k);
+                if (!p || y.y < p.y) prints.set(k, y);
+            }
+            printsOf.set(c, [...prints.values()]);
+            for (let wz = 0; wz < L; wz += fx.window) for (let wx = 0; wx < L; wx += fx.window) {
+                const mine = [...prints.values()].filter(y => y.x >= wx && y.x < wx + fx.window && y.z >= wz && y.z < wz + fx.window);
+                const cut = mine.filter(y => y.key.deck > lay.stack(y.key.district).lo).length, score = (fx.undercut ? cut * 10000 : 0) + mine.length;
+                if (!best || score > best.score) best = { c, mine, cut, wx, wz, score };
+            }
+        }
+        if (fx === fixtures[0]) undercut = best.cut;
+        // every bed and terrace of the 3 × 3 columns about a column, in its frame: an arterial's beds are every district's
+        const around = c => {
+            const beds = [], terraces = [];
+            for (let dz = -1n; dz <= 1n; dz++) for (let dx = -1n; dx <= 1n; dx++) {
+                if (!(inI64(c.x + dx) && inI64(c.z + dz))) continue;              // past the end of i64: no column
+                const cell = lay.cell({ x: c.x + dx, z: c.z + dz }), sx = Number(dx) * L, sz = Number(dz) * L;
+                for (const a of cell.arterials) for (let k = 0; k + 3 < a.points.length; k += 3) beds.push({ P: [a.points[k] + sx, a.points[k + 2] + sz, a.points[k + 3] + sx, a.points[k + 5] + sz], y: Math.max(a.points[k + 1], a.points[k + 4]), w: a.width, of: null, what: `arterial ${ks(a.key.a)}–${ks(a.key.b)}` });
+                for (const s of cell.streets) beds.push({ P: [s.points[0] + sx, s.points[2] + sz, s.points[3] + sx, s.points[5] + sz], y: Math.max(s.points[1], s.points[4]), w: s.width, of: ks(s.key.district), what: `street ${streetKey(s.key)}` });
+                for (const b of cell.blocks) if (b.y !== undefined) terraces.push({ R: rectOf(b, sx, sz), y: b.y, of: ks(b.key.district), what: `block ${ks(b.key.district)} ${b.key.n} ${b.key.l}` });
+                for (const t of cell.lots) if (!t.whole) terraces.push({ R: rectOf(t, sx, sz), y: t.y, of: ks(t.key.district), what: `lot ${lotKey(t.key)}` });
+            }
+            return { beds, terraces };
+        };
+        // a footprint's h⁺: the greatest target of its district's beds and terraces reaching it, where no other district's
+        // does; it stands c over it. Returns h⁺ and how many reach it; the nearest miss of another's goes to `miss`
+        let miss = Infinity;
+        const hOf = (y, { beds, terraces }, what) => {
+            const R = rectOf(y, 0, 0), rr = reachOf(R), of = ks(y.key.district);
+            let h = -Infinity, n = 0;
+            for (const b of beds) {
+                const reach = b.w / 2 + f + eps, far = reach + (b.of === of ? 0 : NEAR);
+                if (Math.min(b.P[0], b.P[2]) > R.x + rr + far || Math.max(b.P[0], b.P[2]) < R.x - rr - far || Math.min(b.P[1], b.P[3]) > R.z + rr + far || Math.max(b.P[1], b.P[3]) < R.z - rr - far) continue;
+                const [au, av] = local(R, b.P[0], b.P[1]), [bu, bv] = local(R, b.P[2], b.P[3]), d = segBoxD(au, av, bu, bv, R.h[0], R.h[1]);
+                if (b.of !== of) { assert.ok(!(d <= reach), `${what}: ${b.what}'s bed reaches its footprint`); miss = Math.min(miss, d - reach); continue; }
+                if (d <= reach) { h = Math.max(h, b.y); n++; }
+            }
+            for (const t of terraces) {
+                const reach = tf + eps, far = reach + (t.of === of ? 0 : NEAR);
+                if (Math.abs(t.R.x - R.x) > rr + reachOf(t.R) + far || Math.abs(t.R.z - R.z) > rr + reachOf(t.R) + far) continue;
+                const d = rectRectD(t.R, R);
+                if (t.of !== of) { assert.ok(!(d <= reach), `${what}: ${t.what}'s terrace reaches its footprint`); miss = Math.min(miss, d - reach); continue; }
+                if (d <= reach) { h = Math.max(h, t.y); n++; }
+            }
+            assert.ok(h > -Infinity && y.y >= h + c_, `${what} from ${y.y} m stands less than c = ${c_} m over its h⁺ ${h} m`);
+            return { h, n };
+        };
+        // the beds, the terraces and h⁺ + c at every footprint of every column searched; the f32 samples in the best window
+        let every = 0;
+        for (const c of fx.search) {
+            const near = around(c);
+            for (const y of printsOf.get(c)) { hOf(y, near, `${fx.name}: slab ${slabKey(y.key)} of ${name(c)}`); every++; }
+        }
+        const near = around(best.c), { s, sample, tiles } = finest(fx, lay);
+        let samples = 0, at = 0, gap = Infinity, slack = Infinity, reached = 0;
+        for (const y of best.mine) {
+            const R = rectOf(y, 0, 0), what = `${fx.name}: slab ${slabKey(y.key)}`, { h, n } = hOf(y, near, what);
+            reached += n;
+            slack = Math.min(slack, y.y - h - c_);
+            const fp = corners(R), xs = fp.map(p => p[0]), zs = fp.map(p => p[1]);
+            for (let a = Math.floor(Math.min(...xs) / s) - 1; a <= Math.floor(Math.max(...xs) / s) + 1; a++) {
+                for (let b = Math.floor(Math.min(...zs) / s) - 1; b <= Math.floor(Math.max(...zs) / s) + 1; b++) {
+                    const quad = [[a * s, b * s], [(a + 1) * s, b * s], [(a + 1) * s, (b + 1) * s], [a * s, (b + 1) * s]];
+                    if (apart(quad, fp, 1e-9)) continue;                   // a triangle with a point under the footprint
+                    for (const [da, db] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+                        const v = sample(best.c, a + da, b + db);
+                        assert.ok(v <= h, `${what}: the f32 sample at (${(a + da) * s}, ${(b + db) * s}) of ${name(best.c)} is ${v} m, above its h⁺ ${h} m`);
+                        if (v === h) at++;
+                        gap = Math.min(gap, y.y - v);
+                        samples++;
+                    }
+                }
+            }
+        }
+        console.log(`        YH7: ${fx.name}: ${every} footprints over the ${fx.search.length} columns searched, each c over h⁺ and clear of other districts' beds and terraces, the nearest missing one by ${miss.toFixed(3)} m; ${best.mine.length} footprints (${best.cut} above their district's lowest deck) in ${fx.window} m about (${best.wx}, ${best.wz}) of ${name(best.c)}, ${reached} beds and terraces reaching them; ${samples} f32 samples (${at} at h⁺), the least ${gap} m under a slab, the least slack over h⁺ + c ${slack} m (c ${c_} m); ${tiles.size} finest tiles`);
+        assert.ok(best.mine.length >= 10 && samples > 100000 && (fx.random || at > 1000), `${fx.name}: YH7's checks are thin`);
+        if (fx.tight) assert.ok(slack === 0 && gap === c_, `${fx.name}: no slab stands exactly c over its h⁺ and a sample (slack ${slack} m, gap ${gap} m): the least c is untested`);
+        if (fx.margins) assert.ok(miss < MARGIN_NEAR, `${fx.name}: no footprint within ${MARGIN_NEAR} m of another district's bed or terrace (the nearest ${miss} m): the margins are untested`);
+    }
+    assert.ok(undercut > 10, `only ${undercut} footprints where the ground ended the lower decks: no undercity`);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// YH8
+
+/** Y1's islands: buildings only on patches of a game's density field, so whole stretches of deck have no door. */
+const islands = (c, x, z) => { const wx = Number(c.x) * L + x, wz = Number(c.z) * L + z; return (Math.floor(wx / 300) + Math.floor(wz / 300)) % 4 === 0 ? 0.95 : 0; };
+const islandsRecipe = () => {
+    const base = D.decksRecipe(), m = [{ rule: 0, weight: 1 }, { rule: 1, weight: 1 }];
+    return D.decksRecipe({
+        massing: [{ podium: [0, 4], least: 4, styles: [{ style: 2, weight: 1 }] }, { podium: [0, 3], least: 3, styles: [{ style: 3, weight: 1 }] }],
+        density: 'wealth', grids: base.grids.map(g => ({ ...g, lots: { ...g.lots, massing: m } })),
+    });
+};
+
+/** Union-find over integers. */
+function unionFind(n) {
+    const parent = new Int32Array(n);
+    for (let i = 0; i < n; i++) parent[i] = i;
+    const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    return { find, join: (p, q) => { const u = find(p), v = find(q); if (u !== v) parent[Math.max(u, v)] = Math.min(u, v); } };
+}
+
+test('YH8: reachable: every slab joined to the ground through slabs meeting at faces and bases\' doors, the graph rebuilt from the records alone', () => {
+    // the union-find itself, on a hand-made graph: {0, 2, 4}, {1, 3}, {5}
+    const h = unionFind(6);
+    h.join(4, 2); h.join(2, 0); h.join(3, 1);
+    assert.deepEqual([0, 1, 2, 3, 4, 5].map(i => h.find(i)), [0, 1, 0, 1, 0, 5]);
+    const fixtures = [
+        { name: 'the valley', recipe: D.decksRecipe(), ground: D.GROUND, extra: {}, sweep: [-2, 3, -2, 3] },
+        { name: 'the islands', recipe: islandsRecipe(), ground: D.GROUND, extra: { fields: { wealth: islands } }, sweep: [-2, 3, -2, 3] },
+        { name: 'bedrock', recipe: D.coruscantRecipe(), ground: D.FLAT, extra: {}, sweep: [-2, 3, -2, 3] },
+    ];
+    for (const fx of fixtures) {
+        const lay = D.makeDistricts(city, fx.recipe, fx.ground, fx.extra), r = fx.recipe, by = gather(lay, columns(...fx.sweep));
+        let tested = 0, slabs = 0, faces = 0, doors = 0;
+        for (const e of by.values()) {
+            if (e.slabs.length === 0 || !inSweep(lay, e.key, fx.sweep)) continue;
+            const st = lay.stack(e.key), uv = framer(lay, e.key), what = `${fx.name}: district ${ks(e.key)}`;
+            const S = e.slabs.map(({ c, r: y }) => { const [u, v] = uv(c, y.x, y.z); return { y, k: y.key.deck, u0: u - y.half[0], u1: u + y.half[0], v0: v - y.half[1], v1: v + y.half[1] }; });
+            const g = unionFind(S.length + 1);                    // 0 the ground, 1 … the slabs
+            // slabs of one deck meeting at a face
+            const decks = new Map();
+            S.forEach((s, i) => { if (!decks.has(s.k)) decks.set(s.k, []); decks.get(s.k).push(i); });
+            for (const list of decks.values()) {
+                for (let p = 0; p < list.length; p++) for (let q = p + 1; q < list.length; q++) if (touch(S[list[p]], S[list[q]])) { g.join(list[p] + 1, list[q] + 1); faces++; }
+            }
+            // a base's door: its lot's street's slab at each deck from its bottom to its top, meeting it at a face; and
+            // every base stands on the ground
+            const lots = new Map(e.lots.map(({ r: t }) => [lotKey(t.key), t])), at = new Map(S.map((s, i) => [`${s.k}|${streetKey(s.y.key.street)}`, i]));
+            for (const { c, r: x } of e.boxes) {
+                if (x.key.part !== BASE) continue;
+                const t = lots.get(lotKey(x.key));
+                assert.ok(t, `${what}: base ${lotKey(x.key)} without its lot`);
+                const [bu, bv] = uv(c, x.x, x.z), B = { u0: bu - x.half[0], u1: bu + x.half[0], v0: bv - x.half[1], v1: bv + x.half[1] };
+                for (let k = st.lo; k <= st.hi; k++) {
+                    const Yk = plane(r, k);
+                    if (!(x.y <= Yk && Yk <= x.y + 2 * x.half[2])) continue;
+                    const i = at.get(`${k}|${streetKey(t.street)}`);
+                    if (i === undefined) continue;
+                    assert.ok(touch(B, S[i]), `${what}: base ${lotKey(x.key)}'s door at deck ${k} meets no face of its street's slab`);
+                    g.join(0, i + 1); doors++;
+                }
+            }
+            S.forEach((s, i) => assert.equal(g.find(i + 1), 0, `${what}: slab ${slabKey(s.y.key)} is not joined to the ground`));
+            tested++; slabs += S.length;
+        }
+        console.log(`        YH8: ${fx.name}: ${tested} whole districts, ${slabs} slabs joined to the ground (${faces} faces, ${doors} doors); ${lay.stats.unjoined} slabs left unjoined by the layout`);
+        assert.ok(tested >= 2 && slabs > 2000 && doors > 1000, `${fx.name}: YH8's checks are thin`);
+        if (fx.name === 'the islands') assert.ok(lay.stats.unjoined > 20, `the islands left only ${lay.stats.unjoined} slabs unjoined: the graph's pruning is untested`);
+    }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// YH9
+
+test('YH9: bounds from the recipe alone, no district made and no height read; every slab, base and building within them', () => {
+    for (const fx of [{ name: 'the valley', recipe: D.decksRecipe(), ground: D.GROUND }, { name: 'bedrock', recipe: D.coruscantRecipe(), ground: D.FLAT }]) {
+        const lay = D.makeDistricts(city, fx.recipe, fx.ground), r = fx.ground.recipe, cols = columns(-1, 1, -1, 1);
+        const B = new Map(cols.map(c => [name(c), lay.bounds(c)]));
+        assert.equal(lay.stats.districts, 0, `${fx.name}: bounds made a district`);
+        assert.equal(lay.stats.heights, 0, `${fx.name}: bounds read a height`);
+        const halo = L / r.tileQuads;
+        let slabs = 0, boxes = 0, lowest = Infinity, highest = -Infinity;
+        for (const c of cols) {
+            const [lo, hi] = B.get(name(c));
+            for (let dz = -1n; dz <= 1n; dz++) for (let dx = -1n; dx <= 1n; dx++) {
+                const sx = Number(dx) * L, sz = Number(dz) * L, cell = lay.cell({ x: c.x + dx, z: c.z + dz });
+                for (const x of [...cell.slabs, ...cell.boxes]) {
+                    const rr = Math.sqrt(x.half[0] ** 2 + x.half[1] ** 2), cx = x.x + sx, cz = x.z + sz;
+                    if (cx + rr < -halo || cx - rr > L + halo || cz + rr < -halo || cz - rr > L + halo) continue;
+                    const y0 = x.y, y1 = x.y + 2 * x.half[2], what = x.key.deck !== undefined ? `slab ${slabKey(x.key)}` : `box ${lotKey(x.key)} part ${x.key.part}`;
+                    assert.ok(y0 >= lo && y1 <= hi, `${fx.name}: ${what} from ${y0} to ${y1} m reaches ${name(c)}, bounded by [${lo}, ${hi}]`);
+                    if (x.key.part === BASE) lowest = Math.min(lowest, y0 - lo);
+                    if (x.key.deck === undefined) highest = Math.max(highest, y1 - hi);
+                    if (x.key.deck !== undefined) slabs++; else boxes++;
+                }
+            }
+        }
+        console.log(`        YH9: ${fx.name}: ${slabs} slabs and ${boxes} boxes within their columns' bounds; the lowest base ${lowest.toFixed(3)} m over its bottom, the highest building ${(-highest).toFixed(3)} m under its top`);
+        assert.ok(slabs > 1000 && boxes > 1000, `${fx.name}: YH9's checks are thin`);
+    }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// YH11
+
+test('YH11: refusals by name, before any work: format, lattice, rules, the stack\'s range; caps.boxes counts slabs; caps before any height', () => {
+    const base = D.decksRecipe(), [g0, g1] = base.grids, m0 = D.MASSING[0];
+    const decks = (over, i = 0) => ({ grids: base.grids.map((g, k) => k === i ? { ...g, decks: { ...g.decks, ...over } } : g) });
+    const lattice = over => ({ decks: { ...D.DECK_LATTICE, ...over } });
+    const bad = [
+        [{ format: 2 }, /format 2 has no grids\[0\]\.decks: decks are format 3's; set format 3/],
+        [{ format: 2, grids: D.lotsRecipe().grids }, /format 2 has no decks: decks are format 3's/],
+        [{ format: 2, grids: D.lotsRecipe().grids, decks: undefined }, /format 2 has no depth/],
+        [lattice({ datum: 0.3 }), /decks\.datum 0\.3 is not a multiple of 2\^-6 m within ±2\^17 m/],
+        [lattice({ datum: 131072 }), /decks\.datum 131072/],
+        [lattice({ pitch: 0 }), /decks\.pitch 0 is not a whole number of storeys/],
+        [lattice({ pitch: 1.5 }), /decks\.pitch 1\.5/],
+        [lattice({ slab: 0 }), /decks\.slab 0 is not a multiple of 2\^-6 m above 0/],
+        [lattice({ slab: 0.3 }), /decks\.slab 0\.3/],
+        [lattice({ slab: 10.5 }), /decks\.slab 10\.5 m is not thinner than a deck's height, pitch·storey = 10\.5 m/],
+        [lattice({ clearance: 0 }), /decks\.clearance 0/],
+        [lattice({ style: 256 }), /decks\.style 256 is not a u8/],
+        [{ depth: '' }, /depth names no field/],
+        [{ decks: undefined }, /grids\[0\] has decks, but the recipe has no decks lattice/],
+        [{ depth: undefined }, /grids\[0\] has decks, but the recipe names no depth field/],
+        [{ grids: [{ ...D.districtRecipe().grids[0], decks: { count: [1, 2] } }, g1] }, /grids\[0\] has decks but no lots/],
+        [decks({ count: [0, 3] }), /grids\[0\]\.decks\.count is not decks \[lo, hi\]/],
+        [decks({ count: [3, 2] }), /grids\[0\]\.decks\.count/],
+        [decks({ count: [1, 401] }), /grids\[0\]\.decks\.count/],
+        [decks({ count: [1.5, 2] }, 1), /grids\[1\]\.decks\.count/],
+        [decks({ canyons: { share: 2, kept: [0, 1] } }), /grids\[0\]\.decks\.canyons\.share 2 is not in \[0, 1\]/],
+        [decks({ canyons: { kept: [-1, 2] } }), /grids\[0\]\.decks\.canyons\.kept is not decks/],
+        [{ grids: [{ ...g0, gv: 24 }, g1] }, /grids\[0\]: a decked grid's lines can come closer than their widths plus the lots' gap plus 1 m/],
+        [{ massing: [{ ...m0, tower: { ...m0.tower, storeys: [6, 400], every: 3 } }, ...D.MASSING.slice(1)] }, /massing\[0\], named by decked grids\[0\], makes parts up to 135/],
+    ];
+    for (const [over, re] of bad) assert.throws(() => D.makeDistricts(city, D.decksRecipe(over)), re, JSON.stringify(over));
+    assert.throws(() => D.makeDistricts(city, D.decksRecipe({ depth: 'deep' })), /depth reads field 'deep'/);
+    // the stack's range: decks beyond ±2^17 m are refused, naming the district
+    const tall = D.makeDistricts(city, D.decksRecipe({ decks: { ...D.DECK_LATTICE, pitch: 400 }, grids: base.grids.map(g => ({ ...g, decks: { count: [100, 100] } })) }));
+    assert.throws(() => tall.cell({ x: 0n, z: 0n }), /district \(-?\d+, -?\d+\)'s stack, decks -?\d+–-?\d+ from .* passes ±2\^17 m/);
+    // caps.boxes against a column's boxes and slabs together
+    const probe = D.makeDistricts(city, base).cell({ x: 0n, z: 0n }), nb = probe.boxes.length, ns = probe.slabs.length;
+    assert.ok(ns > 0);
+    assert.throws(() => D.makeDistricts(city, D.decksRecipe({ caps: { boxes: nb + 1 } })).cell({ x: 0n, z: 0n }), new RegExp(`owns ${nb} boxes and ${ns} slabs, above caps\\.boxes ${nb + 1}; raise it, or thin the massing or the decks`));
+    D.makeDistricts(city, D.decksRecipe({ caps: { boxes: nb + ns } })).cell({ x: 0n, z: 0n });
+    // caps before any height: a stack asked for, or a column, with too few streets allowed
+    const k = { i: 0n, j: 0n }, narrow = D.makeDistricts(city, D.decksRecipe({ caps: { streets: 10 } }));
+    assert.ok(D.makeDistricts(city, base).stack(k), 'district (0, 0) has no stack: the check below tests nothing');
+    assert.throws(() => narrow.stack(k), /caps\.streets 10/);
+    assert.equal(narrow.stats.heights, 0, 'the stack read a height before the caps');
+    assert.throws(() => narrow.cell({ x: 0n, z: 0n }), /caps\.streets 10/);
+    assert.equal(narrow.stats.heights, 0, 'the column read a height before the caps');
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// YH12
+
+test('YH12: edits stay local: the depth at a district\'s site changes its slabs and buildings alone; a game\'s choice for one district changes no column beyond the reach', () => {
+    const key = { i: 0n, j: 0n }, plain = D.makeDistricts(city, D.decksRecipe({ depth: 'deep' }), D.GROUND, { fields: { deep: () => 0.05 } });
+    const d = plain.district(key), site = { x: d.anchor.x + BigInt(Math.floor(d.x / L)), z: d.anchor.z + BigInt(Math.floor(d.z / L)) };
+    const edited = D.makeDistricts(city, D.decksRecipe({ depth: 'deep' }), D.GROUND, { fields: { deep: c => (c.x === site.x && c.z === site.z ? 0.999 : 0.05) } });
+    assert.notDeepEqual(edited.stack(key), plain.stack(key), 'the edit changed no stack');
+    const own = l => l.startsWith(`Y ${key.i}:${key.j} `) || l.startsWith(`X ${key.i}:${key.j} `);
+    const lines = (lay, c, keep) => D.columnText(lay, c).split('\n').filter(keep).join('\n');
+    let changed = 0;
+    for (const c of columns(-2, 3, -2, 3)) {
+        assert.equal(lines(edited, c, l => !own(l) && !l.startsWith('C ')), lines(plain, c, l => !own(l) && !l.startsWith('C ')), `column ${name(c)}: the edit changed another district's records`);
+        if (lines(edited, c, own) !== lines(plain, c, own)) changed++;
+    }
+    assert.ok(changed >= 2, `the edit changed district (0, 0)'s slabs and buildings in ${changed} columns`);
+    const far = Math.ceil(plain.reach / L) + 1;
+    for (const [dx, dz] of [[far + 1, 0], [-far, -far], [0, far + 1]]) {
+        const c = { x: BigInt(dx), z: BigInt(dz) };
+        assert.equal(hashOf(edited, c), hashOf(plain, c), `column ${name(c)}`);
+    }
+    // a game's choice for one district: its decks go with it, and nothing beyond the reach moves
+    const decks = D.makeDistricts(city, D.decksRecipe()), built = decks.district(key).built;
+    const chosen = D.makeDistricts(city, D.decksRecipe(), D.GROUND, { choices: k => k.i === 0n && k.j === 0n ? { built: !built, grid: 0 } : undefined });
+    assert.notEqual(hashOf(chosen, { x: 0n, z: 0n }), hashOf(decks, { x: 0n, z: 0n }), 'the choice changed nothing');
+    for (const [dx, dz] of [[far + 1, 0], [-far, -far], [0, far + 1]]) {
+        const c = { x: BigInt(dx), z: BigInt(dz) };
+        assert.equal(hashOf(chosen, c), hashOf(decks, c), `column ${name(c)}`);
+    }
+    console.log(`        YH12: the depth edit at column ${name(site)} moved district (0, 0)'s stack from ${JSON.stringify(plain.stack(key))} to ${JSON.stringify(edited.stack(key))}, changing its records in ${changed} columns and no other's; beyond ${far} columns nothing moved`);
+});

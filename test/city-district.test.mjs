@@ -1,10 +1,11 @@
 // null-graph/city's district layout, G1 and G2 (docs/city-district-design.md §9): DH1 goldens over 24 columns to the
-// ends of i64 and G2's lots at 12 of them, DH3 workers and orders, DH4 one owner and equal bytes over 7 × 7 columns and
-// covers against its rule, DH5 no overlap over a thousand districts (blocks, lots and boxes), DH11 refusals and caps
-// before work, DH12 edits stay local, DH14 borders against an independent Delaunay and the gate's vertex row, the tie
-// rule on a regular lattice. G2's DH6–DH8, DH13 and DH15 are in test/city-district-lots.test.mjs. DH9 is FH9 (every
-// folder of src/extras/city) and DH10 FH10 in test/city.test.mjs; DH2 test/terrain-engines.mjs --suite district. Each
-// was seen failing first.
+// ends of i64, G2's lots at 12 of them and Y1's decks at the same 12 (docs/city-deck-design.md's YH1), DH3 workers and
+// orders, DH4 one owner and equal bytes over 7 × 7 columns and covers against its rule, DH5 no overlap over a thousand
+// districts (blocks, lots and boxes), DH11 refusals and caps before work, DH12 edits stay local, DH14 borders against an
+// independent Delaunay and the gate's vertex row, the tie rule on a regular lattice. G2's DH6–DH8, DH13 and DH15 are in
+// test/city-district-lots.test.mjs, Y1's YH3–YH12 in test/city-deck.test.mjs. DH9 is FH9 (every folder of
+// src/extras/city) and DH10 FH10 in test/city.test.mjs; DH2 test/terrain-engines.mjs --suite district. Each was seen
+// failing first.
 //
 //   node --test test/city-district.test.mjs        UPDATE_GOLDENS=1 writes test/fixtures/district-goldens.json
 
@@ -30,10 +31,11 @@ const ks = k => `${k.i},${k.j}`;
 // ---------------------------------------------------------------------------------------------------------------
 // DH1, DH3, DH4
 
-test('DH1: goldens at six sites, 24 columns to the ends of i64, and G2\'s lots at 12 of them; format 2 with no lots gives format 1\'s bytes', () => {
-    const lay = D.makeDistricts(city), lots = D.makeDistricts(city, D.lotsRecipe()), got = {};
+test('DH1: goldens at six sites, 24 columns to the ends of i64, and G2\'s lots at 12 of them; format 2 with no lots gives format 1\'s bytes. YH1: Y1\'s decks at the same 12; format 3 with no decks gives format 2\'s bytes', () => {
+    const lay = D.makeDistricts(city), lots = D.makeDistricts(city, D.lotsRecipe()), decks = D.makeDistricts(city, D.decksRecipe()), got = {};
     for (const c of COLUMNS) got[name(c)] = hashOf(lay, c);
     for (const c of D.LOTS_COLUMNS) got[`lots/${name(c)}`] = hashOf(lots, c);
+    for (const c of D.LOTS_COLUMNS) got[`decks/${name(c)}`] = hashOf(decks, c);
     if (process.env.UPDATE_GOLDENS === '1' || !existsSync(GOLDENS)) {
         writeFileSync(GOLDENS, JSON.stringify({ format: city.DISTRICT_FORMAT, columns: got }, null, 1) + '\n');
         console.log(`        DH1: wrote ${Object.keys(got).length} goldens`);
@@ -44,15 +46,18 @@ test('DH1: goldens at six sites, 24 columns to the ends of i64, and G2\'s lots a
     // a format 2 recipe that lays no lot: G1's records, roads, stamps, covers and bounds, byte for byte
     const two = D.makeDistricts(city, D.districtRecipe({ format: 2 }));
     for (const c of [...COLUMNS.slice(0, 4), ...COLUMNS.slice(-4)]) assert.equal(hashOf(two, c), got[name(c)], `format 2 without lots, column ${name(c)}`);
+    // YH1: a format 3 recipe that stacks no deck: G2's records, roads, stamps, covers and bounds, byte for byte
+    const three = D.makeDistricts(city, D.lotsRecipe({ format: 3 }));
+    for (const c of D.LOTS_COLUMNS) assert.equal(hashOf(three, c), got[`lots/${name(c)}`], `format 3 without decks, column ${name(c)}`);
     // at the end of i64: a bed whose point lies in a column beyond the range is none, so every point is finite and
     // every stamp checks (its middle may lie in range while an end does not); the same for lots, boxes and terraces
     for (let dz = 0n; dz < 3n; dz++) for (let dx = 0n; dx < 6n; dx++) {
         const c = { x: D.C.M.x + dx, z: D.C.M.z - dz };
-        for (const l of [lay, lots]) {
+        for (const l of [lay, lots, decks]) {
             const cell = l.cell(c);
             for (const r of [...cell.streets, ...cell.arterials]) assert.ok(r.points.every(Number.isFinite), `a bed in column ${name(c)} has a point beyond the range`);
             for (const t of cell.lots) assert.ok([t.x, t.y, t.z, ...t.half, ...t.gate].every(Number.isFinite), `a lot in column ${name(c)} is not finite`);
-            for (const x of cell.boxes) assert.ok([x.x, x.y, x.z, ...x.half].every(Number.isFinite), `a box in column ${name(c)} is not finite`);
+            for (const x of [...cell.boxes, ...cell.slabs]) assert.ok([x.x, x.y, x.z, ...x.half].every(Number.isFinite), `a box or slab in column ${name(c)} is not finite`);
             l.stamps(c);
         }
     }
@@ -63,6 +68,15 @@ test('DH1: goldens at six sites, 24 columns to the ends of i64, and G2\'s lots a
         let n = 0;
         for (const c of D.LOTS_COLUMNS.filter(c => c.x - s.x <= 1n && c.x >= s.x && s.z - c.z <= 1n && c.z <= s.z)) n += lots.cell(c).boxes.length;
         assert.ok(n > 100, `site ${name(s)} holds ${n} boxes in its lots columns`);
+    }
+    // YH1: the decked goldens hold slabs and bases near 0 and at the end of i64
+    for (const s of [D.C.A, D.C.M]) {
+        let slabs = 0, bases = 0;
+        for (const c of D.LOTS_COLUMNS.filter(c => c.x - s.x <= 1n && c.x >= s.x && s.z - c.z <= 1n && c.z <= s.z)) {
+            const cell = decks.cell(c);
+            slabs += cell.slabs.length; bases += cell.boxes.filter(x => x.key.part === 128).length;
+        }
+        assert.ok(slabs > 100 && bases > 100, `site ${name(s)} holds ${slabs} slabs and ${bases} bases in its decks columns`);
     }
 });
 
@@ -365,7 +379,7 @@ test('DH5: no overlap over a thousand districts: whole blocks clear of each othe
 
 test('DH11: refusals by name, before any work; caps before a district\'s records are made', () => {
     const bad = [
-        [{ format: 3 }, /format 3 is not 1 or 2/],
+        [{ format: 4 }, /format 4 is not 1, 2 or 3/],
         [{ priority: 1.5 }, /priority/],
         [{ lattice: { columns: 5, jitter: 0.5 } }, /lattice\.columns 5/],
         [{ lattice: { columns: 2, jitter: 1.5 } }, /lattice\.jitter/],
@@ -408,8 +422,8 @@ test('DH11: G2\'s refusals by name: lots, massing, storey, terrace, the game\'s 
     const rule = over => ({ massing: [{ ...m0, ...over }, ...D.MASSING.slice(1)] });
     const wide = { grids: [{ ...g0, lots: { ...g0.lots, gap: 15 } }, { ...g1, lots: { ...g1.lots, gap: 15 } }] };
     const bad = [
-        [{ format: 3 }, /format 3 is not 1 or 2/],
-        [{ format: 1 }, /format 1 has no grids\[0\]\.lots/],
+        [{ format: 4 }, /format 4 is not 1, 2 or 3/],
+        [{ format: 1 }, /format 1 has no grids\[0\]\.lots: lots and buildings are format 2's; set format 2\./],
         [{ format: 1, grids: D.districtRecipe().grids }, /format 1 has no massing/],
         [{ format: 1, grids: D.districtRecipe().grids, massing: undefined, density: undefined }, /format 1 has no storey/],
         [{ massing: undefined }, /no massing rules/],

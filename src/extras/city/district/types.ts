@@ -1,7 +1,8 @@
 // The district layout's data (docs/city-district-design.md §5 and its schema gates, §6.9 and §6.10). G1 (format 1):
 // districts on a lattice of whole columns, their borders and arterials, each district's grid, its streets and blocks.
 // G2 (format 2): lots around each block, corners, buildings as boxes, terraces. Positions are metres in a column's
-// frame, as null-graph/city's other records.
+// frame, as null-graph/city's other records. Y1 (format 3, docs/city-deck-design.md §6.11): decks on one lattice of
+// planes, a stack a district, street slabs between whole blocks, canyons and bridges, each lot's base through the decks.
 
 import type { Column } from '../../terrain/types';
 import type { Band, LayoutNoise, Road } from '../types';
@@ -29,6 +30,34 @@ export interface GridRule {
     readonly weight: number;
     /** G2 (format 2): its blocks' lots and buildings. Absent, its blocks hold none, as G1's. */
     readonly lots?: LotRule;
+    /** Y1 (format 3): its districts' decks. Absent, they stand on the ground, as G2's. */
+    readonly decks?: DeckRule;
+}
+
+/** Y1. The recipe's decks: one lattice of planes for every district (K19), y₀ + k·H with H = pitch·storey. */
+export interface DeckLattice {
+    /** y₀, metres: a multiple of 2^−6 within ±2^17. */
+    readonly datum: number;
+    /** Storeys from deck to deck: a whole number from 1 to 400. */
+    readonly pitch: number;
+    /** A slab's thickness t, metres: a multiple of 2^−6, 0 < t < pitch·storey. */
+    readonly slab: number;
+    /** Metres a slab's underside keeps above the ground under it: a multiple of 2^−6, > 0. */
+    readonly clearance: number;
+    /** The slabs' style, a u8, for the facade. */
+    readonly style: number;
+}
+
+/** Y1. A grid's decks (§6.2, §6.3). */
+export interface DeckRule {
+    /** Decks in a stack, whole numbers 1 ≤ lo ≤ hi ≤ 400, chosen by the depth field at the district's site. */
+    readonly count: readonly [number, number];
+    /**
+     * Q5: avenues open as canyons. Each avenue is one when its hash falls below `share` (1); it keeps its lowest `kept`
+     * decks (whole numbers 0 ≤ lo ≤ hi ≤ 400, by hash; 0: open from the ground) and is open above them, its cross
+     * streets bridging it at decked crossings.
+     */
+    readonly canyons?: { readonly share?: number; readonly kept: readonly [number, number] };
 }
 
 /** G2. A grid's lots (§6.10, Q15): each block's corners first, then even runs along each side, keyed by the block. */
@@ -81,7 +110,7 @@ export interface MassingRule {
 }
 
 export interface DistrictRecipe {
-    /** DISTRICT_FORMAT, 2; 1 is G1's (1.3.6), read as it was, with none of G2's fields. */
+    /** DISTRICT_FORMAT, 3; 1 is G1's (1.3.6) and 2 G2's (1.3.9), each read as it was, with none of the later fields. */
     readonly format: number;
     /** An i32: the beds take this priority; the game's stamps lie below. */
     readonly priority: number;
@@ -123,10 +152,14 @@ export interface DistrictRecipe {
      * (a multiple of 2^−6 from 0 to 64).
      */
     readonly terrace?: { readonly falloff: number; readonly curb: number };
+    /** Y1: the decks' lattice; required when a grid has decks. */
+    readonly decks?: DeckLattice;
+    /** Y1: the field choosing a stack's count, read at each decked district's site and held to [0, 1); required with decks. */
+    readonly depth?: string;
     readonly caps?: Partial<DistrictCaps>;
 }
 
-/** Defaults: districts 64 a column; streets and blocks 8,192 a district; lots 1,024 a block; boxes 65,536 a column. */
+/** Defaults: districts 64 a column; streets and blocks 8,192 a district; lots 1,024 a block; boxes 65,536 a column, slabs counted with them. */
 export interface DistrictCaps { districts: number; streets: number; blocks: number; lots: number; boxes: number }
 
 /** The game's choice for one lattice site (Q13): any of the three; the rest as the recipe says. */
@@ -231,7 +264,7 @@ export interface DistrictLot {
 }
 
 export interface BoxKey extends DistrictLotKey {
-    /** 0 the podium, then the tower's sections from 1, the crown last. */
+    /** 0 the podium, then the tower's sections from 1, the crown last; Y1: 128 the lot's base through the decks. */
     readonly part: number;
 }
 
@@ -250,6 +283,25 @@ export interface Box {
     readonly seed: number;
 }
 
+/** Y1. A slab's key: its district, its deck k (its top is the plane Y_k), and the street it spans, a bridge's half included. */
+export interface SlabKey { readonly district: DistrictKey; readonly deck: number; readonly street: StreetKey }
+
+/** Y1. A street slab (§6.3): a box whose top is a deck plane, over its street and half the gap into each block beside. */
+export interface Slab {
+    readonly key: SlabKey;
+    /** Its underside's middle, in its owner column's frame: y = Y_k − t. */
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+    /** Half its extent along u, along v, and up (t/2). */
+    readonly half: readonly [number, number, number];
+    /** Its district's u axis. */
+    readonly axis: readonly [number, number];
+    /** The lattice's style, and a u32 for the game's variation. */
+    readonly style: number;
+    readonly seed: number;
+}
+
 /** A column's records, each owned by the column holding its middle, in key order. */
 export interface DistrictCell {
     readonly arterials: readonly Arterial[];
@@ -257,8 +309,14 @@ export interface DistrictCell {
     readonly blocks: readonly Block[];
     /** G2: empty when no grid has lots. */
     readonly lots: readonly DistrictLot[];
+    /** G2's buildings; Y1: in a decked district, each lot's base (part 128) after its massing, which stands on the top deck. */
     readonly boxes: readonly Box[];
+    /** Y1: empty when no grid has decks. Sorted by district, deck, then street. */
+    readonly slabs: readonly Slab[];
 }
+
+/** Y1. A decked district's stack: the decks lo … hi it uses, each a plane Y_k of the recipe's lattice. */
+export interface DeckStack { readonly lo: number; readonly hi: number }
 
 /**
  * A street or arterial piece as 1.3.5's road (§6.3, Q7): its owner column the anchor, `width` its bed's with the falloff

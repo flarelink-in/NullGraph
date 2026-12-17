@@ -16,8 +16,8 @@ draft 2,then we will proceed".
 | **This slice** | The study's slice 3, "Decks and the undercity": "Spans, halls, wells, links, bridges; the undercity's look" (its §12), from its §5.1–§5.3 |
 | **Parent** | [`city-district-design.md`](./city-district-design.md), slice 2: districts, grids, blocks, lots, massing and terraces (1.3.6, 1.3.8) and their draw (1.3.9). This design keeps its contracts (K1–K18) and grows its layout |
 | **Pulled by** | The user's word, above. No game asks for decks yet: Axion's C23 (designed 2026-12-16) takes the districts on the ground. The look is the study's first CS0, "a Coruscant-like district of 8–10 decks", which slice 2's Q8 left for this slice; and the user's first ask, "cave like systems to showcases cities like trantor" |
-| **Phase** | Y0, this design. Its phases Y1–Y4 are in §12 |
-| **Status** | **Decided 2026-12-17: Q1–Q15, as recommended** (§14), after draft 2. Q13's size line and Q15's number stay the user's, set when Y1's size and the release are known. Y0.1, the spikes CS8 and CS9, done 2026-12-17 (Results): they answer Q11, a depth pre-pass in Y3, and raise Q16 and Q17, which block Y3 alone. Draft 2, after an independent review (§15). Every size, count and time below is an estimate unless marked as measured; Results holds what the spikes measured |
+| **Phase** | Y1 built, checked and committed 2026-12-17 (Results); Y2 next. Its phases Y1–Y4 are in §12 |
+| **Status** | **Decided 2026-12-17: Q1–Q15, as recommended** (§14), after draft 2. Q13's size line set by the user at 48,000 B the same day, from Y1's measured size; Q15's number stays the user's, set when the release is known. Y0.1, the spikes CS8 and CS9, done 2026-12-17 (Results): they answer Q11, a depth pre-pass in Y3, and raise Q16 and Q17, **decided the same day as recommended**. Y1's gate rows written the same day (§6.11). Y1 built the same day: YH1–YH9, YH11 and YH12 pass and each fails on its mutants (Results); the city entry measures 46,516 B, under the 48,000 B line the user then set (Q13). Draft 2, after an independent review (§15). Every size, count and time below is an estimate unless marked as measured; Results holds what the spikes measured |
 
 **What this designs.**
 - **Decks:** horizontal planes on one lattice for the whole recipe, `y₀ + k·H`. A district's stack uses a run of them,
@@ -381,7 +381,8 @@ stack when:
   So no sample under the slab rises above `h⁺(s)` but by rounding, and `c` absorbs that (§6.1).
 - **Measured.** In the interior, the bound is the crossings at the slab's ends and beside them along the crossing
   lines, and the terraces round them. The review found no sample above that bound: 168,862 samples under 148 slabs.
-- **At Y1's gate:** how the reaching stamps are found (by the grid's lines; the arterials only near the border).
+- **At Y1's gate (§6.11):** the reaching stamps are found by distance in `(u, v)`, among the district's own streets
+  and terraces. Slabs keep clear of every other bed, arterials included, so no other district's height enters `h⁺`.
 
 **Canyons (Q5).** An avenue chosen as a canyon keeps slabs only at its lowest `kept` decks (from the rule's range, by
 hash; 0: open from the ground) and is open above them. Under a roof, the top deck closes it (§6.7).
@@ -523,6 +524,44 @@ middle line `a_n` and meet there: a bridge `w′ + g` wide.
 As slice 2's §6.9–§6.11: Y1's rows, then Y2's, are written and closed before each phase's code. A change found while
 building is recorded beside them, marked as found at the build.
 
+**Y1's rows (format 3),** written 2026-12-17 under the user's word to go on with the build order as recommended.
+- Positions are in the district's `(u, v)` frame unless named.
+- `A_n` and `B_l` are G1's lines; `w_n` is line `n`'s width (avenue or street), `w′` the streets' of constant `v`.
+- `g` is the grid's lots' gap, `S` the storey, `f` the beds' falloff, `W` the arterial's width.
+- `s_K` is the finest sample spacing, and `ε = √2·s_K + 1 mm`.
+
+| Item | Rule |
+|---|---|
+| **The format** | `DISTRICT_FORMAT` is 3. Formats 1 and 2 are read as 1.3.9 reads them, and `decks`, `depth` or a grid's `decks` in either is refused by name. A format 3 recipe with no decked grid gives format 2's bytes |
+| **The recipe** | `decks` (§5's `DeckLattice`), `depth` (a field), and each grid's `decks: { count, canyons? }`. `canyons` takes `share` too (in [0, 1], 1 when absent): §6.3's "an avenue chosen as a canyon", found at the gate. `roof` and `halls` are Y2's |
+| **Words** | A line's choices take G1's ten words (`districtHash`): `[YCAN or YKPT, grid, i, j, 0, n, none]`. A slab's seed takes G2's (`lotHash`): `[YSED, 0, i, j, axis, line, segment, k]` |
+| **A plane** | `Y_k = (64·y₀ + k·P)/64`, with `P = pitch·64·storey`: whole numbers below 2^53 over 64, so exact |
+| **A stack** | `h₀(D) = step·round(h/step)`, `h` the ground at the site, read in its anchor's frame as G1's crossings read it. `k_lo = ⌈N/P⌉` in whole numbers, `N = 64·(h₀ + c + t − y₀)`. `n = lo + min(hi − lo, ⌊(hi − lo + 1)·v⌋)`, `v` the depth field at the site held to [0, 1 − 2⁻²⁴]. `k_hi = k_lo + n − 1`, `Y_top = Y_(k_hi)`. Made by `#records` and by `stack(key)`, each after the district's plan and its caps; `district()` reads no height |
+| **The range** | `Y_(k_lo) − t` and `Y_top` within ±2^17 m, or the district is refused by name |
+| **A decked crossing** | `(n, l)`: each of the four cells `(n − 1, l − 1)`, `(n, l − 1)`, `(n − 1, l)`, `(n, l)` lies in a whole block with a terrace. A merged block holds two cells |
+| **Canyons** | Line `n` of constant `u`, an avenue, in a grid with `canyons`, is a canyon when `u(YCAN) < share`. It keeps `κ_n = lo + min(hi − lo, ⌊(hi − lo + 1)·u(YKPT)⌋)` decks, `[lo, hi]` being `kept`, and is open at each `k ≥ k_lo + κ_n` |
+| **A slab on line `n` of constant `u`** | Street `(0, n, l)` kept by G1, with cells `(n − 1, l)` and `(n, l)` in whole blocks. Footprint: `u` within `(w_n + g)/2` of `A_n`; `v` from `B_l` if `(n, l)` is decked, else from `B_l + (w′ + g)/2`, to `B_(l+1)` if `(n, l + 1)` is decked, else to `B_(l+1) − (w′ + g)/2`; none if that is empty. A slab at each deck `k` of the stack where the line is not open and `Y_k − t ≥ h⁺ + c` |
+| **A slab on line `l` of constant `v`** | Street `(1, l, n)` kept by G1, with cells `(n, l − 1)` and `(n, l)` in whole blocks. Footprint: `v` within `(w′ + g)/2` of `B_l`; `u` from `A_n + (w_n + g)/2` to `A_(n+1) − (w_(n+1) + g)/2`, either end reaching its line as a bridge. A slab at each deck `k` where `Y_k − t ≥ h⁺ + c` |
+| **Bridges** | At deck `k`, where line `n` is open and `(n, l)` is decked, the halves `(1, l, n − 1)` and `(1, l, n)` reach `A_n` when both stand with that end reaching it. A half that reaches both its lines clears both of its one-end footprints, so it clears the whole |
+| **`h⁺`** | The greater of the two end heights of each of `D`'s kept streets whose segment lies within `w/2 + f + ε` of the footprint, and the `y` of each of `D`'s terraces (a whole block's, a cut block's lot's) whose rectangle, grown by `terrace.falloff + ε`, meets it. `ε` takes in the finest triangles that meet the footprint (YH7) |
+| **Foreign beds** | A slab stands only where no other district's bed and no arterial reaches: its footprint's corners lie inside `D`'s cell shrunk by `max(W/2 + f, ŵ/2 + f − W/2) + ε`, `ŵ` the widest line of any grid. With `f + ε` below the arterial's gap this takes no slab. Found at the gate: §15's finding 8 took the arterials into `h⁺`, but near a vertex an arterial's heights are other districts', past the reach. Other districts' terraces never reach a slab: G2's kerb rule ends them at their borders |
+| **Clearance** | An f32 sample under a slab never passes `h⁺`. It lies within an f64 rounding of a blend of targets no higher, and `h⁺` is an f32. So `c > 0` on the 2⁻⁶ grid suffices: the least `c` is 2⁻⁶ m |
+| **A base** | For each lot of a whole block whose terrace `T` lies below `Y_top` and for which slice 2 makes a box: part 128 on its footprint (its rectangle less `g/2`), from `sunk = (64·y₀ + 64S·⌊(64T − 64y₀)/(64S)⌋)/64` up to `Y_top`, with the lot's style and seed. Its massing stands on `Y_top`: `y = Y_top + S·below` |
+| **The graph** | Union-find over `D`'s slabs, its bases and its ground. Edges: slabs `(0, n, l − 1)` and `(0, n, l)` at one deck where `(n, l)` is decked; slab `(1, l, n)` and slabs `(0, n, l − 1)` and `(0, n, l)` where `(n, l)` is decked, and alike at `A_(n+1)`; a bridge's halves; a base and its lot's street's slab at each deck with `sunk ≤ Y_k ≤ Y_top`; each base and the ground. A slab outside the ground's component is not made |
+| **Records** | A slab is keyed `{ district, deck: k, street }` and owned by the column holding its middle: `y = Y_k − t`, `half = (hu, hv, t/2)`, the district's axis, the lattice's style. A column's slabs are sorted by district, deck, then street (axis, line, segment). Bases are `Box`es, after their lot's massing |
+| **Caps** | `caps.boxes` against a column's boxes and slabs together, before sorting |
+| **Bounds** | Top: the greater of slice 2's and, over each district whose cell reaches the column, the ground's top in its site's column plus `step/2 + c + t + H·n_hi + S·tallest + 1 mm`. `n_hi` is the largest count of any decked grid. Sites and cells are hashes, so no field and no height is read. Bottom: slice 2's, less `max(0, S − curb)` |
+| **`covers`** | 6 within a lot's base where it has one, else within its first box. Found at the gate: a lot with no podium has a base wider than its first box |
+| **Recipe checks (Y1)** | `decks.datum`, `slab` and `clearance` are multiples of 2⁻⁶, `|datum| < 2^17`, `0 < slab < pitch·storey`, `clearance > 0`; `pitch` is a whole number 1–400; `style` a u8. `decks` and `depth` (a known field) are required when a grid has decks. A decked grid has lots; `gu·(1 − J) ≥ max(w) + g + 1` and `gv·(1 − J) ≥ w′ + g + 1`; `count` whole numbers `1 ≤ lo ≤ hi ≤ 400`; `canyons.kept` whole numbers `0 ≤ lo ≤ hi ≤ 400`, `share` in [0, 1]. Each massing rule its lots name makes parts below 128: `⌈tower's hi/every⌉ + (a crown ? 1 : 0) ≤ 127` |
+
+**Found at Y1's build:**
+- **Format 1's refusal of lots** named the format from `DISTRICT_FORMAT`, so with 3 it said "lots and buildings are
+  format 3's". It says format 2 again, in 1.3.9's words, and DH11 checks the whole message. The format messages name
+  their formats as literals.
+- **A slab's row** in `packBoxes`: its key has no part, so the row's part is 0 (§6.10). PK1's reference row, written
+  for boxes, would read it as `min(undefined, 255)`: NaN, which a byte stores as 0, right by accident. It reads 0 by the
+  rule now, and PK1 packs a decked column.
+
 ---
 
 ## 7. The surface query
@@ -598,7 +637,7 @@ Slice 2's pattern, as YH1–YH13 and YG1; slice 2's DH1–DH17 and their mutants
 | YH4 | One owner over 7 × 7 columns; equal bytes wherever computed |
 | YH5 | Stacks: K19 and K20 from every column that reads a district; DH11's caps still before any height |
 | YH6 | No shared volume beyond 2⁻²⁰ m in 1,000 random districts. It uses a sweep along `u` in each district's frame, since a district at 10 decks holds about 14,000 boxes |
-| YH7 | Clearance: every sample of every finest triangle meeting a slab's footprint lies at least `c` under its underside (DH6's `√2·s_K`). Run on the valley fixture, at the planes' extremes, and on random districts |
+| YH7 | Clearance: every sample of every finest triangle meeting a slab's footprint lies at least `c` under its underside (DH6's `√2·s_K`). Run on the valley fixture, at the planes' extremes, and on random districts. No other district's bed or terrace, and no arterial's, reaches a footprint: at every footprint of the columns searched, and by the arterials, where the foreign beds' margin (§6.11) decides which slabs stand (Y1) |
 | YH8 | Reachable: `𝒢(D)` rebuilt from the records alone, every slab in the ground's component. Covers open-topped, roofed and hall-holding districts, and the union-find on a hand-made graph |
 | YH9 | Bounds, made without a candidate; the lowest base and the highest massing among the samples |
 | YH10 | Halls and the roof against a slow reference from Y2's rows, as DH15. Outside halls and roofs, no slab over a courtyard, an open block or an alley |
@@ -787,6 +826,7 @@ Every refusal names what is wrong and the way out, as slice 2's, written with ea
     - The layout itself grows: bases change where slice 2's massing stands.
     - **Its size:** about 3–5 kB min+gzip (G2 added 5.5 kB), so the city entry would grow to about 45,000–47,000 B,
       over its 44,000 B line. The line is the user's to set, from Y1's measured size.
+    - **The line, set 2026-12-17: 48,000 B,** from Y1's 46,516 B. The user: "yes set 48000, commit and push both".
     - **Against:** a separate `DeckLayout` over a `DistrictLayout`. An app with districts and no decks would carry none
       of the deck code, but the deck layout would have to move slice 2's massing up from outside and key it again.
     - **Blocks:** Y1.
@@ -814,6 +854,7 @@ Every refusal names what is wrong and the way out, as slice 2's, written with ea
     - **Against:** the layout snapping each district's axis to snorm16's grid, with the shader normalizing. Joints close,
       but format 3 would move every record by up to 2 cm at a district's edge to suit a draw.
     - **Blocks:** Y3.
+    - **Decided 2026-12-17: as recommended.** The user: "yes commit it, then go with recommendations for Q16 and Q17".
 17. **Q17, the pre-pass** (raised by CS9). *Recommended:* an option of `CityDraw`, off by default. When on, the draw
     lays the cull's list into the depth first, the position `@invariant`, and its colour pass compares 'equal'. No copy,
     and no second cull.
@@ -823,6 +864,7 @@ Every refusal names what is wrong and the way out, as slice 2's, written with ea
     - **Against:** always on, simpler, at about 1 ms where it saves nothing; Hi-Z, not measured, which would not touch
       the shadow cascades, the largest part left.
     - **Blocks:** Y3.
+    - **Decided 2026-12-17: as recommended.** The user: "yes commit it, then go with recommendations for Q16 and Q17".
 
 **Blocking the spikes:** Q1, Q2, Q14. Q3–Q6, Q9, Q10 and Q13 block Y1; Q7 and Q8 block Y2; Q11, Q16 and Q17 block Y3; Q12 blocks Y4.
 
@@ -1058,3 +1100,78 @@ GPU ms p50, the whole frame / the lit screen pass:
 - With lamps, a pre-pass takes 37–49 % off a frame inside and above the stack, and 16–22 % under it, on both GPUs.
 - Y3 adds a depth pre-pass to `CityDraw`: the cull's list laid into the depth first, the position `@invariant`, and the
   colour pass comparing 'equal', so with no copy. Its shape is Q17.
+
+### Y1, decks (2026-12-17)
+
+**Built:** format 3 of the district recipe (§6.11's rows).
+- The lattice and the stacks; decked crossings, street slabs, canyons and bridges; bases, and the massing on `Y_top`.
+- The deck graph: a slab not joined to the ground is not made. Wells by construction.
+- `packBoxes` and `setColumn` take slabs.
+
+**Byte for byte:** formats 1 and 2 give 1.3.9's bytes (DH1's 36 goldens unchanged). A format 3 recipe with no decked
+grid gives format 2's at the 12 lots columns.
+
+**The tests (§9), measured on Node 24** (the times from runs beside other suites, so rough):
+
+| Test | Measured |
+|---|---|
+| YH1 | 12 decked goldens at the six sites, from 0 to the ends of i64; sites A and M each hold over 100 slabs and bases |
+| YH2 | `node test/terrain-engines.mjs --suite district`: equal to the goldens, the 12 decked ones among them, in V8 (Node, Chrome, Edge; Node and Chrome also without the JIT, 323.7 s and 260.7 s). SpiderMonkey and Bun are the user's runs, pending |
+| YH3 | Six columns forward and backward; again with every stack around them asked first; and split over two workers: equal bytes |
+| YH4 | 37,066 slabs over 7 × 7 columns, each owned once, at its middle. 26,780 bases on their footprints, from their sunk terraces to their top decks, their massing on them. 3,411 lots of decked districts above their tops keep slice 2's buildings. `covers` against its rule at 3,600 points, half aimed at bases |
+| YH5 | 47 stacks against a reference from the site's ground and a game's depth field: counts 2–10 on the hills, 12–20 on bedrock. 62,161 slabs on their planes; 48,652 bases to their tops. `district()` reads no height |
+| YH6 | 1,007 decked districts over 72 random 3 × 3 columns: 1.44 M slabs and boxes; 3.97 M pairs sharing heights, every one apart in plan; 699,210 parts each on the one under it. 113 s; DH5 took 77 s in the same run |
+| YH7 | h⁺ rebuilt from the records at 2,102 footprints, every one of the columns searched in seven fixtures: the valley, near ±2^17 m, the end of i64, two random places, and by the arterials. Each stands c over its h⁺, and no other district's bed or terrace, nor an arterial's, reaches one. In a window of each fixture, 291 footprints over 9.3 M f32 samples, none above its slab's h⁺ |
+| YH8 | The graph rebuilt from the records, from faces and doors: 15,940 slabs in six whole districts, each joined to the ground. On the islands (buildings on patches of a game's field), the layout left 206 slabs unjoined |
+| YH9 | Bounds made with no district and no height: 15,131 slabs and 51,144 boxes within them |
+| YH11 | 25 recipe refusals by name, the stack's range naming its district, `caps.boxes` counting slabs, caps before any height |
+| YH12 | A depth edit at one site moved its district from 2 decks to 6: its records changed in 8 columns, no other district's did, and nothing beyond the reach moved. A game's choice behaves the same |
+| PK1, PK2 | A decked column's 41 slabs and 330 bases packed as §6.11's rows; a slab named by its key |
+
+**The least c, at the extremes (YH7):**
+- The fixture's planes stand 10.5 m apart. That slack hides the rounding, so YH7 compares every sample with an h⁺ of
+  its own.
+- Near ±2^17 m it takes c = 2⁻⁶ m on a lattice of one storey from `t + c`. There a slab's underside stands c over
+  every storey, so over a terrace a slab may stand exactly c above its ground.
+- Measured: slabs stand exactly 2⁻⁶ m over f32 samples at 125,000 m and at −125,000 m, and no sample passes h⁺. So
+  the gate's clearance row holds at the coarsest f32 step of the range.
+
+**Mutants:** run in full after the fixes below, each fails as it should: the district layout's 60 (23 of them Y1's,
+`test/city-district-mutants.mjs`) and the draw's 46 (2 of them Y1's, `test/city-draw-mutants.mjs`).
+
+**Making's cost and memory (CS2):** one thread, each recipe in its own process, measured beside the mutants' run, so
+the times are rough. "Cold" is a fresh process, as G2's "cost, cold, one thread" (1.5 s for the hills' lots then).
+
+| Recipe | 9 columns, cold | The JIT warm | Their records | Kept for each column far apart |
+|---|---|---|---|---|
+| G2's lots | 1.60 s | 1.23 s | 8,609 boxes | 16.3 MB |
+| Y1's decks over them | 1.34 s | 1.29 s | 11,165 boxes, 2,445 slabs | 21.9 MB |
+| G2's towers | 1.46 s | 0.96 s | 27,829 boxes | 28.9 MB |
+| The towers decked 12–20 deep | 2.05 s | 1.41 s | 34,874 boxes, 7,441 slabs | 39.9 MB |
+
+- With the JIT warm, decks cost about 5 % over the lots they stand on, and a deep stack about 47 % over its towers.
+- A layout keeps about a third more for each column with decks.
+
+**Size (Q13):**
+- The city entry measures 46,516 B min+gzip: 4,324 B over G2's 42,192 B, inside Q13's estimate of 3–5 kB.
+- That was over its 44,000 B line. The user set the line at 48,000 B the same day (Q13), so FH10 passes.
+- An app importing `Layout` alone carries 27,822 B (27,821 B at G2) and no deck code.
+
+**Found at the build:**
+- **Two mutants survived the first run.**
+  - *YH8's, a slab joined to the next along its line at a crossing not decked*, could change nothing. The two stand
+    only where the four cells about the crossing between them are whole, so the crossing is decked. The check was
+    dropped from the layout. The mutant moved to the join of a slab of a line of constant `v` to one of a line of
+    constant `u`, where the check is not implied: at a crossing not decked both may stand, meeting at a corner alone.
+  - *YH7's, slabs kept from the arterial by its half-width alone*, changed nothing YH7 looked at. YH7 checked other
+    districts' beds only in the window it samples, and the decks' recipe never brings a slab near an arterial: its
+    blocks keep 6 m clear of the arterial and its beds reach 8 m, so over 25 columns the margin refuses no slab.
+    YH7 now checks every footprint of the columns it searches, and a fixture by the arterials. There blocks touch
+    the arterial (gap 0) and beds reach 24 m: the margin refuses slabs, and with the mutant 27 more stand in the
+    fixture's 3 columns (38 over 25 columns).
+- **Covers' row:** the fixture's towers may now stand without a podium. A base is then wider than its first box, so
+  covers' row (found at the gate) is exercised: YH4's covers check fails without it.
+- **Memory:** a layout keeps every district and column it makes (slice 2's CS1 finding 4: cached per worker, never
+  dropped). With decks that is about 22 MB for each column read far from the last (CS2, above).
+  - YH6 makes a new layout for each trial: one layout for all its trials ran out of a 2 GB heap.
+  - Bounding the cache is not Y1's work; it would be an item of its own.

@@ -1,9 +1,11 @@
-// "Each test is seen failing first" (docs/city-district-design.md §9), for G1 and G2: each mutant below breaks one rule of
-// the district layout in the built dist/city.js (or, for DH13, a declaration); the test that guards the rule must then
-// fail. The file is restored after each, whatever happens.
+// "Each test is seen failing first" (docs/city-district-design.md §9, docs/city-deck-design.md §9), for G1, G2 and Y1: each
+// mutant below breaks one rule of the district layout in the built dist/city.js (or, for DH13, a declaration); the test
+// that guards the rule must then fail. The file is restored after each, whatever happens.
 //
-//   node test/city-district-mutants.mjs       (after npm run build:lib; the tests: node --test test/city-district.test.mjs
-//                                              test/city-district-lots.test.mjs)
+//   node test/city-district-mutants.mjs [<test>]   (after npm run build:lib; <test>, a pattern such as YH or DH5, runs the
+//                                                   mutants of the tests it matches; the tests: node --test
+//                                                   test/city-district.test.mjs test/city-district-lots.test.mjs
+//                                                   test/city-deck.test.mjs)
 
 import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -14,6 +16,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = join(root, 'dist', 'city.js');
 const DECLARATIONS = join(root, 'dist', 'extras', 'city', 'district', 'types.d.ts');
 const LOTS = 'city-district-lots.test.mjs';       // G2's DH6, DH7, DH8, DH13 and DH15; the rest are in city-district.test.mjs
+const DECKS = 'city-deck.test.mjs';               // Y1's YH3–YH12; YH1 is in DH1
 
 const MUTANTS = [
     { test: 'DH1', why: 'a site\'s tag changed', edits: [['tag2("DSIX")', 'tag2("DSIY")']] },
@@ -46,7 +49,7 @@ const MUTANTS = [
     { test: 'DH7', file: LOTS, why: 'a lot kept whose gate lies off its street', edits: [['if (run === void 0 || !(run[0] <= along && along <= run[1])) continue;', '']] },
     { test: 'DH8', file: LOTS, why: 'bounds without the buildings', edits: [['r.storey * tallestStoreys(r) + MM3', '0 + MM3']] },
     { test: 'DH11', why: 'caps.lots not checked', edits: [['if (count > this.#caps.lots)', 'if (count > Infinity)']] },
-    { test: 'DH11', why: 'caps.boxes not checked', edits: [['if (boxes.length > this.#caps.boxes)', 'if (boxes.length > Infinity)']] },
+    { test: 'DH11', why: 'caps.boxes not checked', edits: [['if (boxes.length + slabs.length > this.#caps.boxes)', 'if (boxes.length + slabs.length > Infinity)']] },
     { test: 'DH11', why: 'a game\'s stamp at or above the layout\'s priority let through', edits: [['if (!(st.priority < priority))', 'if (false)']] },
     { test: 'DH12', why: 'density read in the next column', edits: [['this.#unitField(r.density, mid.owner, lx, lz)', 'this.#unitField(r.density, { x: mid.owner.x + 1n, z: mid.owner.z }, lx, lz)']] },
     { test: 'DH13', file: LOTS, target: DECLARATIONS, why: 'a game named in a declaration', edits: [['/** The street it fronts. */', '/** The street it fronts (Orion Racer\'s avenues). */']] },
@@ -54,11 +57,36 @@ const MUTANTS = [
     { test: 'DH15', file: LOTS, why: 'a tower\'s chance blind to density', edits: [['Tw.share * rho * (c.side >= 4', 'Tw.share * (c.side >= 4']] },
     { test: 'DH15', file: LOTS, why: 'sections not stepping back', edits: [['const ins = Tw.inset + k * Tw.setback,', 'const ins = Tw.inset,']] },
     { test: 'DH15', file: LOTS, why: 'the crown on the podium, not the last section', edits: [['      top = [pu, pv];', '      if (n === 0) top = [pu, pv];']] },
+    // Y1 (docs/city-deck-design.md §6.11)
+    { test: 'DH1', why: 'Y1: a canyon chosen under another tag', edits: [['tag2("YCAN")', 'tag2("YCAX")']] },
+    { test: 'DH1', why: 'Y1: a slab\'s seed hashed under another tag', edits: [['tag2("YSED")', 'tag2("YSEX")']] },
+    { test: 'DH11', why: 'Y1: lots in a format 1 recipe refused as format 3\'s', edits: [["lots and buildings are format 2's; set format 2.", "lots and buildings are format 3's; set format 3."]] },
+    { test: 'YH3', file: DECKS, why: 'a slab\'s seed counted in the order slabs are made', edits: [['seed: lotHash(this.#seed, DTAG.SLAB, 0, key.i, key.j, s.axis, s.line, s.seg, s.k)', 'seed: this.stats.slabs']] },
+    { test: 'YH4', file: DECKS, why: 'a slab owned by a point 40 m from its middle', edits: [['const w = x.toW((s.u0 + s.u1) / 2, (s.v0 + s.v1) / 2), mid = x.owned(w[0], w[1]);', 'const w = x.toW((s.u0 + s.u1) / 2, (s.v0 + s.v1) / 2), mid = x.owned(w[0] - 40, w[1]);']] },
+    { test: 'YH4', file: DECKS, why: 'a base from its terrace, not sunk to the storey lattice', edits: [['return (y64 + S64 * q) / 64;', 'return T;']] },
+    { test: 'YH4', file: DECKS, why: 'covers forgetting a base wider than its lot\'s first box', edits: [['if (k.part === BASE_PART) all[all.length - 1] =', 'if (false) all[all.length - 1] =']] },
+    { test: 'YH5', file: DECKS, why: 'the stack\'s lowest plane clearing the site\'s ground without c', edits: [['const N = 64 * (h0 + dk.clearance + dk.slab - dk.datum);', 'const N = 64 * (h0 + dk.slab - dk.datum);']] },
+    { test: 'YH5', file: DECKS, why: 'a plane 2^-6 m off the lattice', edits: [['return (64 * dk.datum + k * (dk.pitch * (64 * this.#r.storey))) / 64;', 'return (64 * dk.datum + k * (dk.pitch * (64 * this.#r.storey)) + 1) / 64;']] },
+    { test: 'YH6', file: DECKS, why: 'a decked lot\'s massing on its terrace, inside its base', edits: [['const stand = deck === void 0 ? y : deck.top,', 'const stand = y,']] },
+    { test: 'YH6', file: DECKS, why: 'a slab of a line of constant v 1 m into the slabs it abuts', edits: [['u0: bs ? a(s.n) : s.u0,', 'u0: bs ? a(s.n) : s.u0 - 1,']] },
+    { test: 'YH6', file: DECKS, why: 'slabs half a metre wider than the gap allows, into the lots\' footprints', edits: [['const hw = (x.widthOf(0, n) + g) / 2,', 'const hw = (x.widthOf(0, n) + g) / 2 + 0.5,']] },
+    { test: 'YH7', file: DECKS, why: 'h⁺ forgetting the terraces', edits: [['h = Math.max(h, tr.y);', 'h = h;']] },
+    { test: 'YH7', file: DECKS, why: 'slabs standing on h⁺, c forgotten', edits: [['const stands = (h, k) => Y(k) - t >= h + c;', 'const stands = (h, k) => Y(k) - t >= h;']] },
+    { test: 'YH7', file: DECKS, why: 'slabs kept clear of the arterial\'s half-width only: its falloff and other districts\' beds forgotten', edits: [['const mY = Math.max(W / 2 + f, widestLine(r) / 2 + f - W / 2) + eps;', 'const mY = W / 2;']] },
+    { test: 'YH8', file: DECKS, why: 'a slab kept outside the ground\'s component', edits: [['if (find(i + 1) !== 0) {', 'if (false) {']] },
+    { test: 'YH8', file: DECKS, why: 'a slab of a line of constant v joined to one of constant u at a crossing not decked, where they meet at a corner alone', edits: [['if (decked(n, s.line)) for (const l of [s.line - 1, s.line])', 'if (true) for (const l of [s.line - 1, s.line])']] },
+    { test: 'YH9', file: DECKS, why: 'bounds without the decks\' top', edits: [['top = Math.max(top, this.#deckTop(column));', '']] },
+    { test: 'YH9', file: DECKS, why: 'bounds without a base sinking under its terrace', edits: [['bottom = bottom - Math.max(0, r.storey - r.terrace.curb);', '']] },
+    { test: 'YH11', file: DECKS, why: 'decks in a format 2 recipe let through', edits: [['if (late !== void 0) fail2(`format ${r.format} has no ${late}: decks', 'if (false) fail2(`format ${r.format} has no ${late}: decks']] },
+    { test: 'YH11', file: DECKS, why: 'caps.boxes blind to slabs', edits: [['if (boxes.length + slabs.length > this.#caps.boxes) {', 'if (boxes.length > this.#caps.boxes) {']] },
+    { test: 'YH11', file: DECKS, why: 'a stack made before its district\'s caps', edits: [['    this.#plan(made);\n    const dk = r.decks', '    const dk = r.decks']] },
+    { test: 'YH12', file: DECKS, why: 'the depth read in the next column', edits: [['const v = this.#unitField(r.depth, { x: D.anchor.x + BigInt(fx),', 'const v = this.#unitField(r.depth, { x: D.anchor.x + BigInt(fx) + 1n,']] },
 ];
 
+const only = process.argv[2] ? new RegExp(`^${process.argv[2]}`) : null;
 const rows = [];
 let bad = 0;
-for (const m of MUTANTS) {
+for (const m of MUTANTS.filter(m => !only || only.test(m.test))) {
     const target = m.target ?? DIST, original = readFileSync(target, 'utf8');
     const missing = m.edits.find(([from]) => original.split(from).length !== 2);
     if (missing) { rows.push(`| ${m.test} | ${m.why} | the target text is not found once: rebuild, or update the mutant |`); bad++; continue; }
