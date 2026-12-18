@@ -31,6 +31,8 @@ const MUTANTS = [
     { test: 'PK1', why: 'a page\'s box rounded to nearest, not outward', edits: [['pv.setFloat32(p, down(x0), true);', 'pv.setFloat32(p, Math.fround(x0), true);']] },
     { test: 'PK1', why: 'Y1: a slab, whose key has no part, packed as part 7', edits: [['const part = b.key?.part ?? 0;', 'const part = b.key?.part ?? 7;']] },
     { test: 'PK2', why: 'Y1: a slab named as a box', edits: [['if (typeof key.deck === "number" && s) return', 'if (false) return']] },
+    { test: 'PK2', why: 'Y2: a block slab named as a box', edits: [['if (typeof key.deck === "number" && q) return', 'if (false) return']] },
+    { test: 'PK2', why: 'Y2: a pillar named as a box', edits: [['if (typeof key.i === "number") return', 'if (false) return']] },
     { test: 'PK2', why: 'an axis 1% off unit let through', edits: [['if (!(Math.abs(norm - 1) <= P2_10))', 'if (!(Math.abs(norm - 1) <= 0.01))']] },
     { test: 'PK2', why: 'a box at x = 2L let through', edits: [['if (!(b.x >= -L && b.x < 2 * L) || !(b.z >= -L && b.z < 2 * L))', 'if (!(b.x >= -L && b.x < 2 * L) || !(b.z >= -L && b.z <= 2 * L))']] },
     // DH17a, DH17b: pipelines, groups, arguments, dispatches

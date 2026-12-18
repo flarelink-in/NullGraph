@@ -9,7 +9,7 @@ import type { ComputeStageNode, NullGraph, RenderBatch, RenderPassNode } from '.
 import type { ShadowSystem } from '../../shadows/ShadowSystem';
 import { SHADOW_SAMPLING_WGSL, SHADOW_STRUCTS_WGSL, buildShadowBindingsWGSL } from '../../shadows/shadowShaders';
 import type { Column } from '../../terrain/types';
-import type { Box, Slab } from '../district/types';
+import type { Box, Pillar, Slab } from '../district/types';
 import { CITY_PAGE_BYTES, CITY_PAGE_ROWS, CITY_ROW_BYTES, isCellSize, packBoxes, type CityRows } from './pack';
 import { DEFAULT_FACADE, FACADE_SIGNATURE, casterWGSL, colorWGSL, cullWGSL, scanWGSL, scatterWGSL, uniformBytes } from './shaders';
 
@@ -248,12 +248,12 @@ export class CityDraw {
 
     /**
      * Holds a column's boxes, given in its frame (§6.11): Box records (null-graph/city's cell(column).boxes), and a decked
-     * district's Slab records beside them (cell(column).slabs), packed here; or packBoxes' rows from a worker. A held
-     * column's boxes are replaced; a column with no boxes holds nothing.
+     * district's Slab and Pillar records beside them (cell(column).slabs, .pillars), packed here; or packBoxes' rows from a
+     * worker. A held column's boxes are replaced; a column with no boxes holds nothing.
      * Refused, changing nothing: a column that is not two bigints; a box packBoxes refuses; rows packed for another
      * cellSize or of the wrong shape; more pages than are free (maxBoxes) or more columns than maxColumns.
      */
-    setColumn(column: Column, boxes: readonly (Box | Slab)[] | CityRows): void {
+    setColumn(column: Column, boxes: readonly (Box | Slab | Pillar)[] | CityRows): void {
         this.alive();
         if (!isColumn(column)) throw new RangeError('CityDraw.setColumn: column must be { x: bigint, z: bigint }.');
         const packed = Array.isArray(boxes) ? packBoxes(boxes, this.L) : checkRows(boxes as CityRows, this.L);

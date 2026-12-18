@@ -102,7 +102,7 @@ export const makeDistricts = (city, recipe = districtRecipe(), ground = GROUND, 
  * Everything a column gives, as text with every float written by its bits: its records, roads and stamps, `covers` at
  * 64 points, its bounds, and the district of its own square. Hashed for DH1, DH3 and DH4. G1's records print as they
  * did in 1.3.6; G2's (a block's terrace, lots, boxes, terraces' rect stamps) only where a recipe lays lots; Y1's slabs
- * only where it stacks decks.
+ * only where it stacks decks; Y2's block slabs and pillars only where it holds halls or a roof.
  */
 export function columnText(lay, column, L = 1024) {
     const dv = new DataView(new ArrayBuffer(8));
@@ -124,7 +124,11 @@ export function columnText(lay, column, L = 1024) {
     }
     for (const y of cell.slabs ?? []) {
         const q = y.key;
-        out.push(`Y ${k(q.district)} ${q.deck} ${sk(q.street)} ${f(y.x)} ${f(y.y)} ${f(y.z)} ${fs(y.half)} ${fs(y.axis)} ${y.style} ${y.seed}`);
+        out.push(`Y ${k(q.district)} ${q.deck} ${q.street ? sk(q.street) : `b/${q.block.n}/${q.block.l}/${q.block.as}`} ${f(y.x)} ${f(y.y)} ${f(y.z)} ${fs(y.half)} ${fs(y.axis)} ${y.style} ${y.seed}`);
+    }
+    for (const p of cell.pillars ?? []) {
+        const q = p.key;
+        out.push(`P ${k(q.district)} ${q.n} ${q.l} ${q.i} ${q.j} ${f(p.x)} ${f(p.y)} ${f(p.z)} ${fs(p.half)} ${fs(p.axis)} ${p.style} ${p.seed}`);
     }
     for (const r of lay.roads(column)) out.push(`R ${r.id} ${r.rank} ${r.kind} ${r.anchor.x},${r.anchor.z} ${f(r.from)} ${f(r.step)} ${fs(r.span)} ${f(r.width)} ${r.words.join(',')}`);
     for (const s of lay.stamps(column)) {
@@ -209,6 +213,34 @@ export function coruscantRecipe(over = {}) {
         noises: [{ lattice: 2048, octaves: 2, gain: 0.5, salt: 0xc0a5 }],
         grids: [{ ...base.grids[0], decks: { count: [12, 20], canyons: { kept: [0, 6] } } }],
         decks: { ...DECK_LATTICE, datum: 1 }, depth: 'noise:0',
+        ...over,
+    };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Y2 (docs/city-deck-design.md §6.11's rows for Y2)
+
+/** Y2's halls, one rule a grid: one to four decks tall in the first grid's blocks, two or three in the second's. */
+export const HALLS = [
+    { share: 0.3, levels: [1, 4], pillars: { spacing: 12, half: 0.75, style: 9 } },
+    { share: 0.45, levels: [2, 3], pillars: { spacing: 15, half: 1, style: 10 } },
+];
+
+/** Y2's halls on the hills: Y1's decks with a hall rule in each grid, open-topped. */
+export function hallsRecipe(over = {}) {
+    const base = decksRecipe();
+    return { ...base, grids: base.grids.map((g, i) => ({ ...g, decks: { ...g.decks, halls: HALLS[i] } })), ...over };
+}
+
+/** Y2's roof on the hills: the halls under a roof, which closes each stack's top deck over the blocks it clears. */
+export const roofedRecipe = (over = {}) => hallsRecipe({ roof: true, ...over });
+
+/** Y2's Trantor: Y1's deep stack on flat bedrock under a roof, with halls two to six decks tall. */
+export function trantorRecipe(over = {}) {
+    const base = coruscantRecipe();
+    return {
+        ...base, roof: true,
+        grids: base.grids.map(g => ({ ...g, decks: { ...g.decks, halls: { share: 0.3, levels: [2, 6], pillars: { spacing: 14, half: 1, style: 9 } } } })),
         ...over,
     };
 }

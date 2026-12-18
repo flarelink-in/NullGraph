@@ -196,12 +196,12 @@ function checkLots(r: DistrictRecipe, ground: TerrainRecipe): void {
 /**
  * Y1's rows (docs/city-deck-design.md §6.11). Formats 1 and 2 hold none of them. In format 3, the lattice and the depth
  * field, required when a grid has decks; and each decked grid's lots, its room for the gap between its slabs and its
- * buildings, its count, its canyons, and its massing's parts below 128.
+ * buildings, its count, its canyons, and its massing's parts below 128. Y2's: each grid's halls, and the roof.
  */
 function checkDecks(r: DistrictRecipe): void {
     const decked = r.grids.findIndex(g => g.decks !== undefined);
     if (r.format !== DISTRICT_FORMAT) {
-        const late = decked >= 0 ? `grids[${decked}].decks` : r.decks !== undefined ? 'decks' : r.depth !== undefined ? 'depth' : undefined;
+        const late = decked >= 0 ? `grids[${decked}].decks` : r.decks !== undefined ? 'decks' : r.depth !== undefined ? 'depth' : r.roof !== undefined ? 'roof' : undefined;
         if (late !== undefined) fail(`format ${r.format} has no ${late}: decks are format 3's; set format 3.`);
         return;
     }
@@ -215,6 +215,7 @@ function checkDecks(r: DistrictRecipe): void {
         if (!Number.isInteger(d.style) || d.style < 0 || d.style > 255) fail(`decks.style ${String(d.style)} is not a u8.`);
     }
     if (r.depth !== undefined && (typeof r.depth !== 'string' || r.depth.length === 0)) fail('depth names no field.');
+    if (r.roof !== undefined && typeof r.roof !== 'boolean') fail(`roof ${String(r.roof)} is not a boolean.`);
     if (decked < 0) return;
     if (d === undefined) return fail(`grids[${decked}] has decks, but the recipe has no decks lattice; give decks: { datum, pitch, slab, clearance, style }.`);
     if (r.depth === undefined) fail(`grids[${decked}] has decks, but the recipe names no depth field; give depth, the field choosing a stack's count.`);
@@ -237,6 +238,21 @@ function checkDecks(r: DistrictRecipe): void {
             if (!Array.isArray(k) || k.length !== 2 || !Number.isInteger(k[0]) || !Number.isInteger(k[1]) || k[0] < 0 || k[0] > k[1] || k[1] > MAX_DECKS) {
                 fail(`${w}.canyons.kept is not decks [lo, hi], whole numbers with 0 ≤ lo ≤ hi ≤ ${MAX_DECKS}.`);
             }
+        }
+        const hl = dr.halls;
+        if (hl !== undefined) {
+            const wh = `${w}.halls`;
+            if (!hl || typeof hl !== 'object') fail(`${wh} is not a hall rule.`);
+            if (!finite(hl.share) || hl.share < 0 || hl.share > 1) fail(`${wh}.share ${String(hl.share)} is not in [0, 1].`);
+            const lv = hl.levels as readonly number[];
+            if (!Array.isArray(lv) || lv.length !== 2 || !Number.isInteger(lv[0]) || !Number.isInteger(lv[1]) || lv[0] < 1 || lv[0] > lv[1] || lv[1] > c[1]) {
+                fail(`${wh}.levels is not decks [lo, hi], whole numbers with 1 ≤ lo ≤ hi ≤ ${c[1]}, the count's hi.`);
+            }
+            const pl = hl.pillars;
+            if (!pl || typeof pl !== 'object') fail(`${wh}.pillars is not a pillar rule.`);
+            if (!finite(pl.half) || !(pl.half > 0)) fail(`${wh}.pillars.half ${String(pl.half)} is not metres > 0.`);
+            if (!finite(pl.spacing) || !(2 * pl.half < pl.spacing)) fail(`${wh}.pillars.spacing ${String(pl.spacing)} is not wider than a pillar, 2·half = ${2 * pl.half} m; neighbouring pillars would meet.`);
+            if (!Number.isInteger(pl.style) || pl.style < 0 || pl.style > 255) fail(`${wh}.pillars.style ${String(pl.style)} is not a u8.`);
         }
         // the gap between slabs and buildings: a slab reaches half of it into each block, so blocks must hold it
         const widest = Math.max(g.avenue.width, g.street.width);

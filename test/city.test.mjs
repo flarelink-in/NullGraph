@@ -384,7 +384,7 @@ test('FH10: the entry bundles alone with the terrain\'s generation and no GPU or
     console.log(`        FH10: null-graph/city ${alone.contents.length} B min, ${gz} B min+gzip`);
     // the line: proposed at F1 (Q10: measured at F1 and approved by the user, as the terrain's were); raised at G1
     // (docs/city-district-design.md) to 35,000 B, to 38,000 B for the terrain's NG-47 and NG-48 it bundles, and to
-    // 44,000 B at G2, and to 48,000 B at slice 3's Y1 (docs/city-deck-design.md's Q13). An app importing Layout alone
+    // 44,000 B at G2, to 48,000 B at slice 3's Y1, and to 49,000 B at Y2 (docs/city-deck-design.md's Q13). An app importing Layout alone
     // carries 27,822 B at Y1 (G2: 27,821 B; 1.3.6: 27,897 B), and none of the decks
     assert.ok(gz <= CITY_LINE, `null-graph/city is ${gz} B min+gzip, above its ${CITY_LINE} B line`);
 });
@@ -394,8 +394,9 @@ test('FH10: the entry bundles alone with the terrain\'s generation and no GPU or
 // for the terrain's NG-47 and NG-48, which the entry bundles (36,678 B measured; set by the user on 2026-12-14); 44,000 B
 // at slice 2's G2, lots, buildings and terraces in the district layout (42,192 B measured; set by the user on 2026-12-16:
 // "yes"); 48,000 B at slice 3's Y1, decks in the district layout (46,516 B measured; set by the user on 2026-12-17:
-// "yes set 48000")
-const CITY_LINE = Number(process.env.CITY_LINE ?? 48000);
+// "yes set 48000"); 49,000 B at slice 3's Y2, halls and the roof (48,104 B measured; set by the user on 2026-12-18:
+// "raise the line to 49000 and commit Y2")
+const CITY_LINE = Number(process.env.CITY_LINE ?? 49000);
 
 test('FH11: every cap, a game stamp in the layout\'s band or ids, a band on a missing field, stamps reaching L − L/N, a pad too high: refused by name, before work', () => {
     const fx = F.streetFixture();

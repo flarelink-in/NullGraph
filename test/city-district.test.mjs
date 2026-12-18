@@ -1,5 +1,6 @@
 // null-graph/city's district layout, G1 and G2 (docs/city-district-design.md §9): DH1 goldens over 24 columns to the
-// ends of i64, G2's lots at 12 of them and Y1's decks at the same 12 (docs/city-deck-design.md's YH1), DH3 workers and
+// ends of i64, G2's lots at 12 of them and Y1's decks and Y2's halls, open-topped and roofed, at the same 12
+// (docs/city-deck-design.md's YH1), DH3 workers and
 // orders, DH4 one owner and equal bytes over 7 × 7 columns and covers against its rule, DH5 no overlap over a thousand
 // districts (blocks, lots and boxes), DH11 refusals and caps before work, DH12 edits stay local, DH14 borders against an
 // independent Delaunay and the gate's vertex row, the tie rule on a regular lattice. G2's DH6–DH8, DH13 and DH15 are in
@@ -31,11 +32,29 @@ const ks = k => `${k.i},${k.j}`;
 // ---------------------------------------------------------------------------------------------------------------
 // DH1, DH3, DH4
 
-test('DH1: goldens at six sites, 24 columns to the ends of i64, and G2\'s lots at 12 of them; format 2 with no lots gives format 1\'s bytes. YH1: Y1\'s decks at the same 12; format 3 with no decks gives format 2\'s bytes', () => {
+test('DH1: goldens at six sites, 24 columns to the ends of i64, and G2\'s lots at 12 of them; format 2 with no lots gives format 1\'s bytes. YH1: Y1\'s decks and Y2\'s halls, open-topped and roofed, at the same 12; format 3 with no decks gives format 2\'s bytes, and halls never chosen with no roof Y1\'s', () => {
     const lay = D.makeDistricts(city), lots = D.makeDistricts(city, D.lotsRecipe()), decks = D.makeDistricts(city, D.decksRecipe()), got = {};
     for (const c of COLUMNS) got[name(c)] = hashOf(lay, c);
     for (const c of D.LOTS_COLUMNS) got[`lots/${name(c)}`] = hashOf(lots, c);
     for (const c of D.LOTS_COLUMNS) got[`decks/${name(c)}`] = hashOf(decks, c);
+    // Y2's, a layout each, let go once read (each holds its pillars): its goldens, its records finite at the end of
+    // i64, and block slabs, pillars and part 129s near 0 and at the end of i64
+    for (const [nm, recipe] of [['halls', D.hallsRecipe], ['roofed', D.roofedRecipe]]) {
+        const l = D.makeDistricts(city, recipe());
+        for (const c of D.LOTS_COLUMNS) got[`${nm}/${name(c)}`] = hashOf(l, c);
+        for (let dz = 0n; dz < 3n; dz++) for (let dx = 0n; dx < 6n; dx++) {
+            const cell = l.cell({ x: D.C.M.x + dx, z: D.C.M.z - dz });
+            for (const x of [...cell.boxes, ...cell.slabs, ...cell.pillars]) assert.ok([x.x, x.y, x.z, ...x.half].every(Number.isFinite), `${nm}: a box, slab or pillar near the end of i64 is not finite`);
+        }
+        for (const s of [D.C.A, D.C.M]) {
+            let blocks = 0, pillars = 0, uppers = 0;
+            for (const c of D.LOTS_COLUMNS.filter(c => c.x - s.x <= 1n && c.x >= s.x && s.z - c.z <= 1n && c.z <= s.z)) {
+                const cell = l.cell(c);
+                blocks += cell.slabs.filter(y => y.key.block).length; pillars += cell.pillars.length; uppers += cell.boxes.filter(x => x.key.part === 129).length;
+            }
+            assert.ok(blocks >= 5 && pillars > 100 && uppers > 10, `site ${name(s)} holds ${blocks} block slabs, ${pillars} pillars and ${uppers} part 129s in its ${nm} columns`);
+        }
+    }
     if (process.env.UPDATE_GOLDENS === '1' || !existsSync(GOLDENS)) {
         writeFileSync(GOLDENS, JSON.stringify({ format: city.DISTRICT_FORMAT, columns: got }, null, 1) + '\n');
         console.log(`        DH1: wrote ${Object.keys(got).length} goldens`);
@@ -44,11 +63,20 @@ test('DH1: goldens at six sites, 24 columns to the ends of i64, and G2\'s lots a
     assert.equal(goldens.format, city.DISTRICT_FORMAT);
     assert.deepEqual(got, goldens.columns);
     // a format 2 recipe that lays no lot: G1's records, roads, stamps, covers and bounds, byte for byte
-    const two = D.makeDistricts(city, D.districtRecipe({ format: 2 }));
-    for (const c of [...COLUMNS.slice(0, 4), ...COLUMNS.slice(-4)]) assert.equal(hashOf(two, c), got[name(c)], `format 2 without lots, column ${name(c)}`);
+    {
+        const two = D.makeDistricts(city, D.districtRecipe({ format: 2 }));
+        for (const c of [...COLUMNS.slice(0, 4), ...COLUMNS.slice(-4)]) assert.equal(hashOf(two, c), got[name(c)], `format 2 without lots, column ${name(c)}`);
+    }
     // YH1: a format 3 recipe that stacks no deck: G2's records, roads, stamps, covers and bounds, byte for byte
-    const three = D.makeDistricts(city, D.lotsRecipe({ format: 3 }));
-    for (const c of D.LOTS_COLUMNS) assert.equal(hashOf(three, c), got[`lots/${name(c)}`], `format 3 without decks, column ${name(c)}`);
+    {
+        const three = D.makeDistricts(city, D.lotsRecipe({ format: 3 }));
+        for (const c of D.LOTS_COLUMNS) assert.equal(hashOf(three, c), got[`lots/${name(c)}`], `format 3 without decks, column ${name(c)}`);
+    }
+    // YH1 (Y2): halls never chosen and roof false: Y1's bytes, at every other of the 12
+    {
+        const never = D.hallsRecipe({ roof: false }), y1 = D.makeDistricts(city, { ...never, grids: never.grids.map(g => ({ ...g, decks: { ...g.decks, halls: { ...g.decks.halls, share: 0 } } })) });
+        for (const c of D.LOTS_COLUMNS.filter((_, i) => i % 2 === 0)) assert.equal(hashOf(y1, c), got[`decks/${name(c)}`], `halls never chosen, no roof, column ${name(c)}`);
+    }
     // at the end of i64: a bed whose point lies in a column beyond the range is none, so every point is finite and
     // every stamp checks (its middle may lie in range while an end does not); the same for lots, boxes and terraces
     for (let dz = 0n; dz < 3n; dz++) for (let dx = 0n; dx < 6n; dx++) {

@@ -3,6 +3,7 @@
 // G2 (format 2): lots around each block, corners, buildings as boxes, terraces. Positions are metres in a column's
 // frame, as null-graph/city's other records. Y1 (format 3, docs/city-deck-design.md §6.11): decks on one lattice of
 // planes, a stack a district, street slabs between whole blocks, canyons and bridges, each lot's base through the decks.
+// Y2: halls cut through a block's bases, with a floor, a ceiling and pillars; the roof closing the top deck.
 
 import type { Column } from '../../terrain/types';
 import type { Band, LayoutNoise, Road } from '../types';
@@ -58,6 +59,18 @@ export interface DeckRule {
      * streets bridging it at decked crossings.
      */
     readonly canyons?: { readonly share?: number; readonly kept: readonly [number, number] };
+    /** Y2 (Q7): halls, each in one block, its bases cut between a floor and a ceiling with pillars between. */
+    readonly halls?: HallRule;
+}
+
+/** Y2. A grid's halls (docs/city-deck-design.md §6.6). */
+export interface HallRule {
+    /** The share of whole blocks with lots that hold a hall, by hash: in [0, 1]. */
+    readonly share: number;
+    /** Decks from its floor to its ceiling, the ground counted as the deck under the stack: whole numbers 1 ≤ lo ≤ hi ≤ the count's hi. */
+    readonly levels: readonly [number, number];
+    /** Its pillars on a square grid about the block's middle: their spacing and half-width, metres (2·half < spacing), and style, a u8. */
+    readonly pillars: { readonly spacing: number; readonly half: number; readonly style: number };
 }
 
 /** G2. A grid's lots (§6.10, Q15): each block's corners first, then even runs along each side, keyed by the block. */
@@ -156,6 +169,8 @@ export interface DistrictRecipe {
     readonly decks?: DeckLattice;
     /** Y1: the field choosing a stack's count, read at each decked district's site and held to [0, 1); required with decks. */
     readonly depth?: string;
+    /** Y2 (Q8): each stack's top deck closed over the whole blocks it clears; their bases end under it, and no massing stands. */
+    readonly roof?: boolean;
     readonly caps?: Partial<DistrictCaps>;
 }
 
@@ -264,7 +279,7 @@ export interface DistrictLot {
 }
 
 export interface BoxKey extends DistrictLotKey {
-    /** 0 the podium, then the tower's sections from 1, the crown last; Y1: 128 the lot's base through the decks. */
+    /** 0 the podium, then the tower's sections from 1, the crown last; Y1: 128 the lot's base through the decks; Y2: 129 its base over its block's hall. */
     readonly part: number;
 }
 
@@ -283,10 +298,18 @@ export interface Box {
     readonly seed: number;
 }
 
-/** Y1. A slab's key: its district, its deck k (its top is the plane Y_k), and the street it spans, a bridge's half included. */
-export interface SlabKey { readonly district: DistrictKey; readonly deck: number; readonly street: StreetKey }
+/**
+ * Y1. A slab's key: its district, its deck k (its top is the plane Y_k), and the street it spans, a bridge's half
+ * included; Y2: or the block it covers, as a hall's floor or ceiling or as the roof.
+ */
+export interface SlabKey {
+    readonly district: DistrictKey;
+    readonly deck: number;
+    readonly street?: StreetKey;
+    readonly block?: { readonly n: number; readonly l: number; readonly as: 'floor' | 'ceiling' | 'roof' };
+}
 
-/** Y1. A street slab (§6.3): a box whose top is a deck plane, over its street and half the gap into each block beside. */
+/** Y1. A street slab (§6.3): a box whose top is a deck plane, over its street and half the gap into each block beside. Y2: a block slab, over its block less half the gap. */
 export interface Slab {
     readonly key: SlabKey;
     /** Its underside's middle, in its owner column's frame: y = Y_k − t. */
@@ -311,8 +334,29 @@ export interface DistrictCell {
     readonly lots: readonly DistrictLot[];
     /** G2's buildings; Y1: in a decked district, each lot's base (part 128) after its massing, which stands on the top deck. */
     readonly boxes: readonly Box[];
-    /** Y1: empty when no grid has decks. Sorted by district, deck, then street. */
+    /** Y1: empty when no grid has decks. Sorted by district, deck, then street slabs (by street) before block slabs (by block). */
     readonly slabs: readonly Slab[];
+    /** Y2: the halls' pillars, empty when no grid has halls. Sorted by district, block, then place. */
+    readonly pillars: readonly Pillar[];
+}
+
+/** Y2. A hall's pillar's key: its district and block (n, l), and its place (i, j) on the hall's grid about the block's middle. */
+export interface PillarKey { readonly district: DistrictKey; readonly n: number; readonly l: number; readonly i: number; readonly j: number }
+
+/** Y2. A hall's pillar: a box from the hall's floor to its ceiling's underside. */
+export interface Pillar {
+    readonly key: PillarKey;
+    /** Its bottom's middle, in its owner column's frame. */
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+    /** Half its extent along u, along v, and up. */
+    readonly half: readonly [number, number, number];
+    /** Its district's u axis. */
+    readonly axis: readonly [number, number];
+    /** The hall rule's style, and a u32 for the game's variation. */
+    readonly style: number;
+    readonly seed: number;
 }
 
 /** Y1. A decked district's stack: the decks lo … hi it uses, each a plane Y_k of the recipe's lattice. */

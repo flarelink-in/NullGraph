@@ -50,6 +50,12 @@ export const DTAG = {
     CANYON: /* @__PURE__ */ tag('YCAN'),
     KEPT: /* @__PURE__ */ tag('YKPT'),
     SLAB: /* @__PURE__ */ tag('YSED'),
+    // Y2: a block's hall, its span and its floor; a block slab's seed, a pillar's
+    HALL: /* @__PURE__ */ tag('YHAL'),
+    SPAN: /* @__PURE__ */ tag('YHSP'),
+    FLOOR: /* @__PURE__ */ tag('YHFL'),
+    BLOCK: /* @__PURE__ */ tag('YBSD'),
+    PILLAR: /* @__PURE__ */ tag('YPSD'),
 } as const;
 
 export const NONE = 0xffffffff;

@@ -2,7 +2,7 @@
 // the GPU, so a data worker packs a column and posts the two buffers; CityDraw.setColumn uploads them. Its arithmetic
 // is IEEE's own (+, −, ×, /, sqrt, f32 rounding), so every engine packs the same bytes.
 
-import type { Box, Slab } from '../district/types';
+import type { Box, Pillar, Slab } from '../district/types';
 
 /** Bytes a row (§6.11): x, y, z, h, hu, hv (f32), the axis (two snorm16), tag (style, part, the seed's low 16 bits). */
 export const CITY_ROW_BYTES = 32;
@@ -54,13 +54,18 @@ const snorm = (a: number) => Math.floor(0.5 + 32767 * Math.min(1, Math.max(-1, a
 /** As WGSL's unpack2x16snorm reads it back. */
 const unsnorm = (i: number) => Math.max(i / 32767, -1);
 
-/** A box's name in a refusal: its place in the list, and its key when it has one; a slab by its deck and street (Y1). */
-function nameOf(b: Box | Slab, k: number): string {
-    const key = b?.key as Partial<Box['key']> & Partial<Slab['key']> | undefined;
+/**
+ * A box's name in a refusal: its place in the list, and its key when it has one; a slab by its deck and street (Y1), or
+ * by its deck and block; a pillar by its block and place (Y2).
+ */
+function nameOf(b: Box | Slab | Pillar, k: number): string {
+    const key = b?.key as Partial<Box['key']> & Partial<Slab['key']> & Partial<Pillar['key']> | undefined;
     if (key && key.district && typeof key.district.i === 'bigint') {
-        const s = key.street;
-        if (typeof key.deck === 'number' && s) return `slab ${k} (district (${key.district.i}, ${key.district.j}), deck ${key.deck}, street ${s.axis} ${s.line} ${s.segment})`;
-        return `box ${k} (district (${key.district.i}, ${key.district.j}), block (${key.n}, ${key.l}), side ${key.side}, lot ${key.s}, part ${key.part})`;
+        const d = `district (${key.district.i}, ${key.district.j})`, s = key.street, q = key.block;
+        if (typeof key.deck === 'number' && s) return `slab ${k} (${d}, deck ${key.deck}, street ${s.axis} ${s.line} ${s.segment})`;
+        if (typeof key.deck === 'number' && q) return `slab ${k} (${d}, deck ${key.deck}, the ${q.as} of block (${q.n}, ${q.l}))`;
+        if (typeof key.i === 'number') return `pillar ${k} (${d}, block (${key.n}, ${key.l}), place ${key.i} ${key.j})`;
+        return `box ${k} (${d}, block (${key.n}, ${key.l}), side ${key.side}, lot ${key.s}, part ${key.part})`;
     }
     return `box ${k}`;
 }
@@ -70,7 +75,7 @@ export const isCellSize = (L: unknown): L is number => typeof L === 'number' && 
 
 /**
  * Packs a column's boxes, in their order, as CityDraw draws them (§6.11's rows): each box's base middle and extents. A
- * decked district's slabs pack beside its boxes, as boxes of part 0 (docs/city-deck-design.md §8)
+ * decked district's slabs and pillars pack beside its boxes, as boxes of part 0 (docs/city-deck-design.md §8)
  * as f32, its axis as two snorm16, its style, part (at most 255) and the seed's low 16 bits; and for each 256 rows the
  * box that holds them, widened so that the GPU's f32 arithmetic stays inside it. `cellSize` is the terrain's L: a
  * box's x and z must lie within [−L, 2L) of its column's corner (a column owns the boxes whose middles it holds).
@@ -78,7 +83,7 @@ export const isCellSize = (L: unknown): L is number => typeof L === 'number' && 
  * 2^20 m; an axis not unit within 2^−10; x or z outside [−L, 2L); |y| or |y + 2·half[2]| beyond 2^20 m; a style that
  * is not a u8, a part that is not a whole number ≥ 0, a seed that is not a u32.
  */
-export function packBoxes(boxes: readonly (Box | Slab)[], cellSize: number): CityRows {
+export function packBoxes(boxes: readonly (Box | Slab | Pillar)[], cellSize: number): CityRows {
     if (!isCellSize(cellSize)) throw new RangeError(`packBoxes: cellSize ${cellSize} is not a power of two from 64 to 65536 (the terrain's L).`);
     if (!Array.isArray(boxes)) throw new RangeError('packBoxes: boxes must be an array of Box records (null-graph/city).');
     const L = cellSize, n = boxes.length, pageCount = Math.ceil(n / CITY_PAGE_ROWS);

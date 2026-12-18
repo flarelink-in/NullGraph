@@ -5,8 +5,9 @@
 //   DH10  city/draw alone carries no layout and no terrain generation; packBoxes alone no GPU code; an app importing
 //         neither carries none of the draw; the size line
 //   PK1   packBoxes: each row byte for byte against one written from §6.11's words; each page's box the least f32 box
-//         holding its rows' boxes widened by δ; the same bytes packed in a worker; Y1's slabs and bases among the rows
-//   PK2   packBoxes' refusals, each naming the box (or Y1's slab) by its key
+//         holding its rows' boxes widened by δ; the same bytes packed in a worker; Y1's slabs and bases among the rows,
+//         and Y2's block slabs and pillars
+//   PK2   packBoxes' refusals, each naming the box (or Y1's slab, Y2's block slab or pillar) by its key
 //   DH17a the pipelines compiled once: four at create, one at casters however many calls overlap, none after
 //   DH17b the groups bound, the batches' indirect arguments, the cube, the stages' dispatches
 //   DH17c the rows, pages and uniform on the device: each column's rows at its pages, the lowest free pages first, the
@@ -75,6 +76,9 @@ const real = () => (layoutBoxes ??= F.makeDistricts(city, F.lotsRecipe()).cell(C
 /** Y1: a decked column's boxes (their bases part 128) and slabs (part 0), in one list as a game would draw them. */
 let deckRecords = null;
 const decked = () => (deckRecords ??= (cell => [...cell.boxes, ...cell.slabs])(F.makeDistricts(city, F.decksRecipe()).cell(C0)));
+/** Y2: a roofed column's boxes (bases parts 128 and 129), slabs (street and block) and pillars, in one list. */
+let roofRecords = null;
+const roofed = () => (roofRecords ??= (cell => [...cell.boxes, ...cell.slabs, ...cell.pillars])(F.makeDistricts(city, F.roofedRecipe()).cell(C0)));
 
 // ---------------------------------------------------------------------------------------------------------------
 // The mock device
@@ -237,9 +241,11 @@ function checkPages(packed, label) {
 }
 
 test('PK1: packBoxes writes each row as §6.11 words it and each page\'s box as the least f32 box holding its rows\' boxes widened by δ; a worker packs the same bytes', async () => {
-    const sets = { real: real(), made: made(1500, 3), edges: EDGES, one: made(1, 7), page: made(256, 1), empty: [], decked: decked() };
+    const sets = { real: real(), made: made(1500, 3), edges: EDGES, one: made(1, 7), page: made(256, 1), empty: [], decked: decked(), roofed: roofed() };
     const slabs = sets.decked.filter(b => b.key.deck !== undefined).length, bases = sets.decked.filter(b => b.key.part === 128).length;
     assert.ok(slabs > 20 && bases > 100, `the decked column holds ${slabs} slabs and ${bases} bases`);
+    const blocks = sets.roofed.filter(b => b.key.block).length, pillars = sets.roofed.filter(b => typeof b.key.i === 'number').length;
+    assert.ok(blocks > 10 && pillars > 100, `the roofed column holds ${blocks} block slabs and ${pillars} pillars`);
     for (const [name, boxes] of Object.entries(sets)) {
         const packed = D.packBoxes(boxes, L);
         assert.equal(packed.count, boxes.length);
@@ -288,6 +294,12 @@ test('PK2: packBoxes refuses, naming the box by its key, a value not finite, a n
     const slab = { key: { district: { i: 4n, j: -2n }, deck: 7, street: { district: { i: 4n, j: -2n }, axis: 1, line: 5, segment: -3 } }, x: 10, y: 20, z: 30, half: [12, 4, 0.75], axis: [1, 0], style: 8, seed: 99 };
     assert.throws(() => D.packBoxes([...base, { ...slab, y: NaN }], L), e => e instanceof RangeError && /slab 5 \(district \(4, -2\), deck 7, street 1 5 -3\) has y NaN/.test(e.message));
     assert.equal(D.packBoxes([...base, slab], L).count, 6);
+    // Y2: a block slab by its deck and block, a pillar by its block and place
+    const floor = { key: { district: { i: 4n, j: -2n }, deck: 7, block: { n: 3, l: -1, as: 'floor' } }, x: 10, y: 20, z: 30, half: [40, 30, 0.75], axis: [1, 0], style: 8, seed: 99 };
+    assert.throws(() => D.packBoxes([...base, { ...floor, y: NaN }], L), e => e instanceof RangeError && /slab 5 \(district \(4, -2\), deck 7, the floor of block \(3, -1\)\) has y NaN/.test(e.message));
+    const pillar = { key: { district: { i: 4n, j: -2n }, n: 3, l: -1, i: -2, j: 1 }, x: 10, y: 20, z: 30, half: [0.75, 0.75, 6], axis: [1, 0], style: 9, seed: 5 };
+    assert.throws(() => D.packBoxes([...base, { ...pillar, half: [0.75, 0.75, -1] }], L), e => e instanceof RangeError && /pillar 5 \(district \(4, -2\), block \(3, -1\), place -2 1\) has half\[2\] -1/.test(e.message));
+    assert.equal(D.packBoxes([...base, floor, pillar], L).count, 7);
     assert.throws(() => D.packBoxes([{ x: 0 }], L), /packBoxes: box 0 has no half or axis/);
     assert.throws(() => D.packBoxes([null], L), /packBoxes: box 0 is not a Box record/);
     for (const c of [1000, 32, 131072, '1024']) assert.throws(() => D.packBoxes(base, c), /packBoxes: cellSize .* is not a power of two from 64 to 65536/);

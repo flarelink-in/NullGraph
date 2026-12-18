@@ -16,8 +16,8 @@ draft 2,then we will proceed".
 | **This slice** | The study's slice 3, "Decks and the undercity": "Spans, halls, wells, links, bridges; the undercity's look" (its §12), from its §5.1–§5.3 |
 | **Parent** | [`city-district-design.md`](./city-district-design.md), slice 2: districts, grids, blocks, lots, massing and terraces (1.3.6, 1.3.8) and their draw (1.3.9). This design keeps its contracts (K1–K18) and grows its layout |
 | **Pulled by** | The user's word, above. No game asks for decks yet: Axion's C23 (designed 2026-12-16) takes the districts on the ground. The look is the study's first CS0, "a Coruscant-like district of 8–10 decks", which slice 2's Q8 left for this slice; and the user's first ask, "cave like systems to showcases cities like trantor" |
-| **Phase** | Y1 built, checked and committed 2026-12-17 (Results); Y2 next. Its phases Y1–Y4 are in §12 |
-| **Status** | **Decided 2026-12-17: Q1–Q15, as recommended** (§14), after draft 2. Q13's size line set by the user at 48,000 B the same day, from Y1's measured size; Q15's number stays the user's, set when the release is known. Y0.1, the spikes CS8 and CS9, done 2026-12-17 (Results): they answer Q11, a depth pre-pass in Y3, and raise Q16 and Q17, **decided the same day as recommended**. Y1's gate rows written the same day (§6.11). Y1 built the same day: YH1–YH9, YH11 and YH12 pass and each fails on its mutants (Results); the city entry measures 46,516 B, under the 48,000 B line the user then set (Q13). Draft 2, after an independent review (§15). Every size, count and time below is an estimate unless marked as measured; Results holds what the spikes measured |
+| **Phase** | Y1 built, checked and committed 2026-12-17 (Results). Y2 built and checked the same day (Results), committed 2026-12-18. Its phases Y1–Y4 are in §12 |
+| **Status** | **Decided 2026-12-17: Q1–Q15, as recommended** (§14), after draft 2. Q13's size line set by the user at 48,000 B the same day, from Y1's measured size, and raised to 49,000 B on 2026-12-18, from Y2's. Q15 answered by the user the same day: 1.4.0, released after Y2 with Y1, Y2 and `packBoxes`' fix ("bump up v to 1.4.0", then "After Y2"). Y0.1, the spikes CS8 and CS9, done 2026-12-17 (Results): they answer Q11, a depth pre-pass in Y3, and raise Q16 and Q17, **decided the same day as recommended**. Y1's gate rows written the same day (§6.11). Y1 built the same day: YH1–YH9, YH11 and YH12 pass and each fails on its mutants (Results); the city entry measures 46,516 B, under the 48,000 B line the user then set (Q13). Y2 built the same day: YH1–YH12 pass and each fails on its mutants (Results); the city entry measures 48,104 B, 104 B over that line, which is the user's (Q13). Draft 2, after an independent review (§15). Every size, count and time below is an estimate unless marked as measured; Results holds what the spikes measured |
 
 **What this designs.**
 - **Decks:** horizontal planes on one lattice for the whole recipe, `y₀ + k·H`. A district's stack uses a run of them,
@@ -284,9 +284,12 @@ export interface Slab { readonly key: SlabKey; readonly x: number; readonly y: n
 /** Y2. A hall's pillar: its block, and its place (i, j) on the hall's grid. A Pillar is a box as a Slab is. */
 export interface PillarKey { readonly district: DistrictKey; readonly n: number; readonly l: number;
     readonly i: number; readonly j: number }
+export interface Pillar { readonly key: PillarKey; readonly x: number; readonly y: number; readonly z: number;
+    readonly half: readonly [number, number, number]; readonly axis: readonly [number, number];
+    readonly style: number; readonly seed: number }
 
 // Y1. A base is a Box, slice 2's record: its lot's key with part 128 (whole, or under its block's hall) or 129 (over
-// the hall), its lot's style and seed. The massing keeps its parts: 0 the podium, the sections from 1, the crown last.
+// the hall, Y2), its lot's style and seed. The massing keeps its parts: 0 the podium, the sections from 1, the crown last.
 
 export interface DistrictCell {
     // … slice 2's lists, `boxes` holding the bases too; format 3 adds, each in key order:
@@ -562,6 +565,41 @@ building is recorded beside them, marked as found at the build.
   for boxes, would read it as `min(undefined, 255)`: NaN, which a byte stores as 0, right by accident. It reads 0 by the
   rule now, and PK1 packs a decked column.
 
+**Y2's rows (format 3),** written 2026-12-17 under the user's word: "yes u can start with that and recommendations".
+- `β` is a whole block of a decked district with a terrace `T_β`: its key `(n, l)`, `ρ` rows, `(u_β, v_β)` its middle,
+  `(h_u, h_v)` its half extents.
+- `F_β`, its slab footprint, is β less `g/2` on every side: half extents `(h_u − g/2, h_v − g/2)`.
+- `Y_top = Y_(k_hi)`. A lot is **built** when slice 2 makes a box for it (§6.4).
+
+| Item | Rule |
+|---|---|
+| **The recipe** | A decked grid's `decks.halls: { share, levels: [lo, hi], pillars: { spacing, half, style } }`, and the recipe's `roof: boolean` (absent: false). Formats 1 and 2 refuse `roof` by name, as they refuse `decks`. A format 3 recipe with neither gives Y1's bytes. `roof` with no decked grid changes nothing, as `decks` and `depth` do not |
+| **Words** | A hall's choices take G2's words (`lotHash`): `[YHAL, grid, i, j, NONE, n, l, NONE]` for the choice, and the same with `YHSP` for its span and `YHFL` for its floor. A block slab's seed: `[YBSD, 0, i, j, as, n, l, k]`, `as` 0 for a floor, 1 a ceiling, 2 the roof. A pillar's: `[YPSD, 0, i, j, p, n, l, q]` |
+| **The ground under a block slab** | `T_β`, bit for bit. `F_β` lies `g/2` inside β's terrace, and G2's K18 check holds `g/2 ≥ terrace.falloff + √2·s_K + 1 mm`, so every finest triangle meeting `F_β` lies in the terrace's rectangle, where the terrace's flatten comes last. A block slab at deck `k` clears where `Y_k − t ≥ T_β + c`. So `c > 0` suffices, and no other district's bed reaches it: "Foreign beds" is the street slabs' row. Found at the gate: K18 already makes §6.6's and §6.7's "clears its terrace" exact |
+| **A hall** | β, not open, in a grid with halls, when `u(YHAL) < share`. Its span is `s = lo + min(hi − lo, ⌊(hi − lo + 1)·u(YHSP)⌋)`. With `room = (k_hi − k_lo + 1) − s` there is none where `room < 0`. Its floor is `a = k_lo − 1 + min(room, ⌊(room + 1)·u(YHFL)⌋)`, its ceiling `b = a + s`: so `k_lo − 1 ≤ a < b ≤ k_hi`, and `a = k_lo − 1` is a hall on the ground. It stands where its floor's slab clears (`a ≥ k_lo`), or on the ground where its ceiling's does, and where some lot of β is built. Found at the gate: a hall with no base under its floor could not be reached (§6.8), so a block whose lots build nothing has no hall. Found at the build: it stands only where β holds a pillar, `h ≤ min(h_u, h_v) − g/2`, `h` the pillars' half; else its ceiling would stand on nothing |
+| **The cut** | In a hall's block each built lot's base is cut: part 128 from `sunk` to `Y_a − t`, none on the ground; part 129 from `Y_b` to the base's top, none where that is empty. Any other built lot in the stack keeps one base, part 128 from `sunk` to the base's top. The base's top is `Y_top`, or `Y_top − t` under a roof |
+| **Floor, ceiling and pillars** | A hall's floor is a block slab over `F_β` at deck `a`; on the ground there is none, the terrace being its floor. Its ceiling is one at deck `b`, or the roof where `b = k_hi` under one. Its pillars stand at `(u_β + p·σ, v_β + q·σ)`, σ the spacing, for each whole `p`, `q` with `|p|·σ + h ≤ h_u − g/2` and `|q|·σ + h ≤ h_v − g/2`, `h` the pillars' half. Each runs from the floor's top (`Y_a`, or `T_β` on the ground) to the ceiling's underside, `Y_b − t`. Their count is checked against `caps.boxes` before any is made |
+| **The roof** | Under `roof`, each whole block with a terrace, open ones included, bears a block slab at `k_hi` where it clears: `Y_top − t ≥ T_β + c`. A lot is in the stack (§6.4) where its block bears the roof, in place of Y1's `T < Y_top`; any other keeps slice 2's building on its terrace. No massing stands under the roof: a built lot keeps its base alone. An avenue's canyon is closed at `k_hi`: `open(n, k)` holds for `k_lo + κ_n ≤ k < k_hi`, so the top deck has no bridges |
+| **Records** | A block slab is a `Slab` keyed `{ district, deck: k, block: { n, l, as } }`, `as` being `'floor'`, `'ceiling'` or `'roof'`; a roof that is a hall's ceiling is keyed as the roof. It has β's record's middle and owner, `half = (h_u − g/2, h_v − g/2, t/2)`, `y = Y_k − t`, the lattice's style. `SlabKey.street` is absent for it. A pillar is a `Pillar` keyed `{ district, n, l, i: p, j: q }`, a box as a slab is, with the hall rule's style, owned by the column holding its middle. A column's slabs are sorted by district, deck, then street slabs (axis, line, segment) before block slabs (`n`, `l`); its pillars by district, `n`, `l`, `i`, `j` |
+| **The graph** | Y1's union-find gains the block slabs. A block slab joins the street slabs round its block at its deck: `(0, n, l + r)` and `(0, n + 1, l + r)` for `0 ≤ r < ρ`, `(1, l, n)` and `(1, l + ρ, n)`. A base's door is at each deck `k` with `y₁ ≤ Y_k ≤ y₂`, its span: a part 128's joins the ground, a part 129's its hall's ceiling. In a hall's block the floor joins the ground (through its part 128s), and the ceiling joins the floor, or the ground for a hall on the ground (through its pillars). Under a roof the roof joins the ground where a part 128 ends under it, and the ceiling where a part 129 does. A block slab outside the ground's component is not made: only a roof over a block with no built lot can be. Found at the build: in a block with a built lot each of these chains reaches the ground, so the layout joins each door, and each block slab of such a block, to the ground itself. YH8 rebuilds the chains from the records' faces |
+| **`covers`** | 6 within a lot's base, part 128 or 129, where it has one, else within its first box. Either part has the lot's footprint |
+| **Bounds** | Y1's, with the tallest massing counted only without a roof: under one, the deck term is the ground's top at each district's site plus `step/2 + c + t + H·n_hi + 1 mm`. Slice 2's term still holds the buildings of blocks the roof cannot clear. Pillars and block slabs lie between a terrace and `Y_top` |
+| **Caps** | `caps.boxes` against a column's boxes, slabs and pillars together, before sorting; a hall's pillars against it before they are made |
+| **Recipe checks (Y2)** | `halls.share` in [0, 1]; `levels` whole numbers `1 ≤ lo ≤ hi ≤` the grid's `count[1]`; `pillars.spacing` and `half` finite, `half > 0`, `2·half < spacing`; `pillars.style` a u8; `roof` a boolean |
+
+**Found at Y2's build:**
+- **A hall needs room for a pillar.** A block narrower than one pillar would hold a hall whose ceiling stood on
+  nothing, while the graph took it as joined to the ground. Such a block holds no hall (the row "A hall"). No fixture
+  block is that narrow; YH10's fixture with pillars as wide as the blocks drops 41 halls by this rule.
+- **The graph's chains collapse to the ground.** A part 129's door joins its ceiling, the ceiling its pillars, they the
+  floor or the terrace, the floor its part 128s, which stand on the ground. In a block with a built lot every chain
+  ends on the ground, so the layout joins each such door and block slab to the ground itself, with the same counts in
+  every fixture. YH8 does not take the shortcut: it rebuilds the chains from faces and finds each record joined.
+- **A hall from the ground to the top deck** leaves its lots no base, as the row "The cut" says. Open-topped, their
+  massing stands on the hall's ceiling at the top deck; under a roof they keep nothing, and the roof stands on the
+  hall's pillars. YH4 had asked a base of every built lot in the stack; it now asks the cut's, and counts 773 such lots
+  over its 7 × 7 columns.
+
 ---
 
 ## 7. The surface query
@@ -634,11 +672,11 @@ Slice 2's pattern, as YH1–YH13 and YG1; slice 2's DH1–DH17 and their mutants
 | YH1 | Goldens: format 2 recipes byte for byte as 1.3.9's; format 3 at six sites from 0 to the ends of i64 |
 | YH2 | Engines, as DH2 |
 | YH3 | Order and workers |
-| YH4 | One owner over 7 × 7 columns; equal bytes wherever computed |
+| YH4 | One owner over 7 × 7 columns; equal bytes wherever computed. Y2: block slabs and pillars owned once; each base's span the cut's; no massing under a roof; `covers` aimed at parts 129 |
 | YH5 | Stacks: K19 and K20 from every column that reads a district; DH11's caps still before any height |
 | YH6 | No shared volume beyond 2⁻²⁰ m in 1,000 random districts. It uses a sweep along `u` in each district's frame, since a district at 10 decks holds about 14,000 boxes |
-| YH7 | Clearance: every sample of every finest triangle meeting a slab's footprint lies at least `c` under its underside (DH6's `√2·s_K`). Run on the valley fixture, at the planes' extremes, and on random districts. No other district's bed or terrace, and no arterial's, reaches a footprint: at every footprint of the columns searched, and by the arterials, where the foreign beds' margin (§6.11) decides which slabs stand (Y1) |
-| YH8 | Reachable: `𝒢(D)` rebuilt from the records alone, every slab in the ground's component. Covers open-topped, roofed and hall-holding districts, and the union-find on a hand-made graph |
+| YH7 | Clearance: every sample of every finest triangle meeting a slab's footprint lies at least `c` under its underside (DH6's `√2·s_K`). Run on the valley fixture, at the planes' extremes, and on random districts. No other district's bed or terrace, and no arterial's, reaches a footprint: at every footprint of the columns searched, and by the arterials, where the foreign beds' margin (§6.11) decides which slabs stand (Y1). Y2: each block slab c over its block's terrace, and every sample under `F_β` that terrace, bit for bit; with the least c, a floor, a ceiling and a roof each exactly c over its terrace |
+| YH8 | Reachable: `𝒢(D)` rebuilt from the records alone, every slab in the ground's component. Covers open-topped, roofed and hall-holding districts, and the union-find on a hand-made graph. Y2: bases, pillars, floors, ceilings and roofs joined where they rest on one another, not by the layout's shortcut (§6.11's "The graph") |
 | YH9 | Bounds, made without a candidate; the lowest base and the highest massing among the samples |
 | YH10 | Halls and the roof against a slow reference from Y2's rows, as DH15. Outside halls and roofs, no slab over a courtyard, an open block or an alley |
 | YH11 | Refusals by name, caps before work |
@@ -659,7 +697,9 @@ Every refusal names what is wrong and the way out, as slice 2's, written with ea
   value Y1's gate sets.
 - **A stack** whose planes could pass ±2^17 m, judged by the bounds.
 - **Massing** of 128 parts or more in a decked grid.
-- **Halls:** pillars wider than their spacing; `levels` outside `[1, count's top]`.
+- **Halls:** pillars wider than their spacing; `levels` outside `[1, count's top]`; a hall's pillars above
+  `caps.boxes`.
+- **`roof`** that is not a boolean, or in format 1 or 2.
 
 ## 11. Touchpoints
 
@@ -827,6 +867,8 @@ Every refusal names what is wrong and the way out, as slice 2's, written with ea
     - **Its size:** about 3–5 kB min+gzip (G2 added 5.5 kB), so the city entry would grow to about 45,000–47,000 B,
       over its 44,000 B line. The line is the user's to set, from Y1's measured size.
     - **The line, set 2026-12-17: 48,000 B,** from Y1's 46,516 B. The user: "yes set 48000, commit and push both".
+    - **At Y2: 48,104 B,** 104 B over the line (Results). **The line, raised 2026-12-18: 49,000 B.** The user:
+      "raise the line to 49000 and commit Y2".
     - **Against:** a separate `DeckLayout` over a `DistrictLayout`. An app with districts and no decks would carry none
       of the deck code, but the deck layout would have to move slice 2's massing up from outside and key it again.
     - **Blocks:** Y1.
@@ -839,6 +881,8 @@ Every refusal names what is wrong and the way out, as slice 2's, written with ea
     - **Decided 2026-12-17: as recommended.** The user: "u can proceed with recommendations for starting build order".
 15. **Q15, the version.** As slice 2's: a release after Y2 or Y4, the number the user's. Not blocking.
     **Decided 2026-12-17: as recommended.** The user: "u can proceed with recommendations for starting build order".
+    **The number, the user's, the same day: 1.4.0,** after Y2, with Y1, Y2 and `packBoxes`' fix: "also bump up v to
+    1.4.0", then "After Y2 (Recommended)" when asked whether before Y2 or after. Y3's draw and Y4's guide come later.
 16. **Q16, the joins' remedy** (raised by CS8). *Recommended:* the draw's: the row's axis word carries the direction to
     f32, and each box is grown 0.5 mm across in its vertex shader.
     - The word: the smaller component's magnitude in 29 bits, as a fraction of √½; a bit for which component is larger;
@@ -1175,3 +1219,67 @@ the times are rough. "Cold" is a fresh process, as G2's "cost, cold, one thread"
   dropped). With decks that is about 22 MB for each column read far from the last (CS2, above).
   - YH6 makes a new layout for each trial: one layout for all its trials ran out of a 2 GB heap.
   - Bounding the cache is not Y1's work; it would be an item of its own.
+
+### Y2, halls and the roof (2026-12-17)
+
+**Built:** §6.11's rows for Y2, in format 3.
+- A decked grid's `halls`: a block's hall, its floor and ceiling as block slabs, its pillars, and its lots' bases cut
+  about it (parts 128 and 129).
+- The recipe's `roof`: a block slab at the top deck over each whole block it clears. Under it no massing stands, the
+  bases end under it, and the top deck's canyons are closed.
+- Block slabs in the deck graph; `covers` and bounds; `packBoxes` and `setColumn` take block slabs and pillars beside
+  boxes and street slabs.
+
+**Byte for byte:** formats 1 and 2 and Y1's decks give 1.3.9's and Y1's bytes (DH1's 48 goldens unchanged). A format 3
+recipe whose halls are never chosen, with `roof: false`, gives Y1's at 6 of the 12 lots columns.
+
+**The tests (§9), measured on Node 24** in the commit check's worktree, each suite run alone:
+
+| Test | Measured |
+|---|---|
+| YH1 | 24 goldens more: the open-topped halls and the roofed ones at the 12 lots columns, each layout's records finite at the end of i64. Sites A and M each hold block slabs, pillars and parts 129 in both |
+| YH2 | `node test/terrain-engines.mjs --suite district`: equal to the goldens, Y2's 24 among them, in V8: Node, Chrome and Edge; Node and Chrome also without the JIT (248 s, and 268.5 s for one repetition in Chrome). SpiderMonkey and Bun are the user's runs, pending |
+| YH3 | The roofed halls as the decks: six columns forward and backward, again with every stack around them asked first, and split over two workers: equal bytes. 44 s |
+| YH4 | Three fixtures over 7 × 7 columns. The open-topped halls: 37,063 street slabs, 1,697 block slabs and 48,437 pillars, each owned once, at its middle; 5,433 lots' bases cut under a floor, 5,527 with a part 129, and 773 lots with no base, under a hall from their terrace to the top deck. Roofed: 4,947 block slabs; 25,600 lots with bases, none with massing. `covers` against its rule at 3,600 points in the decks and in the open-topped halls; in the halls, a third of the aimed points go to parts 129 that are their lots' only base |
+| YH5 | Trantor added: 25 stacks against the reference; 35,934 slabs on their planes (370 floors, 366 ceilings and 1,456 roofs among them, each roof on its top deck); 37,339 bases on the lattice, 7,901 of them parts 129 |
+| YH6 | 1,008 districts over 71 random 3 × 3 columns, the trials in turn Y1's decks, the open-topped halls and the roofed: 1.58 M records (23,957 block slabs, 313,919 pillars); 3.89 M pairs sharing heights, every one apart in plan; 474,172 parts each on the one under it, and 34,468 bases parted by a hall. 108 s |
+| YH7 | Three fixtures more: the roofed valley, the roofed lattice near +2^17 m with c = 2⁻⁶ m, and the roofed valley in stacks of 2–4 decks with c = 2⁻⁶ m. 1,063 block slabs, each at least c over its block's terrace. Under 68 blocks' `F_β`, 9.34 M f32 samples, each its block's terrace bit for bit. With the least c, a floor, a hall's ceiling and a roof each stand exactly c over their terrace. 78 s |
+| YH8 | The graph rebuilt from faces in seven fixtures, four of them Y2's: bases, pillars, floors, ceilings and roofs joined where they rest on one another, and doors joining bases to their streets' slabs. In 14 whole districts every slab, base and pillar is joined to the ground. Under the roofs, 2,481 street slabs of the top decks, which have no doors, are joined through the roofs. The islands under a roof: the layout left 271 slabs unjoined |
+| YH9 | The roofed valley and Trantor added: their 15,652 pillars and their block slabs within the bounds. The roof lowered all 18 columns' tops against the same recipes open-topped, and raised none |
+| YH10 | 802 blocks in five fixtures against a slow reference with a MurmurHash3 of its own. Their halls: 97 on the ground, 67 on a deck; of the rest, 442 not chosen, 85 not clear, 40 with no room, 41 with no room for a pillar, 30 over lots that build nothing. Each block slab's deck, middle, halves and seed; 11,198 pillars' places, heights and seeds; each base's span; the massing only where it stands. 39,858 slabs near a block checked clear of it, but its own (wells); 830 slabs of the roofed top decks beside a roofed block, each spanning that block alone, so no bridge; 14 roofs over blocks that build nothing, pruned by the graph |
+| YH11 | 15 recipe refusals more by name: the roof's format and type, and each field of a hall rule. `caps.boxes` counting a column's pillars with its boxes and slabs; a hall's pillars above it refused, naming its block, before any is made |
+| YH12 | Unchanged: a depth edit at one site moved its district from 2 decks to 6, its records changing in 8 columns and no other district's |
+| PK1, PK2 | The roofed column's 27 block slabs and 528 pillars packed as §6.11's rows; a block slab and a pillar named by their keys |
+
+**Mutants:** run in full on the final tests, each fails as it should. The district layout's 100: 40 of them Y2's, and 3
+of Y1's moved onto Y2's code. The draw's 48, 2 of them Y2's, and slice 1's 44. One survived the first run (below).
+
+**Making's cost and memory (CS2):** one thread, each recipe in its own process, as at Y1.
+
+| Recipe | 9 columns, cold | The JIT warm | Their records | Kept for each column far apart |
+|---|---|---|---|---|
+| Y1's decks | 1.66 s | 1.04 s | 11,165 boxes, 2,445 slabs | 21.9 MB |
+| The open-topped halls | 1.77 s | 0.95 s | 10,878 boxes, 2,637 slabs, 8,485 pillars | 27.1 MB |
+| The roofed halls | 1.66 s | 1.00 s | 4,927 boxes, 2,960 slabs, 8,485 pillars | 22.2 MB |
+| Y1's towers decked 12–20 deep | 1.85 s | 0.96 s | 34,874 boxes, 7,441 slabs | 39.9 MB |
+| Trantor: those roofed, with halls | 1.73 s | 1.19 s | 13,520 boxes, 8,067 slabs, 5,762 pillars | 31.1 MB |
+
+- Halls cost no time that the runs can tell apart. Their pillars add about a quarter to what a layout keeps for a
+  column: 27.1 MB against 21.9 MB.
+- Under a roof the massing goes. The roofed halls keep about what Y1's decks keep, and Trantor keeps 22 % less than the
+  deep towers it roofs.
+
+**Size (Q13):**
+- The city entry measures 48,104 B min+gzip: 1,588 B over Y1's 46,516 B.
+- That was 104 B over its 48,000 B line. The user raised the line to 49,000 B on 2026-12-18 (Q13), so FH10 passes.
+- An app importing `Layout` alone carries 27,822 B, as at Y1, and none of the decks' or halls' code.
+- `null-graph/city/draw` measures 11,282 B, under its 12,000 B line (DH10).
+
+**Found at the build** (beside §6.11's "Found at Y2's build"):
+- **One mutant survived the first run:** *YH4's, covers blind to a part 129, answering its lot's first box.* YH4
+  checked `covers` in the roofed halls. There a lot keeps no massing, so its first box is its base and the base's rule
+  is never needed. YH4 now checks `covers` in the open-topped halls instead. There a hall on the ground leaves a lot a
+  part 129 alone over its massing, a base wider than the lot's first box. A third of the aimed points go to those (443
+  in the 9 columns sampled), and the mutant fails.
+- **DH1 ran out of a 2 GB heap** with its eight layouts alive at once: the pillars of Y2's two layouts took it over.
+  Each of Y2's layouts is now made, read and let go in turn.
